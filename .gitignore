@@ -1,9 +1,56 @@
+# 密钥与凭证（绝不入库）
 .env
+.env.*
+!.env.example
+!.env.template
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.secret
+credentials*
+credentials.json
+.obsutilconfig
+.aws/
+.ssh/
+secrets/
+
+# 虚拟环境与依赖
 .venv/
+venv/
+node_modules/
+
+# 运行数据与日志
 data/uploads/
 log/
-__pycache__/
-*.pyc
-*.bak-*
+logs/
+*.log
 uv-sync*.log
+
+# 缓存与构建产物
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+dist/
+build/
+
+# 备份与补丁
+*.bak-*
 patch*.py
+
+# 备份/压缩包（runtime 下的 tar.xz 保留，故只忽略 gz/zip）
+*.tar
+*.tar.gz
+*.zip
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
