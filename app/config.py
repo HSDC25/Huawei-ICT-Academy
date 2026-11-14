@@ -38,25 +38,36 @@ class Settings:
     team_name: str = os.getenv("APP_TEAM_NAME", "不靠谱队")
 
     # 大模型：默认使用 LongCat OpenAI 兼容接口。
+    # 华为云 MaaS 专用（新开 key，便于分开统计；填了 MAAS_BUKAOPU_KEY 即优先走 MaaS）
+    _maas_key: str = field(default_factory=lambda: os.getenv("MAAS_BUKAOPU_KEY", "").strip())
     llm_provider: str = field(
-        default_factory=lambda: os.getenv("LLM_PROVIDER", "LongCat").strip() or "LongCat"
+        default_factory=lambda: (
+            "MaaS" if os.getenv("MAAS_BUKAOPU_KEY", "").strip()
+            else os.getenv("LLM_PROVIDER", "LongCat").strip() or "LongCat"
+        )
     )
     llm_api_key: str = field(
         default_factory=lambda: (
-            os.getenv("LLM_API_KEY") or os.getenv("MAAS_API_KEY", "")
-        ).strip()
+            os.getenv("MAAS_BUKAOPU_KEY", "").strip()
+            or os.getenv("LLM_API_KEY", "").strip()
+            or os.getenv("MAAS_API_KEY", "").strip()
+        )
     )
     llm_base_url: str = field(
         default_factory=lambda: (
-            os.getenv("LLM_BASE_URL")
-            or os.getenv("MAAS_BASE_URL")
+            (os.getenv("MAAS_BUKAOPU_BASE_URL", "").strip()
+             if os.getenv("MAAS_BUKAOPU_KEY", "").strip() else "")
+            or os.getenv("LLM_BASE_URL", "").strip()
+            or os.getenv("MAAS_BASE_URL", "").strip()
             or "https://api.longcat.chat/openai/v1"
         ).rstrip("/")
     )
     llm_model: str = field(
         default_factory=lambda: (
-            os.getenv("LLM_MODEL")
-            or os.getenv("MAAS_MODEL")
+            (os.getenv("MAAS_BUKAOPU_MODEL", "").strip()
+             if os.getenv("MAAS_BUKAOPU_KEY", "").strip() else "")
+            or os.getenv("LLM_MODEL", "").strip()
+            or os.getenv("MAAS_MODEL", "").strip()
             or "LongCat-2.5"
         ).strip()
     )
@@ -137,6 +148,22 @@ class Settings:
         default_factory=lambda: os.getenv("OBS_LOCATION", os.getenv("MPC_REGION", "cn-southwest-2"))
     )
 
+    # 双桶架构：原始上传桶 vs 成品桶（成品仅在转码成功后写入）
+    obs_bucket_upload: str = field(
+        default_factory=lambda: (os.getenv("OBS_BUCKET_UPLOAD") or os.getenv("OBS_BUCKET", "")).strip()
+    )
+    obs_bucket_done: str = field(
+        default_factory=lambda: (os.getenv("OBS_BUCKET_DONE") or os.getenv("OBS_BUCKET", "")).strip()
+    )
+    # 短时签名链接有效期（秒）；过期后若开启自动删除则立即删除对应对象
+    signed_url_ttl_seconds: int = field(
+        default_factory=lambda: max(60, min(86400, _env_int("SIGNED_URL_TTL_SECONDS", 600)))
+    )
+    auto_delete_after_expiry: bool = field(
+        default_factory=lambda: os.getenv("AUTO_DELETE_AFTER_EXPIRY", "1").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+
     # --- 服务端 FFmpeg + OBS 模式 ---
     obs_region: str = field(
         default_factory=lambda: os.getenv("OBS_REGION", "cn-south-1").strip()
@@ -166,7 +193,7 @@ class Settings:
 
     @property
     def obs_configured(self) -> bool:
-        return bool(self.obs_bucket and self.obs_ak and self.obs_sk)
+        return bool(self.obs_bucket_upload and self.obs_bucket_done and self.obs_ak and self.obs_sk)
 
 
 settings = Settings()

@@ -242,3 +242,12 @@ yanlian/
 本项目采用 **GPL-2.0**（GNU General Public License v2）。
 
 项目使用了以 `--enable-gpl` 构建的静态 FFmpeg（含 libx264/libx265/libdav1d 等），因此按 GPL-2.0 开源并保留版权与许可声明；FFmpeg 与各编解码库源码及构建方式参见各自上游项目。
+
+## 更新记录（2026-11-15）
+
+- **OBS 双桶隔离**：原始上传 → `video-transcode-upload`；转码成功后的产物 → `video-transcode-done`（旧桶保留）。
+- **短时签名过期即删**：签名链接默认 600s，过期后自动删除源文件与产物（`SIGNED_URL_TTL_SECONDS` / `AUTO_DELETE_AFTER_EXPIRY`）。
+- **LLM 切换华为云 MaaS**：优先读取独立 key `MAAS_BUKAOPU_KEY`（模型 `deepseek-v4.1-flash-1017`）；未配置时回退演示用 LongCat。
+- **安全修复**：上传文件名净化（防路径遍历）、流式上传（防内存 DoS，`MAX_UPLOAD_MB=200`）、限流覆盖 uploads/session、水印位置大小写修复。
+- **OBS 图片处理**：调研结论——当前私有桶+预签名下不可直接用（详见 `docs/UPDATE_NOTES.md`）。
+- 详细说明见 [`docs/UPDATE_NOTES.md`](docs/UPDATE_NOTES.md)。

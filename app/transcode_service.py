@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
-from .obs import download_from_obs, sign_url, upload_to_obs, obs_key
+from .obs import download_from_obs, sign_url, sign_url_autodelete, schedule_delete, upload_to_obs, obs_key
 
 
 def _run_ffmpeg_progress(
@@ -218,8 +218,9 @@ def _build_transcode_args(
     args = ["-i", str(input_path)]
     if watermark_path:
         margin = max(16, round(width * 0.022))
-        x = f"W-w-{margin}" if "Right" in watermark_position else f"{margin}"
-        y = f"H-h-{margin}" if "Bottom" in watermark_position else f"{margin}"
+        _wpos = str(watermark_position or "").lower()
+        x = f"W-w-{margin}" if "right" in _wpos else f"{margin}"
+        y = f"H-h-{margin}" if "bottom" in _wpos else f"{margin}"
         args.extend([
             "-i", str(watermark_path),
             "-filter_complex", f"[0:v][1:v]overlay={x}:{y}:format=auto[v]",
@@ -393,7 +394,8 @@ def transcode(
             except Exception:
                 pass
 
-    bucket = settings.obs_bucket
+    bucket_upload = settings.obs_bucket_upload
+    bucket_done = settings.obs_bucket_done
     result: dict[str, Any] = {
         "status": "processing",
         "output_filename": "",
@@ -427,7 +429,7 @@ def transcode(
         source_key = obs_key(upload_id, filename, "input")
         report(4, "从 OBS 下载源文件")
         print(f"[Transcode] downloading {source_key} from OBS...")
-        source_path = download_from_obs(source_key, tmp / "source")
+        source_path = download_from_obs(source_key, tmp / "source", bucket=settings.obs_bucket_upload)
         if not source_path:
             result["status"] = "failed"
             result["error"] = f"从 OBS 下载源文件失败: {source_key}"
@@ -519,8 +521,8 @@ def transcode(
             # 上传帧到 OBS（并提供单帧 + 打包 ZIP 下载）
             for frame in frames:
                 frame_key = obs_key(upload_id, frame.name, "output/frames")
-                if upload_to_obs(frame, frame_key):
-                    url = sign_url(frame_key, 3600)
+                if upload_to_obs(frame, frame_key, bucket=settings.obs_bucket_done):
+                    url = sign_url_autodelete(frame_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
                     if url:
                         frame_urls.append(url)
                         result["frames"].append({"name": frame.name, "url": url})
@@ -530,8 +532,8 @@ def transcode(
                     for frame in frames:
                         zf.write(frame, arcname=frame.name)
                 zip_key = obs_key(upload_id, zip_path.name, "output/frames")
-                if upload_to_obs(zip_path, zip_key):
-                    zip_url = sign_url(zip_key, 3600)
+                if upload_to_obs(zip_path, zip_key, bucket=settings.obs_bucket_done):
+                    zip_url = sign_url_autodelete(zip_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
                     if zip_url:
                         result["frames_zip_url"] = zip_url
                         result["frames_zip_key"] = zip_key
@@ -540,7 +542,7 @@ def transcode(
         if needs_video_encode:
             output_key = obs_key(upload_id, output_filename, "output")
             print(f"[Transcode] uploading result to OBS: {output_key}")
-            if not upload_to_obs(output_path, output_key):
+            if not upload_to_obs(output_path, output_key, bucket=settings.obs_bucket_done):
                 result["status"] = "failed"
                 result["error"] = "上传转码结果到 OBS 失败"
                 return result
@@ -548,8 +550,11 @@ def transcode(
             output_key = source_key
 
         report(96, "上传结果到 OBS")
-        # 6. 生成签名下载 URL（1 小时有效）
-        download_url = sign_url(output_key, 3600)
+        # 6. 生成短时签名下载 URL；过期后自动删除成品与源文件
+        output_bucket = settings.obs_bucket_done if needs_video_encode else settings.obs_bucket_upload
+        download_url = sign_url_autodelete(output_key, settings.signed_url_ttl_seconds, bucket=output_bucket)
+        # 源文件（上传桶）在短时链接过期后也自动删除
+        schedule_delete(settings.obs_bucket_upload, source_key, settings.signed_url_ttl_seconds)
 
         elapsed = round(time.time() - started, 1)
         result.update({

@@ -1,0 +1,55 @@
+# 更新说明 · 2026-11-15
+
+本轮围绕 **OBS 双桶隔离、短时签名过期即删、LLM 切换华为云 MaaS、安全漏洞修复** 做了一次集中改造。下面是逐项说明与运维注意事项。
+
+## 1. OBS 双桶隔离
+- 新增两个桶（区域 `cn-south-1`，multi-az，private，standard）：
+  - `video-transcode-upload`：存放**原始上传** `input/{upload_id}/...`
+  - `video-transcode-done`：**只存放转码成功后的产物** `output/{upload_id}/...`（视频、截图、ZIP）
+- 旧桶 `video-transcode` 保留（历史数据与 `backup/` 不动）。
+- 门禁：产物**仅在转码成功后**写入 `done` 桶；转码失败不会进入成品桶。
+- 相关环境变量：`OBS_BUCKET_UPLOAD`、`OBS_BUCKET_DONE`（未设置时回退到 `OBS_BUCKET`）。
+
+## 2. 短时签名 + 过期立即删除
+- 所有对外签名链接为**短时**：`SIGNED_URL_TTL_SECONDS`（默认 600s；obsutil 要求 ≥60s）。
+- 链接过期后，后台调度线程会**立即删除对应 OBS 对象**（源文件 + 产物），避免视频长期滞留。
+- 开关：`AUTO_DELETE_AFTER_EXPIRY=1`（默认开）。
+- 实现：`app/obs.py` 的 `sign_url_autodelete()` / `schedule_delete()`（daemon 线程 + 最小堆调度）。
+
+## 3. LLM 切换华为云 MaaS（独立 key，便于统计）
+- 新增优先配置：`MAAS_BUKAOPU_KEY`（在 MaaS 控制台**新建**的独立 API Key，勿复用旧 key）。
+- 生效顺序：`MAAS_BUKAOPU_KEY` 存在 → 用华为云 MaaS（`MAAS_BUKAOPU_BASE_URL` / `MAAS_BUKAOPU_MODEL`，默认 `https://api.modelarts-maas.com/openai/v1` / `deepseek-v4.1-flash-1017`）；否则回退到原有 `LLM_*`（演示用 LongCat）。
+- **提交前必须配置 `MAAS_BUKAOPU_KEY`**，否则运行的是 LongCat，与本仓库文档的 MaaS 口径不一致（红线：代码与材料须一致）。
+
+## 4. 安全漏洞修复
+- **上传路径遍历**：单文件上传文件名改为 `Path(file.filename).name`，杜绝 `../` 越权写盘。
+- **整文件入内存 DoS**：单文件上传改为**流式写入**（1MB/块）并在超过上限时中止清理；`MAX_UPLOAD_MB` 由 2048 降为 200。
+- **限流覆盖**：中间件限流从仅 4 个精确路径，扩展到 `POST/PUT /api/uploads*` 全系 + `/api/session`。
+- **水印位置 Bug**：位置判断改为大小写无关（`bottom-right` 等也能正确落到右下角）。
+- 仍建议后续处理：认证 token 不绑用户/无吊销、`TRUST_PROXY_HEADERS` 下 `X-Real-IP` 可伪造、测试用例 `tests/` 过时（需重写）。
+
+## 5. OBS 图片处理能力调研结论
+- OBS 提供图片处理（`x-image-process=image/resize,w_200` 等，支持缩放/裁剪/旋转/水印/格式转换）。
+- **实测（本项目私有桶 + 预签名 URL）**：
+  - URL 追加 `&x-image-process=...` → **HTTP 403**（预签名被破坏，参数未纳入签名）；
+  - 改用请求头 `x-image-process` → **HTTP 200 但返回原图（未生效）**。
+- 结论：**当前「私有桶 + 预签名」架构下无法直接使用**。要用需满足其一：
+  1. 相关桶设 **public-read**（有安全代价，与当前 private 相悖）；
+  2. **手动构造把 `x-image-process` 纳入签名的 URL**（自行实现 OBS 签名，工作量较大）。
+- 建议：暂不接入。缩略图/水印仍由服务端 FFmpeg 处理已稳定；若后续确需，可考虑**单独一个仅放缩略图的公开读桶**用 `x-image-process` 实时缩放。
+
+## 6. 运行/部署注意事项
+- 本沙箱为**恢复环境**：`scripts/start_all.sh` 与 `Caddyfile` 中默认的 `/workspace/yanlian`、`/usr/local/python3.14` **均不存在**；当前项目实际位于 `/root/job-envs/sandboxes/codearts-1792833111/bukaopu`。正式部署前需修正这两处路径，并用仓库 `runtime/python-3.14.10` + `uv sync` 准备带依赖的虚拟环境。
+- `tests/` 中 `test_api.py` / `test_planner.py` 针对旧版，当前会失败，需后续重写。
+
+## 7. 新增/变更配置项
+| 变量 | 说明 | 默认 |
+|---|---|---|
+| `OBS_BUCKET_UPLOAD` | 上传桶 | 回退 `OBS_BUCKET` |
+| `OBS_BUCKET_DONE` | 成品桶 | 回退 `OBS_BUCKET` |
+| `SIGNED_URL_TTL_SECONDS` | 短时签名有效期（秒，≥60） | 600 |
+| `AUTO_DELETE_AFTER_EXPIRY` | 过期后自动删除对象 | 1 |
+| `MAAS_BUKAOPU_KEY` | 华为云 MaaS 独立 API Key（优先） | 空 |
+| `MAAS_BUKAOPU_BASE_URL` | MaaS 端点 | `https://api.modelarts-maas.com/openai/v1` |
+| `MAAS_BUKAOPU_MODEL` | MaaS 模型 | `deepseek-v4.1-flash-1017` |
+| `MAX_UPLOAD_MB` | 单文件上传上限 | 200 |

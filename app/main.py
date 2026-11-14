@@ -32,7 +32,7 @@ from .models import (
     SessionRequest,
     SessionResponse,
 )
-from .obs import obs_key, sign_url, upload_to_obs
+from .obs import obs_key, sign_url, sign_url_autodelete, upload_to_obs
 from .security import (
     SlidingWindowLimiter,
     issue_scoped_token,
@@ -168,9 +168,11 @@ def _client_key(request: Request) -> str:
 
 @app.middleware("http")
 async def harden_response(request: Request, call_next):
-    if request.method == "POST" and request.url.path in {
-        "/api/plans", "/api/jobs", "/api/uploads", "/api/transcode"
-    }:
+    _rl_path = request.url.path
+    if request.method in {"POST", "PUT"} and (
+        _rl_path.startswith("/api/uploads")
+        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode", "/api/session"}
+    ):
         denial = _access_failure(request)
         if denial is not None:
             _apply_security_headers(denial, request)
@@ -250,7 +252,7 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
     try:
         meta = probe_metadata(local_path)
         obs_object_key = obs_key(upload_id, session["filename"], "input")
-        if not upload_to_obs(local_path, obs_object_key):
+        if not upload_to_obs(local_path, obs_object_key, bucket=settings.obs_bucket_upload):
             session["state"] = "failed"
             session["error"] = "上传到 OBS 失败（请检查 obsutil 凭证）。"
             return
@@ -272,7 +274,7 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
             "color_primaries": meta.get("color_primaries"),
             "color_transfer": meta.get("color_transfer"),
             "obs_key": obs_object_key,
-            "preview_url": sign_url(obs_object_key, 3600) or "",
+            "preview_url": sign_url_autodelete(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload) or "",
         }
         _remember(upload_records, upload_id, media_info)
         session["media"] = media_info
@@ -388,30 +390,42 @@ async def upload_video(
     """接收视频文件上传，存到 OBS，返回 upload_id 和元数据。"""
     _require_access(request)
 
-    content = await file.read()
-    size_bytes = len(content)
     max_bytes = settings.max_upload_mb * 1024 * 1024
-    if size_bytes > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"文件超过 {settings.max_upload_mb} MB 限制。",
-        )
 
     upload_id = uuid.uuid4().hex[:16]
-    filename = file.filename or "upload.mp4"
+    # 文件名净化：仅取 basename，杜绝 ../ 路径遍历
+    filename = Path(file.filename or "upload.mp4").name or "upload.mp4"
 
-    # 存到本地临时目录
+    # 流式写入本地临时目录，避免整文件读入内存；超限立即中止并清理
     local_dir = settings.upload_dir / upload_id
     local_dir.mkdir(parents=True, exist_ok=True)
     local_path = local_dir / filename
-    local_path.write_bytes(content)
+    size_bytes = 0
+    try:
+        with local_path.open("wb") as target:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size_bytes += len(chunk)
+                if size_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"文件超过 {settings.max_upload_mb} MB 限制。",
+                    )
+                target.write(chunk)
+        if size_bytes == 0:
+            raise HTTPException(status_code=400, detail="空文件。")
+    except HTTPException:
+        shutil.rmtree(local_dir, ignore_errors=True)
+        raise
 
     # ffprobe 获取元数据
     meta = probe_metadata(local_path)
 
     # 上传到 OBS
     obs_object_key = obs_key(upload_id, filename, "input")
-    obs_ok = upload_to_obs(local_path, obs_object_key)
+    obs_ok = upload_to_obs(local_path, obs_object_key, bucket=settings.obs_bucket_upload)
 
     # 清理本地临时文件（已传到 OBS）
     shutil.rmtree(local_dir, ignore_errors=True)
@@ -447,7 +461,7 @@ async def uploaded_content(upload_id: str, request: Request) -> Response:
     obs_object_key = record.get("obs_key", "")
     if not obs_object_key:
         raise HTTPException(status_code=404, detail="OBS 对象键缺失。")
-    url = sign_url(obs_object_key, 3600)
+    url = sign_url_autodelete(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload)
     if not url:
         raise HTTPException(status_code=502, detail="生成 OBS 下载链接失败。")
     return JSONResponse(content={"preview_url": url})

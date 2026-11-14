@@ -1,16 +1,20 @@
-"""OBS 操作封装：用 obsutil CLI 做上传、下载、签名 URL。
+"""OBS 操作封装：用 obsutil CLI 做上传、下载、签名 URL、删除，并支持短时签名过期后自动删除。
 
-obsutil 已在本机配置好 AK/SK 和 endpoint（cn-south-1），
-这里通过 subprocess 调用它，避免引入额外 SDK 依赖。
+双桶架构：
+- 上传桶 obs_bucket_upload：存放原始上传 input/{upload_id}/...
+- 成品桶 obs_bucket_done  ：仅存放转码成功后的产物 output/...
+
+每个通过 sign_url_autodelete() 签发的短时 URL，在过期后（若开启 auto_delete_after_expiry）
+会立即把对应 OBS 对象删除，避免视频长期滞留。
 """
 from __future__ import annotations
 
 import hashlib
-import json
+import heapq
 import os
-import shutil
 import subprocess
-import tempfile
+import threading
+import time
 from pathlib import Path
 
 from .config import settings
@@ -23,14 +27,18 @@ def _obsutil(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
 
 
 def obs_key(upload_id: str, filename: str, prefix: str = "input") -> str:
-    """生成 OBS 对象 key：input/{upload_id}/{filename}"""
+    """生成 OBS 对象 key：{prefix}/{upload_id}/{filename}"""
     safe_name = Path(filename).name
     return f"{prefix}/{upload_id}/{safe_name}"
 
 
-def upload_to_obs(local_path: Path, obs_object_key: str) -> bool:
-    """上传本地文件到 OBS 桶，凭证失效时自动从沙箱注入文件刷新并重试一次。"""
-    bucket = settings.obs_bucket
+def _resolve_bucket(bucket: str | None, default: str) -> str:
+    return bucket or default
+
+
+def upload_to_obs(local_path: Path, obs_object_key: str, bucket: str | None = None) -> bool:
+    """上传本地文件到指定 OBS 桶（默认上传桶），凭证失效时自动刷新重试一次。"""
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_upload)
     obs_uri = f"obs://{bucket}/{obs_object_key}"
     print(f"[OBS] uploading {local_path} ({local_path.stat().st_size} bytes) -> {obs_uri}")
     refresh_obs_credentials()
@@ -58,43 +66,32 @@ def upload_to_obs(local_path: Path, obs_object_key: str) -> bool:
     return False
 
 
-def download_from_obs(obs_object_key: str, local_dir: Path) -> Path | None:
-    """从 OBS 桶下载文件到本地目录，返回本地路径。
-
-    obsutil cp obs://bucket/key /local/dir -f
-    """
-    bucket = settings.obs_bucket
+def download_from_obs(obs_object_key: str, local_dir: Path, bucket: str | None = None) -> Path | None:
+    """从指定 OBS 桶（默认上传桶）下载文件到本地目录，返回本地路径。"""
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_upload)
     obs_uri = f"obs://{bucket}/{obs_object_key}"
     local_dir.mkdir(parents=True, exist_ok=True)
     result = _obsutil("cp", obs_uri, str(local_dir) + "/", "-f", "-r", timeout=300)
     if result.returncode != 0:
         print(f"[OBS] download failed: {result.stderr[:200]}")
         return None
-    # obsutil 下载后文件名就是 key 的最后一段
     filename = Path(obs_object_key).name
     local_file = local_dir / filename
     if local_file.exists():
         return local_file
-    # 有时 obsutil 行为不同，找目录下最新文件
     files = sorted(local_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
     return files[0] if files else None
 
 
-def sign_url(obs_object_key: str, expire_seconds: int = 3600) -> str:
-    """生成 OBS 临时下载链接。
-
-    obsutil sign obs://bucket/key -e=3600
-    返回带签名的 HTTPS URL，有效期默认 1 小时。
-    """
-    bucket = settings.obs_bucket
+def sign_url(obs_object_key: str, expire_seconds: int = 600, bucket: str | None = None) -> str:
+    """生成 OBS 临时下载链接（obsutil sign，服务端预签名）。"""
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
     obs_uri = f"obs://{bucket}/{obs_object_key}"
     result = _obsutil("sign", obs_uri, "-e", str(expire_seconds), timeout=30)
     if result.returncode != 0:
         print(f"[OBS] sign failed: {result.stderr[:200]}")
         return ""
-    # obsutil sign 输出 URL 在 stdout
     output = result.stdout.strip()
-    # 找 http 开头的行
     for line in output.splitlines():
         line = line.strip()
         if line.startswith("http"):
@@ -102,17 +99,22 @@ def sign_url(obs_object_key: str, expire_seconds: int = 3600) -> str:
     return output
 
 
-def delete_from_obs(obs_object_key: str) -> bool:
-    """删除 OBS 对象。"""
-    bucket = settings.obs_bucket
+def delete_from_obs(obs_object_key: str, bucket: str | None = None) -> bool:
+    """删除指定 OBS 桶中的对象。"""
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
     obs_uri = f"obs://{bucket}/{obs_object_key}"
+    refresh_obs_credentials()
     result = _obsutil("rm", obs_uri, "-f", timeout=60)
-    return result.returncode == 0
+    if result.returncode == 0:
+        print(f"[OBS] deleted {obs_uri}")
+        return True
+    print(f"[OBS] delete failed {obs_uri}: {(result.stderr or '')[:150]}")
+    return False
 
 
-def list_objects(prefix: str = "") -> list[str]:
-    """列出 OBS 桶中指定前缀的对象。"""
-    bucket = settings.obs_bucket
+def list_objects(prefix: str = "", bucket: str | None = None) -> list[str]:
+    """列出指定 OBS 桶中指定前缀的对象。"""
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_upload)
     obs_uri = f"obs://{bucket}/{prefix}" if prefix else f"obs://{bucket}"
     result = _obsutil("ls", obs_uri, "-s", timeout=60)
     if result.returncode != 0:
@@ -126,17 +128,69 @@ def list_objects(prefix: str = "") -> list[str]:
                 keys.append(key)
     return keys
 
+
+# --- 短时签名过期后自动删除 -------------------------------------------------
+_delete_heap: list[tuple[float, str, str]] = []
+_delete_lock = threading.Lock()
+_delete_worker_started = False
+
+
+def _delete_worker() -> None:
+    while True:
+        now = time.time()
+        due: list[tuple[str, str]] = []
+        with _delete_lock:
+            while _delete_heap and _delete_heap[0][0] <= now:
+                _, bucket, key = heapq.heappop(_delete_heap)
+                due.append((bucket, key))
+        if not due:
+            time.sleep(2)
+            continue
+        for bucket, key in due:
+            try:
+                delete_from_obs(key, bucket=bucket)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[OBS] auto-delete error obs://{bucket}/{key}: {exc}")
+
+
+def _ensure_delete_worker() -> None:
+    global _delete_worker_started
+    with _delete_lock:
+        if _delete_worker_started:
+            return
+        threading.Thread(target=_delete_worker, daemon=True, name="obs-autodelete").start()
+        _delete_worker_started = True
+
+
+def schedule_delete(bucket: str, key: str, delay_seconds: int) -> None:
+    """在 delay_seconds 之后删除指定对象（短时签名过期即删）。"""
+    if not settings.auto_delete_after_expiry:
+        return
+    _ensure_delete_worker()
+    with _delete_lock:
+        heapq.heappush(_delete_heap, (time.time() + max(1, int(delay_seconds)), bucket, key))
+    print(f"[OBS] scheduled delete obs://{bucket}/{key} in {delay_seconds}s")
+
+
+def sign_url_autodelete(
+    obs_object_key: str, expire_seconds: int | None = None, bucket: str | None = None
+) -> str:
+    """生成短时签名 URL；URL 过期后自动删除该对象。"""
+    ttl = int(expire_seconds if expire_seconds is not None else settings.signed_url_ttl_seconds)
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
+    url = sign_url(obs_object_key, ttl, bucket=bucket)
+    if url:
+        schedule_delete(bucket, obs_object_key, ttl)
+    return url
+
+
 # --- obsutil 凭证自愈 -------------------------------------------------------
 _obs_cred_signature: str | None = None
 _OBS_CRED_FILE = Path("/tmp/hw_creds.sh")
 
 
 def refresh_obs_credentials(force: bool = False) -> bool:
-    """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到 obsutil 配置。
-
-    沙箱每次恢复时会重新注入临时凭证；服务重启或上传前调用本函数即可
-    避免沿用已过期的 AK/SK。没有注入文件时退回 .env 中的配置。
-    """
+    """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到 obsutil 配置，凭证过期自动刷新。"""
     global _obs_cred_signature
     creds: dict[str, str] = {}
     if _OBS_CRED_FILE.exists():
