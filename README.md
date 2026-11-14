@@ -236,3 +236,9 @@ yanlian/
 早期域名版通用评估见 [docs/腾讯云-Caddy-浏览器本地处理上线评估.md](docs/腾讯云-Caddy-浏览器本地处理上线评估.md)。
 
 更完整的华为云能力核实、接口约束和真实 服务端 FFmpeg 接入路径见 [docs/huawei-cloud-integration.md](docs/huawei-cloud-integration.md)。
+
+## 许可证
+
+本项目采用 **GPL-2.0**（GNU General Public License v2）。
+
+项目使用了以 `--enable-gpl` 构建的静态 FFmpeg（含 libx264/libx265/libdav1d 等），因此按 GPL-2.0 开源并保留版权与许可声明；FFmpeg 与各编解码库源码及构建方式参见各自上游项目。
