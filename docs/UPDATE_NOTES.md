@@ -53,3 +53,9 @@
 | `MAAS_BUKAOPU_BASE_URL` | MaaS 端点 | `https://api.modelarts-maas.com/openai/v1` |
 | `MAAS_BUKAOPU_MODEL` | MaaS 模型 | `deepseek-v4.1-flash-1017` |
 | `MAX_UPLOAD_MB` | 单文件上传上限 | 200 |
+
+## 8. Caddy 前端 / 自动 HTTPS（可迁移）
+- 架构保留 **Caddy 作为前端入口**：`/api/*` 反向代理到 uvicorn(:8000)，静态资源与 SPA 回退由 Caddy 提供；这保证了后续迁移到任意主机/域名时行为一致。
+- **自动 HTTPS**：`Caddyfile` 站点地址改为 `{$APP_ADDR::8080}`。生产部署设 `APP_ADDR=your.domain.com`，Caddy 自动申请并续期 Let's Encrypt 证书；沙箱内则用 DevBridge 隧道把 `:8080` 暴露为 HTTPS。
+- **可迁移启动**：`scripts/start_all.sh` 以脚本所在目录为项目根，自动选择解释器（venv/uv/python3），一键拉起 uvicorn + Caddy，不再硬编码 `/workspace/yanlian`、`python3.14` 等旧路径。
+- 已验证：经 Caddy `:8080` 的整链路（首页/静态/上传/规划/转码/下载）全部通过。
