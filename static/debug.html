@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>JS Debug</title></head>
+<body>
+<div id="promptForm"></div>
+<div id="promptInput"></div>
+<div id="promptCount"></div>
+<button id="runButton"></button>
+<span id="runLabel"></span>
+<span id="systemStatus">test</span>
+<div id="statusOrb"></div>
+<span id="engineName"></span>
+<span id="engineModel"></span>
+<video id="sourceVideo"></video>
+<video id="resultVideo"></video>
+<span id="sourceKind"></span>
+<span id="sourceName"></span>
+<span id="sourceSpec"></span>
+<span id="sourceSize"></span>
+<div id="dropzone"></div>
+<span id="dropTitle"></span>
+<span id="dropHint"></span>
+<input id="fileInput" type="file">
+<div id="fileCard"></div>
+<span id="fileName"></span>
+<span id="fileMeta"></span>
+<button id="fileRemove"></button>
+<div id="workspace"></div>
+<div id="timeline"></div>
+<div id="emptyTimeline"></div>
+<span id="plannerMode"></span>
+<span id="jobIdentity"></span>
+<div id="agentStatus"><span></span></div>
+<div id="planBrief"></div>
+<h3 id="planTitle"></h3>
+<p id="planSummary"></p>
+<span id="timelineFooter"></span>
+<span id="confidenceValue"></span>
+<progress id="confidenceBar"></progress>
+<div id="warningBlock"></div>
+<span id="warningCount"></span>
+<ul id="warningList"></ul>
+<details id="requestBlock"></details>
+<pre id="mpcJson"></pre>
+<button id="copyRequest"></button>
+<div id="resultSection"></div>
+<span id="metricCompression"></span>
+<span id="metricSizes"></span>
+<span id="metricShots"></span>
+<span id="metricElapsed"></span>
+<span id="metricElapsedLabel"></span>
+<span id="resultJobId"></span>
+<div id="transcodePanel"></div>
+<button id="transcodeButton"></button>
+<div id="transcodeMeter"></div>
+<progress id="transcodeProgress"></progress>
+<span id="transcodeStatus"></span>
+<span id="transcodeNote"></span>
+<h4 id="transcodeTitle"></h4>
+<div id="localEngine"></div>
+<span id="localEngineCopy"></span>
+<div id="localEngineMeter"></div>
+<a id="downloadOutput"></a>
+<div id="resultOverlay"></div>
+<span id="resultOverlayLabel"></span>
+<span id="resultOverlayNote"></span>
+<span id="reportJobSuffix"></span>
+<h3 id="reportTitle"></h3>
+<p id="reportSummary"></p>
+<span id="outputName"></span>
+<span id="targetSize"></span>
+<span id="reportEngine"></span>
+<span id="requestCount"></span>
+<div id="shotGrid"></div>
+<span id="shotKind"></span>
+<span id="shotNote"></span>
+<a id="downloadFrames"></a>
+<p id="disclaimer"></p>
+<span id="simulationChip"></span>
+<a id="downloadPlan"></a>
+<div id="toast"></div>
+<h2 id="workspace-title"></h2>
+<h2 id="how-title"></h2>
+
+<pre id="debug-log" style="position:fixed;top:0;left:0;right:0;bottom:0;overflow:auto;background:#1a1a1a;color:#0f0;padding:10px;font:12px monospace;z-index:99999"></pre>
+
+<script>
+window.__log = [];
+function log(msg) {
+  window.__log.push(msg);
+  document.getElementById("debug-log").textContent = window.__log.join("\n");
+}
+log("Page loaded, DOM ready");
+log("Testing imports...");
+</script>
+
+<script type="module">
+try {
+  log("Loading core.js...");
+  const core = await import("/static/js/core.js?v=20261114h");
+  log("core.js OK: dom.dropzone = " + core.dom.dropzone);
+  log("dom.dropzone id = " + core.dom.dropzone?.id);
+
+  log("Loading api.js...");
+  await import("/static/js/api.js?v=20261114h");
+  log("api.js OK");
+
+  log("Loading hdr.js...");
+  await import("/static/js/hdr.js?v=20261114h");
+  log("hdr.js OK");
+
+  log("Loading media.js...");
+  await import("/static/js/media.js?v=20261114h");
+  log("media.js OK");
+
+  log("Loading player.js...");
+  await import("/static/js/player.js?v=20261114h");
+  log("player.js OK");
+
+  log("Loading transcode.js...");
+  await import("/static/js/transcode.js?v=20261114h");
+  log("transcode.js OK");
+
+  log("Loading render.js...");
+  await import("/static/js/render.js?v=20261114h");
+  log("render.js OK");
+
+  log("Loading main.js...");
+  await import("/static/js/main.js?v=20261114h");
+  log("main.js OK - ALL MODULES LOADED");
+
+  log("dropzone has click listener: checking...");
+  // Can't directly check, but if we got here, bindEvents() ran
+  log("SUCCESS: All modules loaded without error");
+} catch (err) {
+  log("ERROR: " + err.message);
+  log("STACK: " + err.stack);
+}
+</script>
+</body>
+</html>

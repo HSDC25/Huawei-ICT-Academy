@@ -1,0 +1,17 @@
+[DEFAULT]
+# Never ban localhost or the server itself.
+ignoreip = 127.0.0.1/8 ::1 129.204.17.193 113.68.220.53
+
+bantime = 1h
+findtime = 10m
+maxretry = 5
+backend = auto
+
+[caddy-yanlink]
+enabled = true
+filter = caddy-yanlink
+logpath = /var/log/caddy/yanlink-access.log
+maxretry = 5
+findtime = 10m
+bantime = 1h
+action = iptables-multiport[name=yanlink, port="http,https", protocol=tcp]

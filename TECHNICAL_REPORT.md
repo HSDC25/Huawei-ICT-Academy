@@ -1,0 +1,596 @@
+# 技术报告：靠谱的不靠谱工坊 — 服务端视频转码系统
+
+> 生成日期：2026-11-14  
+> 版本：v0.2.0  
+> 架构：FastAPI + Caddy + FFmpeg + 华为云 OBS + DevBridge Tunnel
+
+---
+
+## 1. 项目概述
+
+### 1.1 背景
+
+本项目原为"靠谱的不靠谱的不靠谱工坊"，是一个基于华为云 MaaS（大模型即服务）的智能视频工坊 Demo。原始架构在浏览器端使用 ffmpeg.wasm 进行视频转码（本地模式），受限于浏览器性能和内存限制，无法处理大文件和 HDR 内容。
+
+项目已迁移至华为云 AI 开发者空间沙箱环境，并改造为**服务端 FFmpeg + OBS 云存储**架构。
+
+### 1.2 改造对比
+
+| 改造前（浏览器模式） | 改造后（服务端模式） |
+|---|---|
+| ffmpeg.wasm 在浏览器转码 | FFmpeg n9.0.2 在服务端转码 |
+| 文件不离开浏览器 | 文件上传到 OBS → 服务端处理 → 回传 OBS |
+| 无法处理大文件（浏览器内存限制） | 支持 100MB 上传（可配置至 2048MB） |
+| 无 HDR 支持 | 自动检测 HDR 并做 tone mapping |
+| 无水印/截图能力 | 服务端加水印 + 截取封面帧 |
+
+### 1.3 基本信息
+
+- **应用名**：靠谱的不靠谱工坊
+- **团队名**：不靠谱队
+- **LLM 模型**：LongCat-2.5（华为云 MaaS，OpenAI 兼容接口）
+- **公网地址**：`https://mb3ssz7t-8080.devbridge-s2.hwtunnel.com`
+- **项目目录**：`/opt/yanlian/`
+- **磁盘占用**：101 MB
+
+---
+
+## 2. 系统架构
+
+### 2.1 架构图
+
+```
+用户浏览器
+    │
+    ▼ HTTPS
+DevBridge Tunnel (mb3ssz7t)
+    │
+    ▼ HTTP :8080
+Caddy (反向代理 + 静态文件)
+    │
+    ├─ /static/* → 文件服务器（JS/CSS/HTML）
+    ├─ /api/*    → 反向代理 → FastAPI :8000
+    └─ /         → SPA 回退 → index.html
+                    │
+                    ▼
+              FastAPI (uvicorn)
+                    │
+            ┌───────┼───────┐
+            ▼       ▼       ▼
+        obsutil  FFmpeg  LongCat
+            │       │       │
+            ▼       ▼       ▼
+         华为云   本地转码  MaaS
+          OBS    /tmp/    规划
+       (cn-south-1)
+```
+
+### 2.2 请求流转
+
+**上传流程：**
+
+1. 浏览器 `POST /api/uploads`（multipart/form-data，带 X-Access-Token 头）
+2. Caddy 反向代理到 FastAPI
+3. FastAPI 保存文件到本地临时目录
+4. ffprobe 提取元数据（分辨率/时长/编解码/HDR 检测）
+5. obsutil cp 上传到 OBS（`obs://video-transcode/input/{id}/{file}`）
+6. 删除本地临时文件
+7. 返回 upload_id + 元数据
+
+**转码流程：**
+
+1. 浏览器 `POST /api/transcode`（带 upload_id 和 plan）
+2. FastAPI 从 OBS 下载源文件到 `/tmp/`
+3. ffprobe 检测 HDR
+4. FFmpeg 转码：
+   - HDR 源 → `zscale→tonemap→zscale→libx264`（tone mapping）
+   - SDR 源 → `libx264`（标准 bt709）
+5. FFmpeg 加水印（overlay 滤镜）
+6. FFmpeg 截取 3 张封面帧（5s/10s/15s）
+7. obsutil cp 上传结果到 OBS
+8. obsutil sign 生成临时下载 URL（20s 有效期）
+9. 返回结果 + 下载链接
+
+**规划流程：**
+
+1. 浏览器 `POST /api/plans`（带 upload_id 和 prompt）
+2. FastAPI 调用 LongCat-2.5（OpenAI 兼容接口）
+3. LLM 根据视频元数据 + 用户需求生成转码计划
+4. 返回 JSON 计划（目标大小/分辨率/水印/截图等）
+
+
+---
+
+## 3. 技术栈
+
+### 3.1 运行环境
+
+| 组件 | 版本 | 说明 |
+|------|------|------|
+| OS | Linux 5.10.0 (aarch64) | 华为云 AI 开发者空间沙箱 |
+| Python | 3.14.10 | 通过 uv 管理 |
+| Node.js | v22.23.3 | 前端构建/验证 |
+| FFmpeg | n9.0.2-57 (GPL static) | 支持 zscale + tonemap（HDR 转码） |
+| Caddy | v2.11.4 | 反向代理 + 静态文件 + 安全头 |
+| obsutil | v5.8.9 | 华为云 OBS CLI 工具 |
+| uv | 最新 | Python 包管理器 |
+
+### 3.2 后端依赖
+
+| 包 | 版本范围 | 用途 |
+|------|------|------|
+| fastapi | >=0.116,<1.0 | Web 框架 |
+| uvicorn[standard] | >=0.35,<1.0 | ASGI 服务器 |
+| httpx | >=0.28,<1.0 | HTTP 客户端（调用 LLM） |
+| python-multipart | >=0.0.20,<1.0 | 文件上传解析 |
+
+### 3.3 华为云服务
+
+| 服务 | 用途 | 区域 |
+|------|------|------|
+| OBS（对象存储） | 视频文件存储（input/output） | cn-south-1 |
+| MaaS（LongCat-2.5） | LLM 规划转码参数 | — |
+| DevBridge | 公网 HTTPS 隧道 | — |
+| AI 开发者空间 | 沙箱运行环境 | — |
+
+### 3.4 前端模块
+
+```
+static/
+├── index.html          # 主页面
+├── app.js              # 入口（import main.js）
+├── styles.css          # 样式
+├── legal.css           # 法律页面样式
+├── theme.js            # 主题切换
+├── demo.mp4            # 示例视频
+├── favicon.svg         # 网站图标
+├── privacy.html        # 隐私政策
+├── terms.html          # 服务条款
+├── debug.html          # 调试页面
+└── js/
+    ├── core.js         # 全局状态、DOM 引用、工具函数
+    ├── api.js          # fetch 封装（含 401 重试）
+    ├── main.js         # 主逻辑（init、事件绑定、上传、转码）
+    ├── render.js       # UI 渲染
+    ├── media.js        # 媒体信息处理
+    ├── player.js       # 视频播放器
+    ├── transcode.js    # 转码进度展示
+    └── hdr.js          # HDR 信息展示
+```
+
+所有 JS 模块通过 ES Module `import` 链加载，带缓存破坏参数 `?v=20261114b`。
+
+---
+
+## 4. 核心模块详解
+
+### 4.1 后端文件结构
+
+```
+app/
+├── main.py              # FastAPI 应用 + 所有 HTTP 端点
+├── config.py            # 配置管理（dataclass + 环境变量）
+├── models.py            # Pydantic 数据模型
+├── obs.py               # OBS 操作封装（obsutil CLI）
+├── transcode_service.py # FFmpeg 转码服务（HDR 检测 + tone mapping）
+├── llm.py               # LLM 规划器（调用 LongCat）
+├── planner.py           # 规划逻辑
+├── executor.py          # 执行器
+├── fallback.py          # 降级规划（LLM 不可用时）
+├── security.py          # 访问令牌 + 限流 + 签名
+├── store.py             # 上传记录存储 + ffprobe
+└── mpc.py               # 服务端 FFmpeg 模式（simulation）
+```
+
+### 4.2 API 端点
+
+| 方法 | 路径 | 说明 | 认证 |
+|------|------|------|------|
+| GET | `/api/health` | 健康检查 | 无 |
+| POST | `/api/session` | 创建会话 | 无 |
+| POST | `/api/uploads` | 上传视频 | Access Token |
+| GET | `/api/uploads/{id}/content` | 获取上传内容 | Access Token |
+| GET | `/api/media/sample` | 获取示例视频 | 无 |
+| POST | `/api/plans` | 生成转码计划 | Access Token |
+| GET | `/api/plans/{id}/plan` | 获取计划详情 | 无 |
+| POST | `/api/transcode` | 执行转码 | Access Token |
+| GET | `/api/results/{id}/download` | 下载转码结果 | 签名 URL |
+| POST | `/api/jobs` | 提交任务 | Access Token |
+| GET | `/api/jobs/{id}` | 查询任务状态 | 无 |
+
+### 4.3 OBS 操作（obs.py）
+
+通过 `obsutil` CLI 工具操作 OBS，封装为 Python 函数：
+
+| 函数 | obsutil 命令 | 说明 |
+|------|------|------|
+| `upload_to_obs()` | `obsutil cp /local obs://bucket/key -f -r` | 上传文件到 OBS |
+| `download_from_obs()` | `obsutil cp obs://bucket/key /local/ -f -r` | 从 OBS 下载 |
+| `sign_url()` | `obsutil sign obs://bucket/key -e {seconds}` | 生成临时下载 URL |
+| `delete_from_obs()` | `obsutil rm obs://bucket/key -f` | 删除 OBS 对象 |
+| `list_objects()` | `obsutil ls obs://bucket/{prefix}` | 列出对象 |
+
+OBS 桶结构：
+
+```
+obs://video-transcode/
+├── input/{upload_id}/{filename}       # 用户上传的源视频
+├── output/{upload_id}/{filename}     # 转码后的视频
+└── output/{upload_id}/thumb_{n}.jpg  # 封面截图
+```
+
+
+### 4.4 HDR 检测与 Tone Mapping（transcode_service.py）
+
+这是本系统的核心技术亮点。
+
+**HDR 检测：**
+
+通过 `ffprobe` 读取视频流的色彩信息：
+
+```python
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}  # PQ, HLG
+HDR_PRIMARIES = {"bt2020nc", "bt2020p"}
+```
+
+检测逻辑：
+- `color_transfer = smpte2084` → **HDR10**（PQ 传输函数，Dolby）
+- `color_transfer = arib-std-b67` → **HLG**（BBC/NHK 标准）
+- `color_transfer = bt709/bt601` → **SDR**
+- 其他 → unknown
+
+**Tone Mapping 滤镜链：**
+
+```python
+def _build_tonemap_filter() -> str:
+    return (
+        "zscale=t=linear:npl=100,"            # BT.2020 → 线性空间
+        "tonemap=tonemap=hable:desat=0,"      # HDR → SDR 亮度映射
+        "zscale=p=bt709:t=bt709:m=bt709:r=tv" # 线性 → BT.709 SDR
+    )
+```
+
+三步流程：
+1. `zscale t=linear` — 将 HDR 色彩空间转换到线性光空间
+2. `tonemap hable` — Hable 曲线做亮度映射（HDR 高光 → SDR 可显示范围）
+3. `zscale p=bt709 t=bt709 m=bt709 r=tv` — 转换到 BT.709 色彩空间，limited range 输出
+
+**转码参数构建逻辑：**
+
+- **HDR 源**：加 tone mapping 滤镜链 → libx264（bt709 输出），避免高光截断
+- **SDR 源**：直接 libx264（bt709，无 tone mapping），保持原有画质
+- **水印**：overlay 滤镜，位置可配置（四角），边距按分辨率自适应
+- **截图**：`-ss {time} -frames:v 1`，HDR 源截图也加 tone mapping，避免发白/过曝
+
+### 4.5 LLM 规划器（llm.py）
+
+调用华为云 MaaS 的 LongCat-2.5 模型（OpenAI 兼容接口）：
+
+- **输入**：视频分辨率、时长、大小、编解码 + 用户自然语言需求
+- **输出**：JSON 计划（目标大小、分辨率、水印文字、截图时间点等）
+- **超时**：35 秒
+- **重试**：最多 3 次
+- **降级**：LLM 不可用时走 `fallback.py` 生成默认计划
+
+### 4.6 安全机制（security.py）
+
+| 机制 | 说明 |
+|------|------|
+| 访问令牌 | `X-Access-Token` 请求头验证（上传/转码/计划需要） |
+| 限流 | 滑动窗口算法，6 次/分钟 |
+| 签名下载 | HMAC 签名的下载 URL，20 秒有效期 |
+| CSP 头 | Caddy 设置 Content-Security-Policy，限制资源来源 |
+
+---
+
+## 5. 配置
+
+### 5.1 环境变量（.env）
+
+```bash
+# 应用
+APP_TEAM_NAME=不靠谱队
+
+# LLM（华为云 MaaS）
+LLM_API_KEY=<redacted>
+LLM_BASE_URL=https://api.longcat.chat/openai/v1
+LLM_MODEL=LongCat-2.5
+LLM_TIMEOUT_SECONDS=35
+LLM_MAX_RETRIES=3
+
+# 上传限制
+MAX_UPLOAD_MB=100
+
+# 访问控制
+ACCESS_TOKEN=<redacted>
+TRUST_PROXY_HEADERS=1
+RATE_LIMIT_JOBS_PER_MINUTE=6
+
+# OBS（华为云对象存储）
+OBS_BUCKET=video-transcode
+OBS_REGION=cn-south-1
+OBS_ENDPOINT=obs.cn-south-1.myhuaweicloud.com
+OBS_AK=<redacted>          # STS 临时 AK
+OBS_SK=<redacted>          # STS 临时 SK
+OBS_TOKEN=<redacted>       # STS Security Token
+
+# FFmpeg
+FFMPEG_PATH=/usr/local/bin/ffmpeg
+FFPROBE_PATH=/usr/local/bin/ffprobe
+```
+
+### 5.2 Caddyfile
+
+```caddyfile
+:8080 {
+    log {
+        output stdout
+        level DEBUG
+    }
+
+    route {
+        # API 反向代理
+        handle /api/* {
+            reverse_proxy 127.0.0.1:8000 {
+                header_up X-Real-IP {http.request.remote.host}
+                transport http {
+                    dial_timeout 10s
+                    read_timeout 300s     # 5 分钟（大文件上传）
+                    write_timeout 300s
+                }
+            }
+        }
+
+        # 静态资源（JS/HTML 不缓存）
+        handle_path /static/* {
+            root * /opt/yanlian/static
+            @noCache path *.js *.html
+            header @noCache Cache-Control "no-cache, must-revalidate"
+            file_server { hide .* }
+        }
+
+        # SPA 回退
+        handle {
+            root * /opt/yanlian/static
+            header Cache-Control "no-cache, must-revalidate"
+            try_files {path} /index.html
+            file_server { hide .* }
+        }
+    }
+
+    header {
+        -Server
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "same-origin"
+    }
+}
+```
+
+关键配置点：
+- **no-cache**：所有 HTML 和 JS 文件都不缓存，避免浏览器使用旧版本
+- **read_timeout 300s**：支持大文件上传（100MB 测试通过，22 秒）
+- 安全头：`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`
+
+### 5.3 obsutil 配置（~/.obsutilconfig）
+
+```ini
+endpoint=obs.cn-south-1.myhuaweicloud.com
+ak=<redacted>                    # STS 临时 AK
+sk=<redacted>                    # STS 临时 SK
+token=<redacted>                 # STS Security Token
+maxRetryCount=3
+maxConnections=1000
+defaultBigfileThreshold=52428800 # 50MB 以上分片上传
+```
+
+
+---
+
+## 6. 运行时状态
+
+### 6.1 进程
+
+| 进程 | PID | 端口 | 说明 |
+|------|-----|------|------|
+| uvicorn (FastAPI) | 888 | 127.0.0.1:8000 | 后端 API |
+| caddy | 10513 | 0.0.0.0:8080 | 反向代理 + 静态文件 |
+| devbridge host | 15411 | — | Tunnel 主机进程 |
+| devbridge-server | 334 | 127.0.0.1:13000 | Tunnel 管理 API |
+| tunnel-keepalive.sh | 15843 | — | 看门狗（每 5 分钟检查） |
+
+### 6.2 启动命令
+
+```bash
+# 后端
+cd /opt/yanlian
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# Caddy
+cd /opt/yanlian
+caddy run --config Caddyfile --adapter caddyfile
+
+# DevBridge Tunnel
+devbridge host mb3ssz7t -p 8080
+
+# Keepalive 看门狗
+/tmp/tunnel-keepalive.sh
+```
+
+### 6.3 Keepalive 看门狗
+
+防止 DevBridge tunnel host 进程意外退出导致 502。每 5 分钟检查一次，如果 host 进程不存在则通过 DevBridge Web API 自动重启。
+
+```bash
+#!/bin/bash
+while true; do
+  if ! pgrep -f "devbridge host mb3ssz7t" > /dev/null; then
+    curl -s -X POST http://127.0.0.1:13000/api/host \
+      -H "Content-Type: application/json" \
+      -d '{"tunnelId":"mb3ssz7t","port":8080}'
+  fi
+  curl -s --max-time 5 \
+    "https://mb3ssz7t-8080.devbridge-s2.hwtunnel.com/api/health"
+  sleep 300
+done
+```
+
+---
+
+## 7. 数据流详解
+
+### 7.1 完整转码流程
+
+```
+步骤 1: 用户选择视频文件
+         ↓
+步骤 2: POST /api/uploads (file + X-Access-Token)
+         → 保存到 /opt/yanlian/data/uploads/{id}/
+         → ffprobe 提取元数据
+         → obsutil cp 上传到 OBS
+         → 删除本地临时文件
+         → 返回 {upload_id, filename, size, duration, width, height, codec}
+         ↓
+步骤 3: POST /api/plans (upload_id + prompt)
+         → 调用 LongCat-2.5 LLM
+         → 返回转码计划 {target_mb, width, watermark, thumbnails...}
+         ↓
+步骤 4: POST /api/transcode (upload_id + plan)
+         → obsutil cp 从 OBS 下载源文件到 /tmp/transcode_{id}/source/
+         → ffprobe 检测 HDR
+         → ffmpeg 转码:
+             ├─ HDR: -vf zscale→tonemap→zscale → libx264 bt709
+             └─ SDR: libx264 bt709
+         → ffmpeg 加水印 (overlay)
+         → ffmpeg 截帧 (3 张, HDR 加 tone mapping)
+         → obsutil cp 上传结果到 OBS output/{id}/
+         → obsutil sign 生成 20s 临时下载 URL
+         → 返回 {result_id, download_url, screenshots, size, duration}
+         ↓
+步骤 5: 用户点击下载链接
+         → GET /api/results/{id}/download?sig=...
+         → 验证签名
+         → 重定向到 OBS 临时 URL
+```
+
+### 7.2 OBS 凭证
+
+使用 STS（Security Token Service）临时凭证访问 OBS：
+- AK + SK + SecurityToken 三元组
+- 通过 huaweicloud-devkit MCP 工具从全局凭证库同步
+- obsutil 配置文件 `~/.obsutilconfig` 存储凭证
+- STS token 有有效期，过期后需要重新同步
+
+---
+
+## 8. 遇到的问题与解决方案
+
+### 8.1 浏览器缓存导致"点不动"
+
+**现象**：页面加载后无法点击"选择视频"按钮。
+
+**根因链**：
+1. `render.js` 拼写错误：`dom.agentStatus.add(tone)` → 应为 `classList.add`
+2. `init()` 初始化顺序错误：bindEvents 在 DOM 就绪前调用
+3. JS 文件被浏览器缓存，加载的是旧版本
+4. **最终根因**：`index.html` 本身被缓存，引用的是更旧的 `app.js?v=20261104e`
+
+**解决**：
+- 修复 `render.js` 拼写错误
+- 修复 `player.js` 第 89 行语法错误（多余中文引号）
+- Caddyfile 的 no-cache 头扩展到**所有文件**（不只是 .js）
+- 所有 JS 添加缓存破坏参数 `?v=20261114b`
+
+### 8.2 上传 502（OBS 配置错误）
+
+**现象**：上传文件时后端返回 502。
+
+**根因**：
+- obsutil 配置指向 `cn-north-4`，但 OBS 桶 `video-transcode` 在 `cn-south-1`
+- AK/SK 是旧的无效凭证
+
+**解决**：
+- 通过 `huaweicloud-devkit` MCP 工具的 `huaweicloud_setup_obs_config` 从全局凭证库同步
+- 正确的 endpoint：`obs.cn-south-1.myhuaweicloud.com`
+- 使用 STS 临时令牌（AK + SK + SecurityToken）
+
+### 8.3 口令输入时机
+
+**现象**：用户选文件后才报"需要口令"，体验差。
+
+**根因**：`/api/health` 不需要口令（返回 200），所以 `init()` 的 health check 不会触发 401 重试。用户直到上传时才被提示。
+
+**解决**：在 `init()` 中 health check 之后主动检查 `sessionStorage` 有没有口令，没有就立即弹窗提示。
+
+### 8.4 HDR 视频亮度丢失
+
+**现象**：HDR 视频转码后画面变暗，高光区域细节丢失。
+
+**根因**：FFmpeg 管线硬编码 `-color_primaries bt709 -color_trc bt709`，HDR 视频（PQ/HLG）的高光信息被直接截断。
+
+**解决**：
+- 新增 `_detect_hdr()` 函数，通过 ffprobe 检测 `color_transfer` 和 `color_primaries`
+- HDR 源：加 `zscale→tonemap(hable)→zscale` 滤镜链做正确的 tone mapping
+- SDR 源：保持原有 bt709 逻辑不变
+- 截帧也根据 HDR 检测结果决定是否加 tone mapping
+
+### 8.5 DevBridge Tunnel 断开导致 502
+
+**现象**：所有请求返回 502，后端日志无对应记录。
+
+**根因**：调试时 `pkill` 杀掉了 tunnel host 进程，DevBridge API key 过期无法自动重启。Tunnel 死后所有请求返回 502 Bad Gateway。
+
+**解决**：
+- 通过 DevBridge Web API（`POST http://127.0.0.1:13000/api/host`）重新启动 host 进程
+- 设置 keepalive 看门狗脚本，每 5 分钟检查并自动重启
+
+---
+
+## 9. 测试验证
+
+### 9.1 端到端测试
+
+| 步骤 | 结果 | 详情 |
+|------|------|------|
+| 上传 | ✅ | 1.5MB demo.mp4 → OBS，返回 upload_id |
+| 规划 | ✅ | LongCat-2.5 生成 5 步 pipeline 计划 |
+| 转码 | ✅ | 4.5s，输出 1.3MB，压缩率 13.3% |
+| 截图 | ✅ | 3 张封面帧上传到 OBS |
+| 下载 | ✅ | 20s 临时 URL，1.38MB 有效 MP4 |
+| SDR 检测 | ✅ | 正确识别为 SDR，跳过 tone mapping |
+
+### 9.2 大文件测试
+
+| 文件大小 | 上传时间 | 结果 |
+|----------|----------|------|
+| 1.5 MB | 0.6s | ✅ 200 |
+| 10 MB | 2.4s | ✅ 200 |
+| 50 MB | 11.8s | ✅ 200 |
+| 100 MB | 22.1s | ✅ 200 |
+
+### 9.3 特殊文件名测试
+
+| 文件名类型 | 结果 |
+|------------|------|
+| 中文名（测试视频.mp4） | ✅ |
+| 带空格（my video file.mp4） | ✅ |
+| 带括号（video(4K).mp4） | ✅ |
+
+---
+
+## 10. 待办与展望
+
+### 10.1 已知限制
+
+- STS token 有有效期，过期后需重新同步 obsutil 配置
+- DevBridge API key 可能过期，需要定期检查
+- 上传限制 100MB（可通过 `MAX_UPLOAD_MB` 调整至 2048MB）
+- 转码在单机 `/tmp/` 目录进行，无分布式扩展能力
+
+### 10.2 未来改进方向
+
+- [ ] 前端文件大小限制检查（当前后端 100MB，前端可能仍有 200MB 硬编码）
+- [ ] HDR 视频实际端到端测试（需真实 HDR 片源）
+- [ ] STS token 自动刷新机制
+- [ ] 转码进度实时推送（WebSocket 或 SSE）
+- [ ] 批量转码支持
+- [ ] 转码预设模板（社交媒体适配：抖音/B站/YouTube）

@@ -1,0 +1,779 @@
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import threading
+import uuid
+from collections import OrderedDict
+from datetime import UTC, datetime
+from pathlib import Path
+from time import monotonic
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .config import STATIC_DIR, settings
+from .executor import build_execution
+from .fallback import build_fallback_plan
+from .llm import planner_label, request_llm_plan
+from .models import (
+    AgentPlan,
+    HealthResponse,
+    JobResponse,
+    LocalPlanRequest,
+    LocalPlanResponse,
+    MediaInfo,
+    PlannerInfo,
+    PlanRequest,
+    SessionRequest,
+    SessionResponse,
+)
+from .obs import obs_key, sign_url, upload_to_obs
+from .security import (
+    SlidingWindowLimiter,
+    issue_scoped_token,
+    sign_download,
+    verify_download,
+    verify_scoped_token,
+)
+from .store import UploadStore, probe_video
+from .transcode_service import probe_metadata, transcode
+
+app = FastAPI(
+    title="靠谱的不靠谱工坊 Demo",
+    version="0.2.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+uploads = UploadStore(settings)
+jobs: OrderedDict[str, tuple[float, JobResponse]] = OrderedDict()
+local_plans: OrderedDict[str, tuple[float, LocalPlanResponse]] = OrderedDict()
+planner_limiter = SlidingWindowLimiter()
+
+# 服务端模式：上传记录和转码结果
+upload_records: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+transcode_results: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+
+
+def _remember(store: OrderedDict, key: str, value: object) -> None:
+    store[key] = (monotonic(), value)
+    while len(store) > settings.max_stored_items:
+        store.popitem(last=False)
+
+
+def _recall(store: OrderedDict, key: str):
+    entry = store.get(key)
+    if entry is None:
+        return None
+    created_at, value = entry
+    if monotonic() - created_at > settings.store_ttl_seconds:
+        store.pop(key, None)
+        return None
+    return value
+
+
+used_login_tickets: OrderedDict[str, float] = OrderedDict()
+
+
+def _consume_login_ticket(ticket: str) -> bool:
+    now = monotonic()
+    while used_login_tickets:
+        first_key, first_seen = next(iter(used_login_tickets.items()))
+        if now - first_seen <= settings.login_ticket_ttl_seconds:
+            break
+        used_login_tickets.pop(first_key, None)
+    if ticket in used_login_tickets:
+        return False
+    used_login_tickets[ticket] = now
+    while len(used_login_tickets) > settings.max_stored_items:
+        used_login_tickets.popitem(last=False)
+    return True
+
+
+def _access_failure(request: Request) -> JSONResponse | None:
+    if not settings.access_token and not settings.download_secret:
+        return None
+    supplied = request.headers.get("x-access-token", "").strip()
+    if not supplied:
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            supplied = authorization[7:].strip()
+    if supplied and settings.access_token and secrets.compare_digest(
+        supplied, settings.access_token
+    ):
+        return None
+    if verify_scoped_token(supplied, "session", settings.download_secret):
+        return None
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "需要演示访问口令。"},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _require_access(request: Request) -> None:
+    denial = _access_failure(request)
+    if denial is not None:
+        raise HTTPException(
+            status_code=401,
+            detail="需要演示访问口令。",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _download_url(path: str) -> str:
+    return sign_download(path, settings.download_secret, settings.download_ttl_seconds)
+
+
+def _require_download(request: Request) -> None:
+    if verify_download(
+        request.url.path,
+        request.query_params.get("exp"),
+        request.query_params.get("sig"),
+        settings.download_secret,
+    ):
+        return
+    raise HTTPException(status_code=403, detail="下载链接已失效，请重新生成计划。")
+
+
+def _apply_security_headers(response: Response, request: Request) -> None:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data: blob: https:; "
+        "media-src 'self' blob: https:; "
+        "style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+        "connect-src 'self' https:; "
+        "worker-src 'self' blob:; object-src 'none'; form-action 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'"
+    )
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+
+
+def _client_key(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if settings.trust_proxy_headers and peer in {"127.0.0.1", "::1"}:
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip[:64]
+    return peer or "unknown"
+
+
+@app.middleware("http")
+async def harden_response(request: Request, call_next):
+    if request.method == "POST" and request.url.path in {
+        "/api/plans", "/api/jobs", "/api/uploads", "/api/transcode"
+    }:
+        denial = _access_failure(request)
+        if denial is not None:
+            _apply_security_headers(denial, request)
+            return denial
+        limit = (
+            settings.rate_limit_plans_per_minute
+            if request.url.path == "/api/plans"
+            else settings.rate_limit_jobs_per_minute
+        )
+        allowed, retry_after = planner_limiter.allow(
+            _client_key(request), limit, 60
+        )
+        if not allowed:
+            response = JSONResponse(
+                status_code=429,
+                content={"detail": "请求过于频繁，请稍后重试。"},
+                headers={"Retry-After": str(retry_after)},
+            )
+            _apply_security_headers(response, request)
+            return response
+
+    response = await call_next(request)
+    _apply_security_headers(response, request)
+    return response
+
+
+@app.post("/api/session", response_model=SessionResponse)
+async def create_session(payload: SessionRequest) -> SessionResponse:
+    if not settings.download_secret:
+        raise HTTPException(status_code=503, detail="登录票据功能未配置。")
+    if not verify_scoped_token(payload.ticket, "login", settings.download_secret):
+        raise HTTPException(status_code=401, detail="登录链接无效或已过期。")
+    if not _consume_login_ticket(payload.ticket):
+        raise HTTPException(status_code=401, detail="登录链接已使用，请重新获取。")
+    token = issue_scoped_token(
+        "session", settings.download_secret, settings.session_ttl_seconds
+    )
+    return SessionResponse(token=token, expires_in=settings.session_ttl_seconds)
+
+
+@app.get("/api/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    return HealthResponse(
+        status="ok",
+        app=settings.app_name,
+        team_name=settings.team_name,
+        llm_configured=settings.llm_configured,
+        llm_model=settings.llm_model,
+        llm_provider=settings.llm_provider,
+        mpc_mode="server-ffmpeg" if settings.obs_configured else "simulation",
+        real_mpc_configured=settings.obs_configured,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 分片上传：DevBridge 隧道单请求约 30s 上限，大文件必须切片后后台入库 OBS
+# ---------------------------------------------------------------------------
+
+UPLOAD_CHUNK_SIZE = max(1, int(os.getenv("UPLOAD_CHUNK_SIZE_MB", "2"))) * 1024 * 1024
+_upload_sessions: dict[str, dict] = {}
+
+
+class UploadInitRequest(BaseModel):
+    filename: str
+    size_bytes: int
+    content_type: str | None = None
+
+
+def _prune_upload_sessions() -> None:
+    cutoff = monotonic() - 6 * 3600
+    for key in [k for k, v in _upload_sessions.items() if v.get("created", 0) < cutoff]:
+        _upload_sessions.pop(key, None)
+
+
+def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> None:
+    session["state"] = "processing"
+    try:
+        meta = probe_metadata(local_path)
+        obs_object_key = obs_key(upload_id, session["filename"], "input")
+        if not upload_to_obs(local_path, obs_object_key):
+            session["state"] = "failed"
+            session["error"] = "上传到 OBS 失败（请检查 obsutil 凭证）。"
+            return
+        media_info = {
+            "upload_id": upload_id,
+            "filename": session["filename"],
+            "content_type": session["content_type"] or "video/mp4",
+            "size_bytes": session["size_bytes"],
+            "size_mb": round(session["size_bytes"] / 1024 / 1024, 2),
+            "duration_seconds": meta.get("duration_seconds"),
+            "width": meta.get("width"),
+            "height": meta.get("height"),
+            "codec": meta.get("codec"),
+            "probe_status": "ok" if meta else "unknown",
+            "is_hdr": meta.get("is_hdr"),
+            "hdr_type": meta.get("hdr_type"),
+            "is_10bit": meta.get("is_10bit"),
+            "pix_fmt": meta.get("pix_fmt"),
+            "color_primaries": meta.get("color_primaries"),
+            "color_transfer": meta.get("color_transfer"),
+            "obs_key": obs_object_key,
+            "preview_url": sign_url(obs_object_key, 3600) or "",
+        }
+        _remember(upload_records, upload_id, media_info)
+        session["media"] = media_info
+        session["state"] = "ready"
+        shutil.rmtree(local_path.parent, ignore_errors=True)
+    except Exception as exc:  # noqa: BLE001
+        session["state"] = "failed"
+        session["error"] = f"服务端处理失败：{exc}"
+        print(f"[upload] chunked processing failed: {exc}")
+
+
+@app.post("/api/uploads/init")
+async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> JSONResponse:
+    _require_access(request)
+    _prune_upload_sessions()
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    if payload.size_bytes <= 0 or payload.size_bytes > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件超过 {settings.max_upload_mb} MB 限制。",
+        )
+    upload_id = uuid.uuid4().hex[:16]
+    filename = Path(payload.filename or "upload.mp4").name
+    local_dir = settings.upload_dir / upload_id
+    (local_dir / "chunks").mkdir(parents=True, exist_ok=True)
+    _upload_sessions[upload_id] = {
+        "filename": filename,
+        "content_type": payload.content_type,
+        "size_bytes": payload.size_bytes,
+        "parts": 0,
+        "state": "uploading",
+        "created": monotonic(),
+    }
+    return JSONResponse(content={"upload_id": upload_id, "chunk_size": UPLOAD_CHUNK_SIZE})
+
+
+@app.put("/api/uploads/{upload_id}/chunks/{index}")
+async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSONResponse:
+    _require_access(request)
+    session = _upload_sessions.get(upload_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
+    if index < 0 or index >= 100000:
+        raise HTTPException(status_code=400, detail="分片序号非法。")
+    chunk_dir = settings.upload_dir / upload_id / "chunks"
+    if not chunk_dir.is_dir():
+        raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="分片内容为空。")
+    if len(body) > UPLOAD_CHUNK_SIZE:
+        raise HTTPException(status_code=413, detail="分片过大。")
+    (chunk_dir / f"{index:06d}.part").write_bytes(body)
+    session["parts"] = max(session.get("parts", 0), index + 1)
+    return JSONResponse(content={"index": index, "bytes": len(body)})
+
+
+@app.post("/api/uploads/{upload_id}/complete")
+async def complete_chunked_upload(upload_id: str, request: Request) -> JSONResponse:
+    _require_access(request)
+    session = _upload_sessions.get(upload_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
+    if session.get("state") != "uploading":
+        raise HTTPException(status_code=409, detail="上传会话状态异常。")
+    upload_dir = settings.upload_dir / upload_id
+    chunk_dir = upload_dir / "chunks"
+    parts = sorted(chunk_dir.glob("*.part"))
+    if not parts:
+        raise HTTPException(status_code=400, detail="未收到任何分片。")
+    if [p.name for p in parts] != [f"{i:06d}.part" for i in range(len(parts))]:
+        raise HTTPException(status_code=400, detail="分片缺失，请重新上传。")
+    local_path = upload_dir / session["filename"]
+    with local_path.open("wb") as target:
+        for part in parts:
+            target.write(part.read_bytes())
+    if local_path.stat().st_size != session["size_bytes"]:
+        raise HTTPException(status_code=400, detail="合并后文件大小不一致。")
+    shutil.rmtree(chunk_dir, ignore_errors=True)
+    session["state"] = "processing"
+    threading.Thread(
+        target=_process_chunked_upload,
+        args=(upload_id, session, local_path),
+        daemon=True,
+    ).start()
+    return JSONResponse(content={"upload_id": upload_id, "state": "processing"})
+
+
+@app.get("/api/uploads/{upload_id}/status")
+async def chunked_upload_status(upload_id: str, request: Request) -> JSONResponse:
+    _require_access(request)
+    session = _upload_sessions.get(upload_id)
+    record = _recall(upload_records, upload_id)
+    if session is None and record is None:
+        raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
+    state = session.get("state") if session else "ready"
+    payload: dict = {"upload_id": upload_id, "state": state}
+    if state == "ready":
+        payload["media"] = record or (session or {}).get("media")
+    elif state == "failed" and session:
+        payload["error"] = session.get("error", "上传失败。")
+    return JSONResponse(content=payload)
+
+
+# ---------------------------------------------------------------------------
+# 文件上传: 接收视频 -> 存本地临时 -> 上传 OBS -> ffprobe -> 返回元数据
+# ---------------------------------------------------------------------------
+
+@app.post("/api/uploads")
+async def upload_video(
+    file: UploadFile = File(...), request: Request = None
+) -> Response:
+    """接收视频文件上传，存到 OBS，返回 upload_id 和元数据。"""
+    _require_access(request)
+
+    content = await file.read()
+    size_bytes = len(content)
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    if size_bytes > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件超过 {settings.max_upload_mb} MB 限制。",
+        )
+
+    upload_id = uuid.uuid4().hex[:16]
+    filename = file.filename or "upload.mp4"
+
+    # 存到本地临时目录
+    local_dir = settings.upload_dir / upload_id
+    local_dir.mkdir(parents=True, exist_ok=True)
+    local_path = local_dir / filename
+    local_path.write_bytes(content)
+
+    # ffprobe 获取元数据
+    meta = probe_metadata(local_path)
+
+    # 上传到 OBS
+    obs_object_key = obs_key(upload_id, filename, "input")
+    obs_ok = upload_to_obs(local_path, obs_object_key)
+
+    # 清理本地临时文件（已传到 OBS）
+    shutil.rmtree(local_dir, ignore_errors=True)
+
+    if not obs_ok:
+        raise HTTPException(status_code=502, detail="上传到 OBS 失败。")
+
+    media_info = {
+        "upload_id": upload_id,
+        "filename": filename,
+        "content_type": file.content_type or "video/mp4",
+        "size_bytes": size_bytes,
+        "size_mb": round(size_bytes / 1024 / 1024, 2),
+        "duration_seconds": meta.get("duration_seconds"),
+        "width": meta.get("width"),
+        "height": meta.get("height"),
+        "codec": meta.get("codec"),
+        "probe_status": "ok" if meta else "unknown",
+        "obs_key": obs_object_key,
+    }
+    _remember(upload_records, upload_id, media_info)
+
+    return JSONResponse(content=media_info)
+
+
+@app.get("/api/uploads/{upload_id}/content")
+async def uploaded_content(upload_id: str, request: Request) -> Response:
+    """获取上传视频的预览 URL（OBS 签名 URL）。"""
+    _require_access(request)
+    record = _recall(upload_records, upload_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="上传记录不存在或已过期。")
+    obs_object_key = record.get("obs_key", "")
+    if not obs_object_key:
+        raise HTTPException(status_code=404, detail="OBS 对象键缺失。")
+    url = sign_url(obs_object_key, 3600)
+    if not url:
+        raise HTTPException(status_code=502, detail="生成 OBS 下载链接失败。")
+    return JSONResponse(content={"preview_url": url})
+
+
+@app.get("/api/media/sample")
+async def sample_media() -> MediaInfo:
+    return uploads.default_media()
+
+
+# ---------------------------------------------------------------------------
+# 计划生成
+# ---------------------------------------------------------------------------
+
+@app.post("/api/plans", response_model=LocalPlanResponse)
+async def create_local_plan(
+    payload: LocalPlanRequest, request: Request
+) -> LocalPlanResponse:
+    """生成执行计划（服务端 FFmpeg 模式）。"""
+    _require_access(request)
+    media = payload.media
+    plan: AgentPlan | None = None
+    planner_reason: str | None = None
+    if settings.llm_configured:
+        plan, planner_reason = await request_llm_plan(
+            payload.prompt, media, mode="local"
+        )
+    else:
+        planner_reason = "未配置 LLM_API_KEY；已使用本地规则计划。"
+
+    planner_mode = "llm" if plan is not None else "fallback"
+    if plan is None:
+        plan = build_fallback_plan(payload.prompt, media, mode="local")
+
+    plan_id = uuid.uuid4().hex
+    response = LocalPlanResponse(
+        plan_id=plan_id,
+        status="planned",
+        mode="server-ffmpeg",
+        team_name=settings.team_name,
+        created_at=datetime.now(UTC).isoformat(),
+        planner=PlannerInfo(
+            mode=planner_mode,
+            model=settings.llm_model if planner_mode == "llm" else "yanlian-local-rules-v1",
+            label=planner_label(planner_mode, settings.llm_provider),
+            reason=planner_reason,
+        ),
+        plan=plan,
+        media=media,
+        note=(
+            "视频已上传至 OBS；点击「开始转码」后服务端 FFmpeg 将从 OBS 拉取源文件，"
+            "执行转码、水印与截帧，结果传回 OBS 并生成 1 小时有效的下载链接。"
+        ),
+        plan_download_url=_download_url(f"/api/plans/{plan_id}/plan"),
+    )
+    _remember(local_plans, plan_id, response)
+    return response
+
+
+@app.get("/api/plans/{plan_id}/plan")
+async def download_local_plan(plan_id: str, request: Request) -> Response:
+    _require_download(request)
+    plan = _recall(local_plans, plan_id)
+    if not plan:
+        raise HTTPException(status_code=404, detail="本地计划不存在或已过期。")
+    content = json.dumps(plan.model_dump(), ensure_ascii=False, indent=2)
+    return Response(
+        content=content,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="yanlian-local-plan-{plan_id}.json"'
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# 服务端转码: 从 OBS 拉源文件 -> FFmpeg -> 结果传回 OBS -> 返回下载链接
+# ---------------------------------------------------------------------------
+
+_transcode_jobs: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+
+
+def _transcode_poll_interval_ms() -> int:
+    try:
+        return max(500, int(os.getenv("TRANSCODE_POLL_INTERVAL_MS", "1500")))
+    except ValueError:
+        return 1500
+
+
+def _run_transcode_job(
+    job_id: str, upload_id: str, filename: str, plan: dict, media: dict
+) -> None:
+    entry = _transcode_jobs.get(job_id)
+    if entry is not None:
+        entry[1]["status"] = "running"
+        entry[1]["progress"] = 1
+        entry[1]["stage"] = "准备中"
+
+    def _on_progress(pct: float, stage: str) -> None:
+        current = _transcode_jobs.get(job_id)
+        if current is not None:
+            current[1]["progress"] = round(float(pct), 1)
+            current[1]["stage"] = stage
+
+    try:
+        result = transcode(upload_id, filename, plan, media, progress_cb=_on_progress)
+        if result.get("status") == "failed":
+            entry = _transcode_jobs.get(job_id)
+            if entry is not None:
+                entry[1]["status"] = "failed"
+                entry[1]["error"] = result.get("error", "转码失败。")
+                entry[1]["result"] = result
+            return
+        result_id = uuid.uuid4().hex[:16]
+        result["result_id"] = result_id
+        _remember(transcode_results, result_id, result)
+        entry = _transcode_jobs.get(job_id)
+        if entry is not None:
+            entry[1]["status"] = "succeeded"
+            entry[1]["progress"] = 100
+            entry[1]["stage"] = "完成"
+            entry[1]["result"] = result
+    except Exception as exc:  # noqa: BLE001
+        print(f"[transcode] job {job_id} failed: {exc}")
+        entry = _transcode_jobs.get(job_id)
+        if entry is not None:
+            entry[1]["status"] = "failed"
+            entry[1]["error"] = f"转码失败：{exc}"
+
+
+@app.post("/api/transcode")
+async def start_transcode(payload: dict, request: Request) -> Response:
+    """提交异步转码任务：立即返回 job_id，前端轮询状态，避免长请求超过隧道超时。"""
+    _require_access(request)
+
+    upload_id = payload.get("upload_id")
+    if not upload_id:
+        raise HTTPException(status_code=400, detail="缺少 upload_id。")
+    record = _recall(upload_records, upload_id)
+    if not record:
+        raise HTTPException(
+            status_code=404, detail="上传记录不存在或已过期，请重新上传视频。"
+        )
+
+    filename = payload.get("filename") or record.get("filename") or "upload.mp4"
+    plan = payload.get("plan") or {}
+    media = dict(payload.get("media") or {})
+    for key in ("duration_seconds", "width", "height", "size_mb"):
+        if not media.get(key):
+            media[key] = record.get(key)
+
+    job_id = uuid.uuid4().hex[:16]
+    _transcode_jobs[job_id] = (
+        monotonic(),
+        {
+            "status": "queued",
+            "upload_id": upload_id,
+            "poll_interval_ms": _transcode_poll_interval_ms(),
+            "progress": 0,
+            "stage": "排队中",
+        },
+    )
+    threading.Thread(
+        target=_run_transcode_job,
+        args=(job_id, upload_id, filename, plan, media),
+        daemon=True,
+    ).start()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "job_id": job_id,
+            "status": "queued",
+            "poll_interval_ms": _transcode_poll_interval_ms(),
+            "expires_in": settings.store_ttl_seconds,
+        },
+    )
+
+
+@app.get("/api/transcode/{job_id}/status")
+async def transcode_job_status(job_id: str, request: Request) -> JSONResponse:
+    _require_access(request)
+    entry = _transcode_jobs.get(job_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
+    created, state = entry
+    if monotonic() - created > settings.store_ttl_seconds:
+        _transcode_jobs.pop(job_id, None)
+        raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
+    content: dict = {
+        "job_id": job_id,
+        "status": state["status"],
+        "progress": state.get("progress", 0),
+        "stage": state.get("stage", ""),
+        "poll_interval_ms": state.get("poll_interval_ms", _transcode_poll_interval_ms()),
+    }
+    if state["status"] == "succeeded":
+        content["result"] = state.get("result")
+    elif state["status"] == "failed":
+        content["error"] = state.get("error", "转码失败。")
+        if state.get("result"):
+            content["result"] = state["result"]
+    return JSONResponse(content=content)
+
+
+@app.get("/api/results/{result_id}/download")
+async def download_result(result_id: str, request: Request) -> Response:
+    """获取转码结果的 OBS 下载链接。"""
+    _require_access(request)
+    result = _recall(transcode_results, result_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="结果不存在或已过期。")
+    url = result.get("download_url", "")
+    if not url:
+        raise HTTPException(status_code=404, detail="下载链接缺失。")
+    return JSONResponse(
+        content={"download_url": url, "filename": result.get("output_filename", "")}
+    )
+
+
+# ---------------------------------------------------------------------------
+# 原有 /api/jobs 端点保留
+# ---------------------------------------------------------------------------
+
+@app.post("/api/jobs", response_model=JobResponse)
+async def create_job(payload: PlanRequest, request: Request) -> JobResponse:
+    _require_access(request)
+    media = uploads.default_media()
+
+    plan: AgentPlan | None = None
+    planner_reason: str | None = None
+    if settings.llm_configured:
+        plan, planner_reason = await request_llm_plan(payload.prompt, media)
+    else:
+        planner_reason = "未配置 LLM_API_KEY；已使用本地规则引擎生成计划。"
+
+    planner_mode = "llm" if plan is not None else "fallback"
+    if plan is None:
+        plan = build_fallback_plan(payload.prompt, media)
+
+    job_id = uuid.uuid4().hex
+    execution = build_execution(plan, media, settings)
+    response = JobResponse(
+        job_id=job_id,
+        status="succeeded",
+        team_name=settings.team_name,
+        created_at=datetime.now(UTC).isoformat(),
+        planner=PlannerInfo(
+            mode=planner_mode,
+            model=settings.llm_model if planner_mode == "llm" else "yanlian-rules-v1",
+            label=planner_label(planner_mode, settings.llm_provider),
+            reason=planner_reason,
+        ),
+        plan=plan,
+        execution=execution,
+        media=media,
+        plan_download_url=_download_url(f"/api/jobs/{job_id}/plan"),
+    )
+    _remember(jobs, job_id, response)
+    return response
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobResponse)
+async def get_job(job_id: str, request: Request) -> JobResponse:
+    _require_access(request)
+    job = _recall(jobs, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    return job
+
+
+@app.get("/api/jobs/{job_id}/plan")
+async def download_plan(job_id: str, request: Request) -> Response:
+    _require_download(request)
+    job = _recall(jobs, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    content = json.dumps(job.model_dump(), ensure_ascii=False, indent=2)
+    return Response(
+        content=content,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="yanlian-plan-{job_id}.json"',
+        },
+    )
+
+
+@app.get("/api")
+async def api_index() -> JSONResponse:
+    return JSONResponse(
+        {
+            "app": settings.app_name,
+            "team": settings.team_name,
+            "endpoints": [
+                "/api/health",
+                "/api/uploads",
+                "/api/plans",
+                "/api/transcode",
+                "/api/media/sample",
+            ],
+        }
+    )
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt() -> FileResponse:
+    return FileResponse(STATIC_DIR / "robots.txt", media_type="text/plain")
+
+
+@app.get("/privacy.html", include_in_schema=False)
+async def privacy_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "privacy.html", media_type="text/html")
+
+
+@app.get("/terms.html", include_in_schema=False)
+async def terms_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "terms.html", media_type="text/html")
+
+
+@app.get("/fonts.html", include_in_schema=False)
+async def font_license_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "fonts.html", media_type="text/html")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html")

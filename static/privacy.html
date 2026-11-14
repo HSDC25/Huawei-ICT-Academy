@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0b0d0a">
+  <title>隐私协议 · 靠谱的不靠谱工坊</title>
+  <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=20261104h">
+  <link rel="stylesheet" href="/static/legal.css?v=20261104c">
+  <script src="/static/theme.js?v=20261104b" defer></script>
+</head>
+<body class="legal-page">
+  <header class="legal-nav">
+    <a class="legal-brand" href="/" aria-label="返回靠谱的不靠谱工坊首页">
+      <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261104a" alt=""></span>
+      <span class="legal-brand-copy">
+        <strong>靠谱的不靠谱工坊</strong>
+        <span>RELIABLY UNRELIABLE / LEGAL 01</span>
+      </span>
+    </a>
+    <nav class="legal-nav-links" aria-label="法律文档导航">
+      <a href="/">返回首页</a>
+      <a href="/terms.html">用户协议</a>
+    </nav>
+  </header>
+
+  <main class="legal-shell">
+    <header class="legal-header">
+      <p class="legal-kicker">Privacy Policy / 隐私协议</p>
+      <h1>你的视频，<br><em>上传至云端处理。</em></h1>
+      <p class="legal-meta">
+        <span>生效日期：2026-11-13</span>
+        <span>版本：v2.0</span>
+        <span>适用：靠谱的不靠谱工坊 参赛 Demo</span>
+      </p>
+    </header>
+
+    <div class="legal-layout">
+      <aside class="legal-toc" aria-label="目录">
+        <p class="legal-toc-label">Contents</p>
+        <ol>
+          <li><a href="#scope">01 适用范围</a></li>
+          <li><a href="#data">02 我们处理的信息</a></li>
+          <li><a href="#purpose">03 处理目的</a></li>
+          <li><a href="#retention">04 保存期限</a></li>
+          <li><a href="#sharing">05 共享与委托处理</a></li>
+          <li><a href="#security">06 安全措施</a></li>
+          <li><a href="#rights">07 你的选择与权利</a></li>
+          <li><a href="#minors">08 未成年人</a></li>
+          <li><a href="#changes">09 协议更新</a></li>
+          <li><a href="#contact">10 联系我们</a></li>
+        </ol>
+      </aside>
+
+      <article class="legal-body">
+        <section id="scope">
+          <h2><span>01</span>适用范围</h2>
+          <p>本协议适用于"靠谱的不靠谱工坊"参赛 Demo（以下简称"本服务"），包括通过公网链接访问的网页、视频上传与服务端转码功能，以及页面调用的规划接口。</p>
+          <p>本服务由"不靠谱队"参赛团队提供，不是华为云官方产品或商业服务。本服务当前没有账号注册、登录、支付或广告系统。</p>
+          <div class="legal-note">
+            <p><strong>一句话说明：</strong>你选择的视频会上传至华为云 OBS 对象存储；服务端 FFmpeg 9.0 从 OBS 拉取源文件进行转码、水印与截帧，结果传回 OBS 并生成 1 小时有效的临时下载链接。视频文件及处理产物均存储在 OBS 中。</p>
+          </div>
+        </section>
+
+        <section id="data">
+          <h2><span>02</span>我们处理的信息</h2>
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>信息类型</th>
+                <th>是否上传至云端</th>
+                <th>用途</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>你选择的视频文件</td>
+                <td><strong>是。</strong>上传至华为云 OBS 对象存储（cn-south-1 区域）。</td>
+                <td>服务端 FFmpeg 9.0 从 OBS 拉取源文件，执行转码、文字水印与截帧；处理结果传回 OBS。</td>
+              </tr>
+              <tr>
+                <td>转码产物（MP4、JPG 截帧）</td>
+                <td><strong>是。</strong>存储在 OBS，生成 1 小时有效的签名下载链接。</td>
+                <td>供你下载和预览处理结果。链接过期后文件仍在 OBS，但无法通过该链接访问。</td>
+              </tr>
+              <tr>
+                <td>自然语言需求</td>
+                <td>是。发送到本服务的 <code>/api/plans</code> 接口。</td>
+                <td>理解你想完成的媒体处理动作，生成受约束的执行计划。</td>
+              </tr>
+              <tr>
+                <td>媒体元数据</td>
+                <td>是。包括文件名、文件类型、体积、时长、分辨率、编码标识。</td>
+                <td>校验计划参数；文件名可能包含你自行命名的信息，请避免写入敏感内容。</td>
+              </tr>
+              <tr>
+                <td>访问日志</td>
+                <td>是。服务器和 Caddy 会记录 IP、时间、请求方法、路径、状态码、User-Agent 等。</td>
+                <td>保障服务安全、排查故障、识别滥用行为。</td>
+              </tr>
+              <tr>
+                <td>LLM 规划请求</td>
+                <td>仅在服务端配置了 <code>LLM_API_KEY</code> 时，文字需求和媒体元数据会发送到当前配置的大模型服务（当前为 LongCat）。</td>
+                <td>由大模型生成计划。视频文件不会发送给模型服务，仅发送文字需求和元数据。</td>
+              </tr>
+              <tr>
+                <td>主题偏好（localStorage）</td>
+                <td>否。仅保存在你的浏览器，键名为 <code>yanlink-theme</code>，不上传服务器。</td>
+                <td>记住你选择的配色。</td>
+              </tr>
+              <tr>
+                <td>Cookie、广告标识</td>
+                <td><strong>否。</strong>当前版本不使用 Cookie 或广告追踪。</td>
+                <td>不适用。</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>请不要在需求文字或文件名中填写身份证号、手机号、住址、账号密码、商业秘密等不必要的敏感信息。</p>
+          <p>提交给大模型的内容仅用于本次生成计划，我们不会将其用于训练本团队的模型。第三方模型服务是否留存、如何使用，适用其自身的服务条款与隐私政策。</p>
+        </section>
+
+        <section id="purpose">
+          <h2><span>03</span>处理目的</h2>
+          <ul>
+            <li>生成媒体处理计划，并在页面上展示步骤、参数和风险提示；</li>
+            <li>将视频上传至 OBS，由服务端 FFmpeg 9.0 完成转码、水印与截帧；</li>
+            <li>将处理结果传回 OBS 并生成临时下载链接供你获取；</li>
+            <li>维持接口与页面安全，识别异常请求、攻击和滥用；</li>
+            <li>在你反馈问题时定位故障；</li>
+            <li>在配置 LLM 时调用大模型完成意图解析。</li>
+          </ul>
+          <p>我们不会将上述信息用于广告画像、跨站追踪或出售给第三方。</p>
+        </section>
+
+        <section id="retention">
+          <h2><span>04</span>保存期限</h2>
+          <ul>
+            <li><strong>视频源文件：</strong>上传至 OBS 后存储在 <code>input/</code> 前缀下，当前版本不做自动清理，将在后续迭代中加入 TTL 过期策略。</li>
+            <li><strong>转码产物：</strong>存储在 OBS <code>output/</code> 前缀下，签名下载链接有效期为 1 小时；链接过期后文件仍在 OBS，可通过 OBS 管理控制台或后续请求重新生成链接。</li>
+            <li><strong>计划记录：</strong>仅保存在服务进程内存中，默认保留 1 小时、最多 500 条，服务重启即清空，不做磁盘持久化。</li>
+            <li><strong>访问日志：</strong>Caddy 访问日志按当前配置滚动保存，保留约 7 天；用于安全排查，不记录请求体。</li>
+            <li><strong>LLM 处理：</strong>如启用 LongCat，相关处理与留存适用其服务条款和隐私政策；我们不会另行长期保存模型请求内容。</li>
+          </ul>
+        </section>
+
+        <section id="sharing">
+          <h2><span>05</span>共享与委托处理</h2>
+          <p>我们不会出售你的个人信息。仅在以下必要范围内共享或委托处理：</p>
+          <ul>
+            <li><strong>华为云 OBS（对象存储）：</strong>视频源文件和转码产物存储在华为云 OBS cn-south-1 区域。OBS 的数据处理和安全合规适用华为云对象存储服务条款和隐私政策。</li>
+            <li><strong>LongCat（当前 LLM）：</strong>当服务端配置了 API Key 时，将文字需求和媒体元数据发送给 LongCat OpenAI 兼容接口以生成计划。视频文件不发送给模型服务。未配置 Key 时使用本地规则引擎。</li>
+            <li><strong>云服务器与日志服务：</strong>为提供网页和接口，服务器会处理必要的访问日志。</li>
+            <li><strong>法律要求：</strong>在法律法规要求、司法机关或主管部门依法提出要求时，我们可能提供必要信息。</li>
+          </ul>
+          <p>除上述情形外，未经你同意，我们不会向无关第三方提供你的信息。</p>
+        </section>
+
+        <section id="security">
+          <h2><span>06</span>安全措施</h2>
+          <ul>
+            <li>全站通过 HTTPS 提供，使用 DevBridge 隧道加密传输；</li>
+            <li>视频上传通过 <code>/api/uploads</code> 接口，受访问口令保护和请求体大小限制（200 MB）；</li>
+            <li>OBS 桶通过 AK/SK 认证访问，签名下载链接有 1 小时有效期；</li>
+            <li><code>/api/*</code> 请求体限制为 128KB（文件上传接口除外），降低滥用风险；</li>
+            <li>规划接口默认需要演示访问口令，并按客户端 IP 限流；</li>
+            <li>API Key 和 OBS AK/SK 只保存在服务端环境变量，不进入前端代码或页面源码；</li>
+            <li>页面设置 CSP、X-Content-Type-Options 等安全响应头。</li>
+          </ul>
+          <p>互联网服务不存在绝对安全。请勿使用本 Demo 处理违法、侵权或你不拥有权利的素材。</p>
+          <div class="legal-note">
+            <p><strong>Demo 局限：</strong>当前版本受演示成本限制，未接入云端自动内容审核或人工审核。本版本仅用于赛事演示和受邀体验，不是商用最终版本。后续将考虑在视频上传前接入内容审核并更新本协议。</p>
+          </div>
+        </section>
+
+        <section id="rights">
+          <h2><span>07</span>你的选择与权利</h2>
+          <ul>
+            <li>你可以随时关闭页面、停止本次处理；</li>
+            <li>你可以不使用示例视频，改选自己的素材；也可以只浏览页面，不提交需求；</li>
+            <li>转码结果下载链接 1 小时内有效，你可在有效期内自由下载；</li>
+            <li>如需删除已上传至 OBS 的源文件或转码产物，可通过下方联系方式提出；</li>
+            <li>如需查询、删除或更正与你有关的服务端日志，可通过下方联系方式提出；</li>
+            <li>如你认为本服务处理你的信息不当，可先与我们联系，也可以向有关主管部门反映。</li>
+          </ul>
+          <p>由于本服务没有账号体系，我们无法仅凭一个计划编号定位到具体个人；必要时请提供请求时间、IP 和页面路径，以便核查。</p>
+        </section>
+
+        <section id="minors">
+          <h2><span>08</span>未成年人</h2>
+          <p>本服务面向具备完全民事行为能力的参赛展示与一般技术体验用户，不专门面向未成年人。不满 14 周岁的未成年人，应在父母或其他监护人同意和指导下使用；监护人应避免让未成年人处理含有个人隐私或不良内容的素材。</p>
+        </section>
+
+        <section id="changes">
+          <h2><span>09</span>协议更新</h2>
+          <p>我们可能因功能调整、接入新的云服务或法律要求更新本协议。更新后会在本页面标注新的生效日期和版本号。若变更会实质影响你的权益，我们会以页面提示等合理方式告知。</p>
+        </section>
+
+        <section id="contact">
+          <h2><span>10</span>联系我们</h2>
+          <p>对本协议或信息处理有疑问，可联系：<a href="mailto:feedback@hsdc.cloud">feedback@hsdc.cloud</a>。该邮箱仅用于本次参赛 Demo 的隐私与安全问题沟通。</p>
+          <p>本协议自 2026-11-13 起生效。</p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="legal-footer">
+<span>© 2026 不靠谱队 · 靠谱的不靠谱工坊。保留所有权利。</span>
+    <span class="legal-footer-links">
+      <a href="/">返回首页</a>
+      <a href="/terms.html">用户协议</a>
+      <a href="/fonts.html">字体许可</a>
+    </span>
+  </footer>
+</body>
+</html>

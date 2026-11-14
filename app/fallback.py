@@ -1,0 +1,223 @@
+import re
+from typing import Any
+
+from .models import ActionStep, AgentPlan, MediaInfo
+
+
+def _extract_target_mb(prompt: str) -> float | None:
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:m|mb|mib)", prompt, re.IGNORECASE)
+    if match:
+        value = float(match.group(1))
+        if 1 <= value <= 4096:
+            return value
+    if "压到" in prompt and "一半" in prompt:
+        return -1.0
+    return None
+
+
+def _extract_screenshot_count(prompt: str) -> int:
+    match = re.search(r"截\s*(\d+)\s*帧", prompt)
+    if match:
+        return min(int(match.group(1)), 6)
+    if "截帧" in prompt or "封面" in prompt or "截图" in prompt:
+        return 3
+    return 0
+
+
+def _extract_resolution(prompt: str) -> str | None:
+    lower = prompt.lower()
+    if "4k" in lower or "2160" in lower:
+        return "2160p"
+    match = re.search(r"(1080|720|480)\s*p?", lower)
+    if match:
+        return f"{match.group(1)}p"
+    return None
+
+
+def _extract_watermark(prompt: str) -> tuple[str, str, str | None]:
+    text = ""
+    position = "bottom-right"
+    warning = None
+
+    match = re.search(r"水印[「『\"']?(.+?)[」』\"']?", prompt)
+    if match:
+        text = match.group(1).strip()
+    elif "水印" in prompt:
+        text = "靠谱的不靠谱工坊"
+
+    if "左上" in prompt:
+        position = "top-left"
+    elif "右上" in prompt:
+        position = "top-right"
+    elif "左下" in prompt:
+        position = "bottom-left"
+    elif "右下" in prompt:
+        position = "bottom-right"
+    elif "居中" in prompt or "中间" in prompt:
+        position = "center"
+
+    if "图片水印" in prompt or "logo 水印" in prompt or "logo水印" in prompt:
+        warning = "图片水印需要额外素材；当前版本仅支持文字水印。"
+
+    if not text:
+        text = "靠谱的不靠谱工坊"
+    return text[:24], position, warning
+
+
+def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
+    local_mode = mode == "local"
+    tool_prefix = "local" if local_mode else "mpc"
+    compact = re.sub(r"\s+", " ", prompt).strip()
+    warnings: list[str] = []
+
+    # 统一使用服务端 FFmpeg + OBS 的描述
+    assumptions = [
+        "视频已上传至 OBS，服务端 FFmpeg 从 OBS 拉取源文件处理。",
+        "截图时间点由服务端按视频时长均匀采样，最多 6 帧。",
+        "转码、文字水印和截帧均在服务端 FFmpeg 完成，结果传回 OBS。",
+        "未指定编码时默认使用 H.264 + MP4，优先保证微信与浏览器兼容性。",
+    ]
+
+    target_mb = _extract_target_mb(compact)
+    shot_count = _extract_screenshot_count(compact)
+    resolution = _extract_resolution(compact)
+    watermark_text, watermark_position, watermark_warning = _extract_watermark(compact)
+    if watermark_warning:
+        warnings.append(watermark_warning)
+
+    wants_transcode = any(
+        word in compact
+        for word in ("压缩", "微信", "码率", "转码", "体积", "大小", "分辨率", "mp4", "4k", "高清", "超清")
+    )
+    if target_mb is not None:
+        wants_transcode = True
+    if target_mb is not None and target_mb < 5:
+        warnings.append("目标体积小于 5 MB，可能明显损伤画质；建议先以 10 MB 以上做画质基线。")
+    if target_mb is not None and media.size_mb > 0 and target_mb >= media.size_mb * 0.95:
+        warnings.append(
+            f"源片约 {media.size_mb:.1f} MB，已低于 {target_mb:g} MB 目标；"
+            "本次体积压缩空间有限，主要演示兼容转码、水印与截帧链路。"
+        )
+
+    if watermark_text:
+        wants_transcode = True
+        assumptions.append("文字水印随转码任务一并下发，避免重复编码。")
+
+    lower = compact.lower()
+    if "webm" in lower:
+        warnings.append("当前版本输出固定为 MP4；WebM 已从本次执行计划中移除。")
+    if "gif" in lower or "动图" in lower:
+        warnings.append("转动图暂列为下一阶段能力，本版不阻塞转码、水印与截图主链路。")
+    if "指纹" in compact or "版权" in compact:
+        warnings.append("视频指纹属于差异化扩展，本版只展示入口，不发起实际版权任务。")
+
+    if media.kind == "sample" or not media.upload_id:
+        warnings.append("当前未上传源视频，使用示例素材元数据；真实转码需要已上传的视频。")
+
+    if not any((wants_transcode, shot_count, watermark_text)):
+        wants_transcode = True
+        assumptions.append("需求中没有明确媒体参数，默认先做一次微信分享友好的压缩。")
+
+    if not target_mb and wants_transcode:
+        target_mb = 50.0
+        assumptions.append("检测到微信分享场景，默认目标体积为 50 MB。")
+
+    actions: list[ActionStep] = [
+        ActionStep(
+            id="inspect",
+            tool="video.inspect",
+            title="读取素材与需求上下文",
+            description="确认源视频元数据、目标平台和可执行的媒体参数。",
+            params={
+                "filename": media.filename,
+                "duration_seconds": media.duration_seconds,
+                "size_mb": media.size_mb,
+            },
+        )
+    ]
+
+    if wants_transcode:
+        params: dict[str, Any] = {
+            "max_size_mb": target_mb if target_mb else None,
+            "container": "mp4",
+            "codec": "h264",
+            "resolution": resolution or "source",
+            "preset": "wechat" if target_mb == 50.0 or "微信" in compact else "balanced",
+        }
+        res_label = resolution or "源分辨率"
+        actions.append(
+            ActionStep(
+                id="transcode",
+                tool=f"{tool_prefix}.transcode",  # type: ignore[arg-type]
+                title=f"服务端转码 {res_label}",
+                description=(
+                    f"按 H.264 / MP4 转码，控制在 {params['max_size_mb']:g} MB 以内；"
+                    "服务端 FFmpeg 从 OBS 拉取源文件，转码后传回 OBS。"
+                ),
+                params=params,
+            )
+        )
+
+    if watermark_text:
+        actions.append(
+            ActionStep(
+                id="watermark",
+                tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
+                title="叠加文字水印",
+                description=(
+                    f"将“{watermark_text}”放在画面 {watermark_position}，随转码一并下发。"
+                ),
+                params={
+                    "text": watermark_text,
+                    "position": watermark_position,
+                    "text_context_base64": None,
+                },
+            )
+        )
+
+    if shot_count:
+        actions.append(
+            ActionStep(
+                id="thumbnail",
+                tool=f"{tool_prefix}.thumbnail",  # type: ignore[arg-type]
+                title=f"抽取 {shot_count} 帧封面",
+                description="按视频时长均匀选择时间点，服务端 FFmpeg 生成 JPG 截图素材。",
+                params={"count": shot_count, "format": "jpg", "max_length": 960},
+            )
+        )
+
+    actions.append(
+        ActionStep(
+            id="report",
+            tool=f"{tool_prefix}.report",  # type: ignore[arg-type]
+            title="生成处理报告",
+            description="对比处理前后体积、压缩率与任务耗时，输出可下载的执行清单。",
+            params={"include": ["size", "compression", "duration", "screenshots"]},
+        )
+    )
+
+    title_parts = []
+    if wants_transcode:
+        title_parts.append("微信适配" if "微信" in compact else "视频转码")
+    if watermark_text:
+        title_parts.append("文字水印")
+    if shot_count:
+        title_parts.append(f"{shot_count} 帧封面")
+    title = " · ".join(title_parts) or "智能媒体处理"
+
+    preset = "wechat" if "微信" in compact or target_mb == 50.0 else "cover" if shot_count else "custom"
+    confidence = 0.84 if any((target_mb, shot_count, watermark_text, resolution)) else 0.63
+    summary = (
+        f"从一句自然语言中识别出 {len(actions) - 2} 个媒体动作，"
+        "校验后合并为一条服务端 FFmpeg 任务链，结果传回 OBS 并生成可追溯的执行报告。"
+    )
+
+    return AgentPlan(
+        title=title,
+        summary=summary,
+        preset=preset,
+        confidence=confidence,
+        pipeline=actions,
+        warnings=warnings,
+        assumptions=assumptions,
+    )

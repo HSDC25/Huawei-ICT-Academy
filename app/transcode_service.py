@@ -1,0 +1,572 @@
+"""服务端转码服务：从 OBS 下载源文件 → FFmpeg 转码+水印+截帧 → 上传结果到 OBS。
+
+使用 /usr/local/bin/ffmpeg（9.0.2 static build），不依赖浏览器 ffmpeg.wasm。
+支持 HDR 检测和 tone mapping（HDR→SDR），避免亮度丢失。
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from .config import settings
+from .obs import download_from_obs, sign_url, upload_to_obs, obs_key
+
+
+def _run_ffmpeg_progress(
+    args: list[str], timeout: int, duration: float, on_pct
+) -> tuple[bool, str]:
+    """执行 ffmpeg 并从 stderr 的 time= 解析真实进度（0-100）。"""
+    cmd = [settings.ffmpeg_path, *args]
+    print(f"[FFmpeg] {' '.join(cmd[:8])}...")
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1
+    )
+    tail: list[str] = []
+    try:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            tail.append(line)
+            if len(tail) > 80:
+                tail.pop(0)
+            if duration > 0 and "time=" in line:
+                m = re.search(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", line)
+                if m:
+                    sec = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+                    on_pct(min(99.0, max(0.0, sec / duration * 100)))
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return False, "ffmpeg timeout"
+    if proc.returncode != 0:
+        return False, f"ffmpeg 返回 {proc.returncode}: {''.join(tail)[-500:]}"
+    return True, "".join(tail)[-500:]
+
+
+def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
+    """执行 ffmpeg 命令，返回 (成功, 输出)。"""
+    cmd = [settings.ffmpeg_path, *args]
+    print(f"[FFmpeg] {' '.join(cmd[:8])}...")
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    output = result.stderr[-500:] if result.stderr else ""
+    if result.returncode != 0:
+        return False, f"ffmpeg 返回 {result.returncode}: {output}"
+    return True, output
+
+
+def _run_ffprobe(path: Path) -> dict[str, Any]:
+    """用 ffprobe 获取视频元数据。"""
+    cmd = [
+        settings.ffprobe_path,
+        "-v", "error",
+        "-print_format", "json",
+        "-show_format", "-show_streams",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        if result.returncode != 0:
+            return {}
+        return json.loads(result.stdout)
+    except Exception:
+        return {}
+
+
+# HDR 相关的 transfer characteristics（ffprobe 的 color_transfer 字段）
+# smpte2084 = PQ (HDR10), arib-std-b67 = HLG (HDR HLG)
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
+# HDR 相关的 color primaries
+HDR_PRIMARIES = {"bt2020", "bt2020nc"}
+
+
+def _detect_hdr(stream: dict[str, Any]) -> dict[str, Any]:
+    """从 ffprobe video stream 检测 HDR 信息。
+
+    返回:
+      {
+        "is_hdr": bool,
+        "color_primaries": str,
+        "color_transfer": str,
+        "color_space": str,
+        "hdr_type": "HDR10" | "HLG" | "SDR" | "unknown",
+      }
+    """
+    cp = str(stream.get("color_primaries", "")).lower()
+    ct = str(stream.get("color_transfer", "")).lower()
+    cs = str(stream.get("color_space", "")).lower()
+
+    pix = str(stream.get("pix_fmt", "")).lower()
+    side = stream.get("side_data_list") or []
+    dolby_vision = any("DOVI" in str((item or {}).get("side_data_type", "")) for item in side if isinstance(item, dict))
+    is_hdr = ct in HDR_TRANSFERS or cp in HDR_PRIMARIES or dolby_vision
+
+    if ct == "smpte2084":
+        hdr_type = "HDR10"
+    elif ct == "arib-std-b67":
+        hdr_type = "HLG"
+    elif is_hdr:
+        hdr_type = "HDR10"
+    else:
+        hdr_type = "SDR" if ct in ("bt709", "bt601", "smpte170m") else "unknown"
+
+    if dolby_vision:
+        hdr_type = "DolbyVision"
+    return {
+        "is_hdr": is_hdr,
+        "color_primaries": cp,
+        "color_transfer": ct,
+        "color_space": cs,
+        "hdr_type": hdr_type,
+        "dolby_vision": dolby_vision,
+    }
+
+
+def probe_metadata(path: Path) -> dict[str, Any]:
+    """从 ffprobe 结果中提取关键元数据，包括 HDR 检测。"""
+    raw = _run_ffprobe(path)
+    if not raw:
+        return {}
+    streams = raw.get("streams", [])
+    vs = next((s for s in streams if s.get("codec_type") == "video"), None)
+    fmt = raw.get("format", {})
+    if not vs:
+        return {}
+    try:
+        duration = float(fmt.get("duration") or vs.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+
+    hdr_info = _detect_hdr(vs)
+
+    return {
+        "duration_seconds": round(duration, 2) if duration > 0 else None,
+        "width": int(vs.get("width") or 0) or None,
+        "height": int(vs.get("height") or 0) or None,
+        "codec": str(vs.get("codec_name") or "")[:24] or None,
+        "is_hdr": hdr_info["is_hdr"],
+        "hdr_type": hdr_info["hdr_type"],
+        "color_primaries": hdr_info["color_primaries"],
+        "color_transfer": hdr_info["color_transfer"],
+        "color_space": hdr_info["color_space"],
+        "pix_fmt": str(vs.get("pix_fmt") or ""),
+        "is_10bit": ("10" in str(vs.get("pix_fmt") or "")) or ("12" in str(vs.get("pix_fmt") or "")),
+        "dolby_vision": hdr_info.get("dolby_vision", False),
+    }
+
+
+def _zscale_prim(p: str) -> str:
+    return {"bt2020": "2020", "bt2020nc": "2020", "bt2020c": "2020",
+            "bt709": "709", "smpte170m": "170m"}.get((p or "").lower(), "input")
+
+
+def _zscale_matrix(m: str) -> str:
+    return {"bt2020nc": "2020_ncl", "bt2020c": "2020_cl", "bt2020": "2020_ncl",
+            "bt709": "709", "smpte170m": "170m"}.get((m or "").lower(), "input")
+
+
+def _build_tonemap_filter(color_meta: dict | None = None) -> str:
+    """HDR→SDR tone mapping 正确链：必须线性 + 单精度浮点 + tonemap + bt709 + 8bit。
+
+    注意：仅在“要输出 SDR”时使用；保留 HDR 时绝不调用。
+    """
+    cm = color_meta or {}
+    tin = cm.get("color_transfer") or "arib-std-b67"
+    pin = _zscale_prim(cm.get("color_primaries") or "bt2020")
+    min_ = _zscale_matrix(cm.get("color_space") or "bt2020nc")
+    return (
+        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=100,"
+        "format=gbrpf32le,"
+        "tonemap=tonemap=mobius:param=0.3:desat=2,"
+        "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
+        "format=yuv420p"
+    )
+
+
+
+def _build_transcode_args(
+    input_path: Path,
+    output_path: Path,
+    target_mb: float | None,
+    duration: float,
+    source_size_mb: float,
+    watermark_path: Path | None = None,
+    watermark_position: str = "BottomRight",
+    width: int = 1280,
+    is_hdr: bool = False,
+    color_meta: dict | None = None,
+    preserve_hdr: bool = True,
+) -> list[str]:
+    """构建 ffmpeg 参数。
+
+    preserve_hdr=True 且源是 HDR 时：不做任何 tonemap/scale/format 转换，
+    用 libx265 + yuv420p10le + 源色彩标签，保 HDR 原样。否则走 SDR 路径。
+    """
+    cm = color_meta or {}
+    prim = cm.get("color_primaries") or "bt709"
+    trc = cm.get("color_transfer") or "bt709"
+    matrix = cm.get("color_space") or "bt709"
+    preserve = bool(preserve_hdr and is_hdr)
+
+    args = ["-i", str(input_path)]
+    if watermark_path:
+        margin = max(16, round(width * 0.022))
+        x = f"W-w-{margin}" if "Right" in watermark_position else f"{margin}"
+        y = f"H-h-{margin}" if "Bottom" in watermark_position else f"{margin}"
+        args.extend([
+            "-i", str(watermark_path),
+            "-filter_complex", f"[0:v][1:v]overlay={x}:{y}:format=auto[v]",
+            "-map", "[v]", "-map", "0:a?",
+        ])
+    else:
+        args.extend(["-map", "0:v:0", "-map", "0:a?"])
+
+    high_quality = not (target_mb and target_mb > 0 and duration > 0)
+
+    if preserve:
+        args.extend([
+            "-c:v", "libx265",
+            "-preset", "medium" if high_quality else "veryfast",
+            "-pix_fmt", "yuv420p10le",
+            "-x265-params",
+            f"colorprim={prim}:transfer={trc}:colormatrix={matrix}:range=limited",
+            "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+            "-color_range", "tv", "-tag:v", "hvc1",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", "-fps_mode", "cfr",
+        ])
+        if not high_quality:
+            target_kbps = (target_mb * 8 * 1024) / duration
+            video_kbps = max(160, min(20000, target_kbps * 0.6))
+            args.extend(["-b:v", f"{round(video_kbps)}k"])
+        else:
+            args.extend(["-crf", "20"])
+    else:
+        if is_hdr:
+            args.extend(["-vf", _build_tonemap_filter(cm)])
+        args.extend([
+            "-c:v", "libx264",
+            "-preset", "medium" if high_quality else "veryfast",
+            "-pix_fmt", "yuv420p",
+            "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-colorspace", "bt709", "-color_range", "tv",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", "-fps_mode", "cfr",
+        ])
+        if not high_quality:
+            source_kbps = (source_size_mb * 8 * 1024) / duration if duration > 0 else 0
+            target_kbps = (target_mb * 8 * 1024) / duration
+            cap = source_kbps * 0.92 if source_kbps > 0 else target_kbps
+            video_kbps = max(160, min(8000, min(target_kbps - 96, cap)))
+            args.extend(["-b:v", f"{round(video_kbps)}k",
+                         "-maxrate", f"{round(video_kbps * 1.15)}k",
+                         "-bufsize", f"{round(video_kbps * 2)}k"])
+        else:
+            args.extend(["-crf", "18"])
+
+    args.extend(["-y", str(output_path)])
+    return args
+
+
+
+_CJK_FONT_CANDIDATES = [
+    "/workspace/persist/fonts/ukai.ttc",
+    "/usr/share/fonts/cjkuni-ukai/ukai.ttc",
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+]
+
+
+def _resolve_cjk_font() -> str | None:
+    """定位一个支持中文的字体文件，供 ffmpeg drawtext 使用。"""
+    for candidate in _CJK_FONT_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    for pattern in (
+        "/usr/share/fonts/**/*CJK*.ttc",
+        "/usr/share/fonts/**/*CJK*.otf",
+        "/usr/share/fonts/**/ukai.ttc",
+        "/usr/share/fonts/**/wqy*.ttc",
+        "/workspace/yanlian/static/fonts/*.ttf",
+        "/workspace/yanlian/static/fonts/*.otf",
+    ):
+        for match in glob.glob(pattern, recursive=True):
+            return match
+    return None
+
+
+def _create_watermark_png(
+    width: int, height: int, text: str, output_path: Path
+) -> None:
+    """生成透明背景、白字带描边、支持中文的水印 PNG（无底色）。"""
+    font_size = max(22, round(max(width, height) * 0.036))
+    fontfile = _resolve_cjk_font()
+    text_file = output_path.with_suffix(".txt")
+    text_file.write_text(text, encoding="utf-8")
+    box_w = int(len(text) * font_size * 1.08) + font_size * 2
+    box_h = int(font_size * 1.9)
+    drawtext = (
+        f"drawtext=textfile='{text_file}':fontcolor=white:fontsize={font_size}"
+        f":borderw=2:bordercolor=black@0.55"
+        f":x=(w-text_w)/2:y=(h-text_h)/2"
+    )
+    if fontfile:
+        drawtext += f":fontfile='{fontfile}'"
+    args = [
+        "-f", "lavfi", "-i",
+        f"color=c=black@0.0:s={box_w}x{box_h}:d=0.04,format=rgba",
+        "-vf", drawtext + ",format=rgba",
+        "-frames:v", "1",
+        "-y", str(output_path),
+    ]
+    ok, msg = _run_ffmpeg(args, timeout=30)
+    if not ok:
+        print(f"[Watermark] generate failed: {msg[:300]}")
+
+
+def _extract_thumbnails(
+    video_path: Path,
+    output_dir: Path,
+    count: int,
+    duration: float,
+    is_hdr: bool = False,
+    max_length: int = 1920,
+    color_meta: dict | None = None,
+) -> list[Path]:
+    """从源视频按时间点截 JPG（HDR 只 tonemap 一次；尊重 max_length）。"""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    frames: list[Path] = []
+    count = max(1, min(120, count))
+    ml = max(64, int(max_length or 1920))
+
+    if is_hdr:
+        base = _build_tonemap_filter(color_meta)
+        vf = base + f",scale='min({ml},iw)':-2:flags=lanczos"
+    else:
+        vf = f"scale='min({ml},iw)':-2:flags=lanczos"
+
+    for i in range(count):
+        point = duration * ((i + 1) / (count + 1))
+        frame_path = output_dir / f"frame-{i + 1:02d}.jpg"
+        args = [
+            "-ss", f"{point:.2f}", "-i", str(video_path),
+            "-frames:v", "1", "-vf", vf, "-q:v", "2", "-y", str(frame_path),
+        ]
+        ok, _ = _run_ffmpeg(args, timeout=60)
+        if ok and frame_path.exists():
+            frames.append(frame_path)
+    return frames
+
+
+
+def transcode(
+    upload_id: str,
+    filename: str,
+    plan: dict[str, Any],
+    media: dict[str, Any],
+    progress_cb=None,
+) -> dict[str, Any]:
+    """执行完整转码流程：
+
+    1. 从 OBS 下载源文件
+    2. FFmpeg 转码（+水印，HDR tone mapping）
+    3. 截取封面帧（HDR tone mapping）
+    4. 上传结果到 OBS
+    5. 生成签名下载 URL
+
+    返回结果字典。
+    """
+    started = time.time()
+
+    def report(pct: float, stage: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(max(0.0, min(100.0, float(pct))), stage)
+            except Exception:
+                pass
+
+    bucket = settings.obs_bucket
+    result: dict[str, Any] = {
+        "status": "processing",
+        "output_filename": "",
+        "output_size_mb": 0,
+        "compression_ratio": 0,
+        "elapsed_seconds": 0,
+        "screenshot_count": 0,
+        "download_url": "",
+        "frame_urls": [],
+        "frames": [],
+        "frames_zip_url": "",
+        "frames_zip_key": "",
+        "error": None,
+    }
+
+    pipeline = plan.get("pipeline", [])
+    transcode_step = next((s for s in pipeline if s.get("tool", "").endswith(".transcode")), None)
+    watermark_step = next((s for s in pipeline if s.get("tool", "").endswith(".watermark")), None)
+    thumbnail_step = next((s for s in pipeline if s.get("tool", "").endswith(".thumbnail")), None)
+
+    target_mb = float(transcode_step["params"]["max_size_mb"]) if (transcode_step and transcode_step.get("params", {}).get("max_size_mb")) else None
+    duration = float(media.get("duration_seconds") or 0)
+    width = int(media.get("width") or 1280)
+    height = int(media.get("height") or 720)
+    source_size_mb = float(media.get("size_mb") or 0)
+
+    with tempfile.TemporaryDirectory(prefix="transcode_") as tmpdir:
+        tmp = Path(tmpdir)
+
+        # 1. 从 OBS 下载源文件
+        source_key = obs_key(upload_id, filename, "input")
+        report(4, "从 OBS 下载源文件")
+        print(f"[Transcode] downloading {source_key} from OBS...")
+        source_path = download_from_obs(source_key, tmp / "source")
+        if not source_path:
+            result["status"] = "failed"
+            result["error"] = f"从 OBS 下载源文件失败: {source_key}"
+            return result
+
+        report(13, "读取源视频元数据")
+        # 用 ffprobe 获取完整元数据（包括 HDR 检测）
+        meta = probe_metadata(source_path)
+        if duration <= 0:
+            duration = meta.get("duration_seconds") or 0
+            width = meta.get("width") or width
+            height = meta.get("height") or height
+
+        # HDR 检测
+        is_hdr = meta.get("is_hdr", False)
+        hdr_type = meta.get("hdr_type", "unknown")
+        preserve_hdr = os.getenv("PRESERVE_HDR", "1").lower() not in ("0", "false", "no")
+        if is_hdr:
+            print(f"[Transcode] HDR detected: {hdr_type} "
+                  f"(primaries={meta.get('color_primaries')}, "
+                  f"transfer={meta.get('color_transfer')})")
+            result["hdr_type"] = hdr_type
+        else:
+            print(f"[Transcode] SDR content (transfer={meta.get('color_transfer', 'unknown')})")
+
+        # 2. 生成水印 PNG（如有）——透明底 + 中文字体
+        watermark_path = None
+        if watermark_step:
+            wm_text = str(watermark_step.get("params", {}).get("text", "靠谱的不靠谱工坊"))
+            watermark_path = tmp / "watermark.png"
+            _create_watermark_png(width, height, wm_text, watermark_path)
+            if not watermark_path.exists():
+                watermark_path = None
+            else:
+                result["watermark_text"] = wm_text
+
+        report(16, "生成水印")
+        # 3. 仅在有转码或水印需求时才重编码；仅截帧/报告则直接复用源文件，绝不压缩
+        needs_video_encode = bool(watermark_step) or bool(transcode_step)
+        stem = Path(filename).stem or "video"
+        if needs_video_encode:
+            suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
+            output_filename = f"{stem}{suffix}.mp4"
+            output_path = tmp / "output" / output_filename
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            args = _build_transcode_args(
+                source_path, output_path, target_mb, duration, source_size_mb,
+                watermark_path,
+                watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight",
+                width,
+                is_hdr=is_hdr,
+                color_meta=meta,
+                preserve_hdr=preserve_hdr,
+            )
+            print(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
+            ok, msg = _run_ffmpeg_progress(args, 1800, duration, lambda p: report(16 + p * 0.66, "转码中"))
+            if not ok:
+                result["status"] = "failed"
+                result["error"] = f"FFmpeg 转码失败: {msg}"
+                return result
+            out_meta = probe_metadata(output_path)
+            if preserve_hdr and is_hdr and (
+                out_meta.get("color_primaries") != meta.get("color_primaries")
+                or out_meta.get("color_transfer") != meta.get("color_transfer")
+                or not out_meta.get("is_10bit")
+            ):
+                result["status"] = "failed"
+                result["error"] = f"HDR 元数据未保留：output={ {k: out_meta.get(k) for k in ('pix_fmt','color_primaries','color_transfer','is_10bit')} }"
+                return result
+            output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
+            frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
+        else:
+            output_filename = Path(filename).name
+            output_path = source_path
+            output_size_mb = round(source_size_mb, 2)
+            frames_source = source_path
+        compression = round((1 - output_size_mb / source_size_mb) * 100, 1) if source_size_mb > 0 else 0
+
+        # 4. 截取封面帧（传入 HDR 标志）
+        frame_urls: list[str] = []
+        screenshot_count = 0
+        if thumbnail_step:
+            shot_count = int(thumbnail_step.get("params", {}).get("count", 3))
+            frames_dir = tmp / "frames"
+            max_len = int(thumbnail_step.get("params", {}).get("max_length") or 1920)
+            frames = _extract_thumbnails(frames_source, frames_dir, shot_count, duration, is_hdr=is_hdr, max_length=max_len, color_meta=meta)
+            screenshot_count = len(frames)
+            report(86, "截取封面")
+            # 上传帧到 OBS（并提供单帧 + 打包 ZIP 下载）
+            for frame in frames:
+                frame_key = obs_key(upload_id, frame.name, "output/frames")
+                if upload_to_obs(frame, frame_key):
+                    url = sign_url(frame_key, 3600)
+                    if url:
+                        frame_urls.append(url)
+                        result["frames"].append({"name": frame.name, "url": url})
+            if frames:
+                zip_path = frames_dir / f"{stem}_frames.zip"
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for frame in frames:
+                        zf.write(frame, arcname=frame.name)
+                zip_key = obs_key(upload_id, zip_path.name, "output/frames")
+                if upload_to_obs(zip_path, zip_key):
+                    zip_url = sign_url(zip_key, 3600)
+                    if zip_url:
+                        result["frames_zip_url"] = zip_url
+                        result["frames_zip_key"] = zip_key
+
+        # 5. 上传结果到 OBS（仅重编码时上传；仅截帧时复用源文件）
+        if needs_video_encode:
+            output_key = obs_key(upload_id, output_filename, "output")
+            print(f"[Transcode] uploading result to OBS: {output_key}")
+            if not upload_to_obs(output_path, output_key):
+                result["status"] = "failed"
+                result["error"] = "上传转码结果到 OBS 失败"
+                return result
+        else:
+            output_key = source_key
+
+        report(96, "上传结果到 OBS")
+        # 6. 生成签名下载 URL（1 小时有效）
+        download_url = sign_url(output_key, 3600)
+
+        elapsed = round(time.time() - started, 1)
+        result.update({
+            "status": "succeeded",
+            "output_filename": output_filename,
+            "output_size_mb": output_size_mb,
+            "compression_ratio": compression,
+            "elapsed_seconds": elapsed,
+            "screenshot_count": screenshot_count,
+            "download_url": download_url,
+            "frame_urls": frame_urls,
+            "frames": result.get("frames", []),
+            "frames_zip_url": result.get("frames_zip_url", ""),
+            "frames_zip_key": result.get("frames_zip_key", ""),
+            "obs_output_key": output_key,
+        })
+        report(100, "完成")
+        print(f"[Transcode] done in {elapsed}s, output {output_size_mb} MB"
+              f"{' (HDR→SDR tone mapped)' if is_hdr else ''}")
+        return result

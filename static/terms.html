@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0b0d0a">
+  <title>用户协议 · 靠谱的不靠谱工坊</title>
+  <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=20261104h">
+  <link rel="stylesheet" href="/static/legal.css?v=20261104c">
+  <script src="/static/theme.js?v=20261104b" defer></script>
+</head>
+<body class="legal-page">
+  <header class="legal-nav">
+    <a class="legal-brand" href="/" aria-label="返回靠谱的不靠谱工坊首页">
+      <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261104a" alt=""></span>
+      <span class="legal-brand-copy">
+        <strong>靠谱的不靠谱工坊</strong>
+        <span>RELIABLY UNRELIABLE / LEGAL 02</span>
+      </span>
+    </a>
+    <nav class="legal-nav-links" aria-label="法律文档导航">
+      <a href="/">返回首页</a>
+      <a href="/privacy.html">隐私协议</a>
+    </nav>
+  </header>
+
+  <main class="legal-shell">
+    <header class="legal-header">
+      <p class="legal-kicker">Terms of Use / 用户协议</p>
+      <h1>先守规矩，<br><em>再谈创作。</em></h1>
+      <p class="legal-meta">
+        <span>生效日期：2026-11-13</span>
+        <span>版本：v2.0</span>
+        <span>适用：靠谱的不靠谱工坊 参赛 Demo</span>
+      </p>
+    </header>
+
+    <div class="legal-layout">
+      <aside class="legal-toc" aria-label="目录">
+        <p class="legal-toc-label">Contents</p>
+        <ol>
+          <li><a href="#accept">01 协议接受</a></li>
+          <li><a href="#service">02 服务说明</a></li>
+          <li><a href="#eligibility">03 使用资格</a></li>
+          <li><a href="#content">04 你的内容与授权</a></li>
+          <li><a href="#prohibited">05 禁止内容</a></li>
+          <li><a href="#conduct">06 禁止行为</a></li>
+          <li><a href="#enforcement">07 违规处理与拉黑</a></li>
+          <li><a href="#ip">08 知识产权</a></li>
+          <li><a href="#disclaimer">09 免责与责任限制</a></li>
+          <li><a href="#changes">10 协议变更与终止</a></li>
+          <li><a href="#law">11 法律适用</a></li>
+          <li><a href="#contact">12 联系我们</a></li>
+        </ol>
+      </aside>
+
+      <article class="legal-body">
+        <section id="accept">
+          <h2><span>01</span>协议接受</h2>
+          <p>本协议是你与"不靠谱队"（靠谱的不靠谱工坊 参赛团队，以下简称"我们"）之间关于使用靠谱的不靠谱工坊 参赛 Demo（以下简称"本服务"）的约定。</p>
+          <p>你访问页面、上传视频、提交需求或使用服务端处理功能，即表示你已阅读、理解并同意本协议和<a href="/privacy.html">隐私协议</a>。如果你不同意，请立即停止使用。</p>
+        </section>
+
+        <section id="service">
+          <h2><span>02</span>服务说明与边界</h2>
+          <p>本服务是一个参赛概念 Demo，用于演示"自然语言 → 受约束媒体任务链 → 服务端真实转码"的链路。当前能力包括：</p>
+          <ul>
+            <li>将你选择的视频上传至华为云 OBS 对象存储；</li>
+            <li>使用服务端 FFmpeg 9.0 从 OBS 拉取源文件，执行转码、文字水印与截帧；</li>
+            <li>将处理结果传回 OBS，生成 1 小时有效的签名下载链接；</li>
+            <li>把文字需求和媒体元数据发送到规划接口，生成处理计划；</li>
+            <li>展示计划步骤、参数、风险提示和转码结果。</li>
+          </ul>
+          <p><strong>当前版本的视频转码由服务端 FFmpeg 9.0 真实执行：视频上传至 OBS，服务端从 OBS 拉取源文件，转码、水印与截帧后传回 OBS，生成临时下载链接。大模型只生成受约束的处理计划，不直接生成、发布视频。</strong></p>
+          <p>计划可能存在理解偏差或参数不准确，你需要自行复核后再执行转码。</p>
+          <p>本 Demo 受演示成本限制，当前不提供云端自动内容审核，也未接入人工审核；因此无法保证识别所有违规内容。当前版本仅用于赛事演示和受邀体验，不是商用最终版本。后续若接入内容审核，将同步更新本协议与隐私协议。</p>
+          <p>本服务可能因维护、演示安排、云服务限制或不可抗力中断、变更或终止，我们不保证永久在线或结果完全准确。</p>
+        </section>
+
+        <section id="eligibility">
+          <h2><span>03</span>使用资格</h2>
+          <p>你应具备与你行为相适应的民事行为能力。未成年人应在监护人同意和指导下使用；监护人应对其使用行为负责。</p>
+          <p>你使用本服务即确认：你有权处理所选视频及其中包含的肖像、声音、音乐、字幕、商标和其他素材。</p>
+        </section>
+
+        <section id="content">
+          <h2><span>04</span>你的内容与授权</h2>
+          <ul>
+            <li>你对所选视频和输入内容保留权利，并对其合法性、真实性、完整性负责；</li>
+            <li>你授权本服务将视频上传至华为云 OBS，并在服务端用 FFmpeg 进行转码、水印与截帧处理；</li>
+            <li>处理产物（转码后的视频和截帧图片）存储在 OBS 中，你可通过签名下载链接获取；</li>
+            <li>为生成计划，你授权我们仅在提供本服务所必需的范围内处理你提交的文字需求和媒体元数据；</li>
+            <li>如启用大模型服务（当前为 LongCat），文字需求和媒体元数据会发送给模型服务处理，视频文件不发送给模型服务。具体以<a href="/privacy.html">隐私协议</a>和相应服务条款为准。</li>
+          </ul>
+          <p>你应避免在需求文字和文件名中填写身份证号、手机号、住址、账号密码、商业秘密等不必要的敏感信息。</p>
+        </section>
+
+        <section id="prohibited">
+          <h2><span>05</span>禁止内容</h2>
+          <p>你不得利用本服务制作、处理、生成、传播或协助传播以下内容：</p>
+          <ol>
+            <li>违反宪法、法律、行政法规，危害国家安全、荣誉和利益，泄露国家秘密的内容；</li>
+            <li>煽动颠覆国家政权、分裂国家、破坏国家统一、宣扬恐怖主义或极端主义的内容；</li>
+            <li>煽动民族仇恨、民族歧视，破坏民族团结，或宣扬地域、性别、宗教等歧视的内容；</li>
+            <li>淫秽、色情、未成年人色情、性剥削、性暗示交易，或涉及未成年人身心健康的内容；</li>
+            <li>暴力、血腥、虐待动物或他人、自残自杀诱导、凶杀、恐怖袭击等令人不适或违法内容；</li>
+            <li>赌博、毒品、管制器具、诈骗、洗钱、非法集资、传销，以及传授犯罪方法的内容；</li>
+            <li>侮辱、诽谤、恐吓、骚扰他人，侵犯他人名誉、隐私、肖像、个人信息或商业秘密的内容；</li>
+            <li>侵犯著作权、商标权、专利权、邻接权或其他知识产权的内容；</li>
+            <li>虚假信息、谣言、冒充他人或官方机构、伪造证件或证明材料的内容；</li>
+            <li>恶意代码、钓鱼链接、黑客工具、绕过安全机制或其他危害网络安全的内容；</li>
+            <li>其他违反法律法规、公序良俗或侵犯他人合法权益的内容。</li>
+          </ol>
+          <div class="legal-note">
+            <p><strong>特别提醒：</strong>视频上传至华为云 OBS 并在服务端处理，你仍是内容的第一责任人。上传违法或侵权素材同样需要承担法律责任。</p>
+          </div>
+        </section>
+
+        <section id="conduct">
+          <h2><span>06</span>禁止行为</h2>
+          <p>除禁止内容外，你不得实施以下行为：</p>
+          <ul>
+            <li>上传你无权处理的他人视频、私密影像、未公开的商业素材或受保护作品；</li>
+            <li>规避、破坏或尝试绕过本服务的访问限制、请求体限制、安全响应头或其他安全机制；</li>
+            <li>对本服务或服务器进行扫描、渗透、漏洞利用、拒绝服务攻击、恶意压测或高频自动化请求；</li>
+            <li>使用爬虫、脚本、机器人或其他自动化手段批量提交需求、抓取页面或滥用接口；</li>
+            <li>上传超过 200 MB 限制的文件或非视频格式文件；</li>
+            <li>未经书面许可转售、出租、包装本服务，或以本服务名义对外提供商业服务；</li>
+            <li>冒充"靠谱的不靠谱工坊""不靠谱队"或华为云官方，发布误导性信息；</li>
+            <li>利用本服务诱导、协助或教唆他人实施违法犯罪行为；</li>
+            <li>其他违反法律法规、本协议或损害服务安全与稳定的行为。</li>
+          </ul>
+        </section>
+
+        <section id="enforcement">
+          <h2><span>07</span>违规处理与拉黑</h2>
+          <p>如我们发现或接到关于你违反本协议的举报、投诉或可靠线索，我们有权根据情节采取以下一项或多项措施：</p>
+          <ol>
+            <li>要求你说明情况或补充授权证明；</li>
+            <li>拒绝生成计划、停止转码、删除已上传至 OBS 的源文件和产物；</li>
+            <li>限制、暂停或终止你使用本服务的全部或部分功能；</li>
+            <li>将你列入黑名单（即通常所说的"拉黑"），并可基于 IP、设备特征、联系方式或其他必要标识，阻止你再次访问或换号继续使用；</li>
+            <li>对涉嫌违法的内容、账号或行为，保存必要的日志和证据，并依法向公安机关、网信部门、版权主管部门或其他有权机关报告、移交线索、配合调查。</li>
+          </ol>
+          <p><strong>情节严重、涉嫌违法犯罪的行为，我们不会仅以"拉黑"处理。</strong>在遵守法律的前提下，我们将配合有关部门追究责任；依法应当报告或移送的，将向公安机关等有权机关报告或移送。</p>
+          <p>如果你认为处理有误，可通过下方邮箱提出申诉，并提供必要说明。我们会复核，但复核不影响我们依法采取紧急处置或配合调查。</p>
+        </section>
+
+        <section id="ip">
+          <h2><span>08</span>知识产权</h2>
+          <p>本服务的名称、页面设计、代码、文档、示例素材和品牌标识归"不靠谱队"或相应权利人所有。未经许可，你不得复制、修改、分发或用于商业用途。</p>
+          <p>你保留自己素材和输入内容的权利。转码产物基于你的素材生成，你有权通过下载链接获取和使用。你对我们提出的功能建议或反馈，可在不涉及你商业秘密的前提下用于改进本服务。</p>
+        </section>
+
+        <section id="disclaimer">
+          <h2><span>09</span>免责与责任限制</h2>
+          <p>本服务按"现状"提供，是参赛演示，不构成商业承诺、法律意见、医疗建议或其他专业意见。我们不保证服务不中断、无错误，也不保证计划结果、转码质量或第三方云服务结果完全准确。</p>
+          <p>因你违反法律法规、侵犯第三方权利、处理无权素材，或因第三方云服务（包括华为云 OBS）、网络、设备、浏览器兼容性导致的问题，由你或相应责任方承担。我们在法律允许的范围内不承担间接损失、可得利益损失或数据损失。</p>
+          <p>OBS 中的文件可能因服务终止、OBS 配额不足、桶策略变更等原因不可用，你应在下载链接有效期内及时获取处理结果。</p>
+          <p>本协议不排除或限制依法不能排除或限制的责任。</p>
+        </section>
+
+        <section id="changes">
+          <h2><span>10</span>协议变更与终止</h2>
+          <p>我们可能因功能、合规或演示安排调整本协议，更新后会在本页面标注新的生效日期和版本号。若你继续使用，视为接受更新后的协议。</p>
+          <p>你可以随时停止使用本服务。我们也可基于安全、合规或演示安排，暂停或终止全部或部分服务。服务终止后，OBS 中的相关文件可能被清理。</p>
+        </section>
+
+        <section id="law">
+          <h2><span>11</span>法律适用</h2>
+          <p>本协议适用中华人民共和国法律。因本协议或本服务产生的争议，双方应先友好协商；协商不成的，按法律规定处理。</p>
+        </section>
+
+        <section id="contact">
+          <h2><span>12</span>联系我们</h2>
+          <p>对本协议、违规举报或申诉有疑问，可联系：<a href="mailto:feedback@hsdc.cloud">feedback@hsdc.cloud</a>。该邮箱仅用于本次参赛 Demo 的协议、安全与合规沟通。</p>
+          <p>本协议自 2026-11-13 起生效。</p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="legal-footer">
+<span>© 2026 不靠谱队 · 靠谱的不靠谱工坊。保留所有权利。</span>
+    <span class="legal-footer-links">
+      <a href="/">返回首页</a>
+      <a href="/privacy.html">隐私协议</a>
+      <a href="/fonts.html">字体许可</a>
+    </span>
+  </footer>
+</body>
+</html>

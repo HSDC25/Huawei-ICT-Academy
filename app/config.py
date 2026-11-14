@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_local_env(path: Path) -> None:
+    """读取简单 KEY=VALUE 形式的 .env，避免把密钥写进代码。"""
+    if not path.exists():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_local_env(BASE_DIR / ".env")
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_name: str = os.getenv("APP_NAME", "靠谱的不靠谱工坊")
+    team_name: str = os.getenv("APP_TEAM_NAME", "不靠谱队")
+
+    # 大模型：默认使用 LongCat OpenAI 兼容接口。
+    llm_provider: str = field(
+        default_factory=lambda: os.getenv("LLM_PROVIDER", "LongCat").strip() or "LongCat"
+    )
+    llm_api_key: str = field(
+        default_factory=lambda: (
+            os.getenv("LLM_API_KEY") or os.getenv("MAAS_API_KEY", "")
+        ).strip()
+    )
+    llm_base_url: str = field(
+        default_factory=lambda: (
+            os.getenv("LLM_BASE_URL")
+            or os.getenv("MAAS_BASE_URL")
+            or "https://api.longcat.chat/openai/v1"
+        ).rstrip("/")
+    )
+    llm_model: str = field(
+        default_factory=lambda: (
+            os.getenv("LLM_MODEL")
+            or os.getenv("MAAS_MODEL")
+            or "LongCat-2.5"
+        ).strip()
+    )
+    llm_timeout_seconds: int = field(
+        default_factory=lambda: _env_int(
+            "LLM_TIMEOUT_SECONDS", _env_int("MAAS_TIMEOUT_SECONDS", 35)
+        )
+    )
+    llm_max_retries: int = field(
+        default_factory=lambda: max(0, min(5, _env_int("LLM_MAX_RETRIES", 3)))
+    )
+    rate_limit_plans_per_minute: int = field(
+        default_factory=lambda: max(1, _env_int("RATE_LIMIT_PLANS_PER_MINUTE", 12))
+    )
+    rate_limit_jobs_per_minute: int = field(
+        default_factory=lambda: max(1, _env_int("RATE_LIMIT_JOBS_PER_MINUTE", 6))
+    )
+    store_ttl_seconds: int = field(
+        default_factory=lambda: max(60, _env_int("STORE_TTL_SECONDS", 3600))
+    )
+    max_stored_items: int = field(
+        default_factory=lambda: max(10, min(5000, _env_int("MAX_STORED_ITEMS", 500)))
+    )
+    trust_proxy_headers: bool = field(
+        default_factory=lambda: os.getenv("TRUST_PROXY_HEADERS", "0").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    access_token: str = field(default_factory=lambda: os.getenv("ACCESS_TOKEN", "").strip())
+    download_secret: str = field(
+        default_factory=lambda: (
+            os.getenv("DOWNLOAD_SECRET", "").strip() or os.getenv("ACCESS_TOKEN", "").strip()
+        )
+    )
+    download_ttl_seconds: int = field(
+        default_factory=lambda: max(60, min(3600, _env_int("DOWNLOAD_TTL_SECONDS", 600)))
+    )
+    access_email_to: str = field(
+        default_factory=lambda: os.getenv("ACCESS_EMAIL_TO", "").strip()
+    )
+    login_ticket_ttl_seconds: int = field(
+        default_factory=lambda: max(60, min(1800, _env_int("LOGIN_TICKET_TTL_SECONDS", 900)))
+    )
+    session_ttl_seconds: int = field(
+        default_factory=lambda: max(300, min(86400, _env_int("SESSION_TTL_SECONDS", 43200)))
+    )
+    public_base_url: str = field(
+        default_factory=lambda: os.getenv("PUBLIC_BASE_URL", "https://129.204.17.193").rstrip("/")
+    )
+    smtp_host: str = field(default_factory=lambda: os.getenv("SMTP_HOST", "").strip())
+    smtp_port: int = field(default_factory=lambda: max(1, _env_int("SMTP_PORT", 465)))
+    smtp_user: str = field(default_factory=lambda: os.getenv("SMTP_USER", "").strip())
+    smtp_password: str = field(default_factory=lambda: os.getenv("SMTP_PASSWORD", "").strip())
+    smtp_from: str = field(
+        default_factory=lambda: (
+            os.getenv("SMTP_FROM", "").strip() or os.getenv("SMTP_USER", "").strip()
+        )
+    )
+    smtp_ssl: bool = field(
+        default_factory=lambda: os.getenv("SMTP_SSL", "1").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    smtp_starttls: bool = field(
+        default_factory=lambda: os.getenv("SMTP_STARTTLS", "0").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+
+    # 服务端 FFmpeg + OBS 模式（mpc_* 字段仅为兼容保留，不再调用华为云 MPC）。
+    mpc_region: str = field(
+        default_factory=lambda: os.getenv("MPC_REGION", "cn-southwest-2")
+    )
+    mpc_endpoint: str = field(default_factory=lambda: os.getenv("MPC_ENDPOINT", ""))
+    mpc_project_id: str = field(default_factory=lambda: os.getenv("MPC_PROJECT_ID", ""))
+    mpc_trans_template_id: str = field(
+        default_factory=lambda: os.getenv("MPC_TRANS_TEMPLATE_ID", "")
+    )
+    obs_bucket: str = field(default_factory=lambda: os.getenv("OBS_BUCKET", ""))
+    obs_location: str = field(
+        default_factory=lambda: os.getenv("OBS_LOCATION", os.getenv("MPC_REGION", "cn-southwest-2"))
+    )
+
+    # --- 服务端 FFmpeg + OBS 模式 ---
+    obs_region: str = field(
+        default_factory=lambda: os.getenv("OBS_REGION", "cn-south-1").strip()
+    )
+    obs_endpoint: str = field(
+        default_factory=lambda: os.getenv(
+            "OBS_ENDPOINT", "obs.cn-south-1.myhuaweicloud.com"
+        ).strip()
+    )
+    obs_ak: str = field(default_factory=lambda: os.getenv("OBS_AK", "").strip())
+    obs_sk: str = field(default_factory=lambda: os.getenv("OBS_SK", "").strip())
+    ffmpeg_path: str = field(
+        default_factory=lambda: os.getenv("FFMPEG_PATH", "/usr/local/bin/ffmpeg").strip()
+    )
+    ffprobe_path: str = field(
+        default_factory=lambda: os.getenv("FFPROBE_PATH", "/usr/local/bin/ffprobe").strip()
+    )
+    max_upload_mb: int = field(
+        default_factory=lambda: max(1, _env_int("MAX_UPLOAD_MB", 200))
+    )
+
+    upload_dir: Path = field(default_factory=lambda: Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "data" / "uploads"))))
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key)
+
+    @property
+    def obs_configured(self) -> bool:
+        return bool(self.obs_bucket and self.obs_ak and self.obs_sk)
+
+
+settings = Settings()
+
+STATIC_DIR = BASE_DIR / "static"
+settings.upload_dir.mkdir(parents=True, exist_ok=True)

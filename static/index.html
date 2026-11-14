@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="靠谱的不靠谱工坊：用一句自然语言编排华为云 MPC 视频任务。不靠谱队参赛 Demo。">
+  <meta name="theme-color" content="#0b0d0a">
+  <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
+  <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=20261113h">
+  <script type="module" src="/static/app.js?v=20261114i"></script>
+</head>
+<body>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+  <div class="page-noise" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="靠谱的不靠谱工坊首页">
+      <span class="brand-mark" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261113a" alt=""></span>
+      <span class="brand-copy">
+        <strong><span class="brand-full">靠谱的不靠谱工坊</span><span class="brand-short">靠谱工坊</span></strong>
+        <small>RELIABLY UNRELIABLE / AGENTIC MEDIA</small>
+      </span>
+    </a>
+    <div class="system-state" role="status" aria-live="polite">
+      <span class="status-orb" aria-hidden="true"></span>
+      <span id="systemStatus">正在检测云服务…</span>
+    </div>
+    <nav class="topnav" aria-label="主导航">
+      <div class="theme-switcher" role="group" aria-label="配色切换">
+        <span class="theme-label">配色</span>
+        <button class="theme-swatch is-active" type="button" data-theme-choice="lime" aria-label="酸性青柠" aria-pressed="true" title="酸性青柠"></button>
+        <button class="theme-swatch" type="button" data-theme-choice="porcelain" aria-label="云雾瓷白" aria-pressed="false" title="云雾瓷白"></button>
+        <button class="theme-swatch" type="button" data-theme-choice="teal" aria-label="深海青" aria-pressed="false" title="深海青"></button>
+      </div>
+      <a href="#workspace">工作台</a>
+      <a href="#how-it-works">工作方式</a>
+      <span class="team-chip">不靠谱队</span>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <div class="eyebrow">
+          <span>HUAWEI CLOUD × LLM × MPC</span>
+          <span>初赛概念 Demo / 01</span>
+        </div>
+        <h1 id="hero-title">说人话，<br><em>让云去干活。</em></h1>
+        <p class="hero-lede">
+          一句自然语言，拆成可校验的媒体任务链。大模型负责理解，视频上传至华为云 OBS；服务端 FFmpeg 负责转码、水印与截帧，结果传回 OBS 并生成临时下载链接，最后交回一份说得出依据的处理报告。
+        </p>
+        <div class="hero-foot">
+          <div class="hero-proof">
+            <div class="proof-item">
+              <strong>03</strong>
+              <span>核心媒体动作</span>
+            </div>
+            <div class="proof-item">
+              <strong>01</strong>
+              <span>统一任务链</span>
+            </div>
+            <div class="proof-item">
+              <strong>0</strong>
+              <span>参数表单记忆负担</span>
+            </div>
+          </div>
+          <p class="edition-note">BUILD 0.1 / 2026.11<br>TEAM 不靠谱队</p>
+        </div>
+      </div>
+
+      <section class="composer" aria-labelledby="composer-title">
+        <div class="composer-head">
+          <div>
+            <p class="micro-label">MAKE SOMETHING / 01</p>
+            <h2 id="composer-title">把结果说清楚，<br>过程交给 Agent。</h2>
+          </div>
+          <div class="engine-card" aria-label="当前推理引擎">
+            <span class="engine-label">PLANNER</span>
+            <strong id="engineName">LLM / 待连接</strong>
+            <span id="engineModel">正在读取配置</span>
+          </div>
+        </div>
+
+        <form id="promptForm" novalidate>
+          <label class="field-label" for="promptInput">描述你想得到的结果</label>
+          <div class="prompt-shell">
+            <textarea id="promptInput" name="prompt" maxlength="1200" rows="5"
+              placeholder="例如：压到 50MB 能发微信，右下角加 靠谱工坊 水印，再截 3 帧封面。"
+              aria-describedby="promptHint"></textarea>
+            <div class="prompt-meta">
+              <span>自然语言输入</span>
+              <span><span id="promptCount">0</span> / 1200</span>
+            </div>
+          </div>
+
+          <div class="starter-row" aria-label="示例需求">
+            <button class="starter" type="button" data-prompt="压到 50MB 发微信，右下角加 靠谱工坊 水印，截 3 帧封面">微信 50 MB</button>
+            <button class="starter" type="button" data-prompt="转成 4K 超清版，右上角加「不靠谱队」水印，截 2 帧封面，用于官网首屏">官网首屏</button>
+            <button class="starter" type="button" data-prompt="做一个 1080p 高清版，截 4 帧封面，适合校园公众号排版">公众号素材</button>
+          </div>
+
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-controls="fileInput">
+            <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v" hidden>
+            <span class="drop-icon" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+            <span class="drop-copy">
+              <strong id="dropTitle">拖入一段视频，或点击选择</strong>
+              <small id="dropHint">视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB · 支持 4K</small>
+            </span>
+            <span class="drop-action" aria-hidden="true">↑</span>
+          </div>
+
+          <div class="file-card is-hidden" id="fileCard">
+            <div class="file-thumb" aria-hidden="true">
+              <span>MP4</span>
+            </div>
+            <div class="file-details">
+              <strong id="fileName">—</strong>
+              <span id="fileMeta">—</span>
+            </div>
+            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频">×</button>
+          </div>
+
+          <button class="run-button" id="runButton" type="submit">
+            <span class="run-copy">
+              <small>UPLOAD → SERVER TRANSCODE</small>
+              <strong id="runLabel">生成执行计划</strong>
+            </span>
+            <span class="run-arrow" aria-hidden="true">↗</span>
+          </button>
+          <p class="privacy-note" id="promptHint">视频上传至华为云 OBS；服务端 FFmpeg 处理后结果传回 OBS。API Key 只保存在服务端。</p>
+          <div class="local-engine" id="localEngine" data-state="idle" aria-live="polite">
+            <span class="local-engine-dot" aria-hidden="true"></span>
+              <span class="local-engine-copy" id="localEngineCopy">服务端 FFmpeg · READY</span>
+            <span class="local-engine-meter" aria-hidden="true"><span id="localEngineMeter"></span></span>
+          </div>
+        </form>
+      </section>
+    </section>
+
+    <section class="workspace" id="workspace" aria-labelledby="workspace-title">
+      <div class="section-heading">
+        <div>
+          <p class="section-index">02 / AGENT RUN</p>
+          <h2 id="workspace-title">从一句话，到一条可检查的任务链。</h2>
+        </div>
+        <div class="section-side">
+          <span class="mode-pill" id="plannerMode">等待运行</span>
+          <span class="section-note">不把大模型当黑箱。每一步都显示工具、参数和状态。</span>
+        </div>
+      </div>
+
+      <div class="workspace-grid">
+        <article class="agent-panel">
+          <header class="panel-head">
+            <div class="agent-identity">
+              <span class="agent-avatar" aria-hidden="true">Y</span>
+              <div>
+                <strong>靠谱的不靠谱工坊 Planner</strong>
+                <span id="jobIdentity">尚未收到需求</span>
+              </div>
+            </div>
+            <div class="agent-status" id="agentStatus">
+              <span class="mini-orb" aria-hidden="true"></span>
+              <span>IDLE</span>
+            </div>
+          </header>
+
+          <div class="plan-brief is-hidden" id="planBrief">
+            <p class="micro-label">PLAN BRIEF</p>
+            <h3 id="planTitle">—</h3>
+            <p id="planSummary">—</p>
+          </div>
+
+          <div class="timeline" id="timeline" aria-live="polite">
+            <div class="empty-timeline" id="emptyTimeline">
+              <div class="empty-glyph" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <h3>工作台还没开机</h3>
+              <p>输入需求后，这里会依次出现意图解析、参数校验、MPC 编排和报告汇总。</p>
+            </div>
+          </div>
+
+          <footer class="panel-foot">
+            <span id="timelineFooter">READY / 等待第一句需求</span>
+            <span class="panel-foot-mark" aria-hidden="true">Y/L</span>
+          </footer>
+        </article>
+
+        <aside class="inspector" aria-label="任务检查器">
+          <section class="inspector-block">
+            <div class="block-head">
+              <p class="micro-label">SOURCE / 素材</p>
+              <span class="source-badge" id="sourceKind">示例素材</span>
+            </div>
+            <div class="source-preview">
+              <video id="sourceVideo" src="/static/demo.mp4" controls muted playsinline preload="metadata" aria-label="源视频预览"></video>
+              <span class="preview-tag">SOURCE ONLY</span>
+            </div>
+            <div class="source-facts">
+              <div><span>文件</span><strong id="sourceName">—</strong></div>
+              <div><span>规格</span><strong id="sourceSpec">—</strong></div>
+              <div><span>动态范围</span><strong id="sourceHdr">—</strong></div>
+              <div><span>体积</span><strong id="sourceSize">—</strong></div>
+            </div>
+          </section>
+
+          <section class="inspector-block confidence-block">
+            <div class="block-head">
+              <p class="micro-label">INTENT CONFIDENCE</p>
+              <strong id="confidenceValue">—</strong>
+            </div>
+            <progress id="confidenceBar" max="100" value="0">0%</progress>
+            <p>表示需求解析把握，不代表媒体处理成功率。</p>
+          </section>
+
+          <section class="inspector-block is-hidden" id="warningBlock">
+            <div class="block-head">
+              <p class="micro-label">GUARDRAILS / 边界提示</p>
+              <span class="warning-count" id="warningCount">0</span>
+            </div>
+            <ul class="warning-list" id="warningList"></ul>
+          </section>
+
+          <details class="inspector-block request-block" id="requestBlock">
+            <summary>
+              <span class="micro-label">EXECUTION PLAN / 执行参数</span>
+              <span class="summary-action">展开 JSON</span>
+            </summary>
+            <div class="request-body">
+              <p>这里展示计划 JSON；视频已上传至 OBS，服务端 FFmpeg 执行转码。</p>
+              <pre id="mpcJson">{}</pre>
+              <button type="button" class="copy-button" id="copyRequest">复制计划 JSON</button>
+            </div>
+          </details>
+        </aside>
+      </div>
+    </section>
+
+    <section class="result-section is-hidden" id="resultSection" aria-labelledby="resultTitle">
+      <div class="section-heading">
+        <div>
+          <p class="section-index">03 / OUTPUT</p>
+          <h2 id="resultTitle">结果不是一句“完成了”。</h2>
+        </div>
+        <div class="result-actions">
+          <span class="simulation-chip" id="simulationChip">服务端输出</span>
+          <a class="download-button" id="downloadPlan" href="#" download>
+            下载计划清单 <span aria-hidden="true">↓</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="transcode-panel" id="transcodePanel">
+        <div class="transcode-copy">
+          <p class="micro-label">SERVER OUTPUT / FFMPEG</p>
+          <strong id="transcodeTitle">服务端 FFmpeg 真实转码</strong>
+          <span id="transcodeNote">视频已上传至 OBS；点击转码后服务端 FFmpeg 处理，结果传回 OBS。</span>
+        </div>
+        <div class="transcode-actions">
+          <button class="transcode-button" id="transcodeButton" type="button" disabled>
+            开始服务端转码
+          </button>
+          <a class="download-button is-hidden" id="downloadOutput" href="#" download>
+            下载 MP4 <span aria-hidden="true">↓</span>
+          </a>
+        </div>
+        <div class="transcode-meter" id="transcodeProgress" role="progressbar" aria-label="服务端转码进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="transcodeMeter"></span>
+        </div>
+        <p class="transcode-status" id="transcodeStatus">IDLE / 等待计划</p>
+      </div>
+
+      <div class="metrics-grid">
+        <article class="metric metric-accent">
+          <span>转码输出</span>
+          <strong id="metricCompression">预览模式</strong>
+          <small>OBS OUTPUT</small>
+        </article>
+        <article class="metric">
+          <span>源文件</span>
+          <strong id="metricSizes">—</strong>
+          <small>MB · OBS SOURCE</small>
+        </article>
+        <article class="metric">
+          <span>服务端截帧</span>
+          <strong id="metricShots">—</strong>
+          <small>FRAMES / SERVER</small>
+        </article>
+        <article class="metric">
+          <span id="metricElapsedLabel">计划生成</span>
+          <strong id="metricElapsed">—</strong>
+          <small>SECONDS</small>
+        </article>
+      </div>
+
+      <div class="result-grid">
+        <article class="result-visual">
+          <div class="visual-head">
+            <span class="micro-label">SERVER FRAME / 服务端截帧</span>
+            <span id="resultJobId">—</span>
+          </div>
+          <div class="result-video-wrap">
+            <video id="resultVideo" src="/static/demo.mp4" controls muted playsinline preload="metadata" aria-label="结果预览"></video>
+            <div class="result-overlay" id="resultOverlay">
+              <span id="resultOverlayLabel">SERVER OUTPUT</span>
+              <strong id="resultOverlayNote">服务端转码 · 结果存入 OBS</strong>
+            </div>
+          </div>
+          <p class="visual-caption" id="disclaimer">—</p>
+        </article>
+
+        <aside class="report-card">
+          <div class="report-top">
+            <span class="report-number">REPORT / <span id="reportJobSuffix">000</span></span>
+            <span class="report-check" aria-hidden="true">✓</span>
+          </div>
+          <h3 id="reportTitle">—</h3>
+          <p id="reportSummary">—</p>
+
+          <div class="report-list">
+            <div><span>输出文件</span><strong id="outputName">—</strong></div>
+            <div><span>目标体积</span><strong id="targetSize">—</strong></div>
+            <div><span>规划引擎</span><strong id="reportEngine">—</strong></div>
+            <div><span>云端请求</span><strong id="requestCount">—</strong></div>
+          </div>
+
+          <div class="shot-block">
+            <div class="shot-head">
+              <p class="micro-label">SELECTED FRAMES</p>
+              <span id="shotKind">源片截帧预览</span>
+            </div>
+            <div class="shot-grid" id="shotGrid">
+              <div class="shot-placeholder">FRAME 01</div>
+              <div class="shot-placeholder">FRAME 02</div>
+              <div class="shot-placeholder">FRAME 03</div>
+            </div>
+            <a class="download-button shot-download is-hidden" id="downloadFrames" href="#" download>
+              下载截帧 ZIP <span aria-hidden="true">↓</span>
+            </a>
+            <p class="shot-note" id="shotNote">这些帧由服务端 FFmpeg 从转码产物截取，JPG 已存入 OBS。</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="how-section" id="how-it-works" aria-labelledby="how-title">
+      <div class="section-heading">
+        <div>
+          <p class="section-index">04 / SYSTEM</p>
+          <h2 id="how-title">不是聊天，是一条能被检查的流水线。</h2>
+        </div>
+        <p class="section-side how-side">
+          大模型只在“计划层”工作；后端白名单校验参数，执行层保留明确的云服务边界。
+        </p>
+      </div>
+
+      <div class="flow-grid">
+        <article class="flow-card">
+          <span class="flow-no">01</span>
+          <p class="micro-label">LLM / INTENT</p>
+          <h3>听懂人话</h3>
+          <p>把“发微信、加右下角水印、截三帧”转成受约束 JSON，而不是自由发挥。</p>
+          <code>openai/v1/chat/completions</code>
+        </article>
+        <article class="flow-card">
+          <span class="flow-no">02</span>
+          <p class="micro-label">VALIDATOR / GUARD</p>
+          <h3>收紧参数</h3>
+          <p>工具白名单、枚举值、体积和帧数全部由后端二次校验，LLM 不能直连执行环境。</p>
+          <code>allowlist + clamp</code>
+        </article>
+        <article class="flow-card">
+          <span class="flow-no">03</span>
+          <p class="micro-label">OBS / FFMPEG · EXECUTE</p>
+          <h3>服务端处理</h3>
+          <p>当前 Demo 用服务端 FFmpeg 做真实转码；视频上传至 OBS，服务端从 OBS 拉取源文件，转码、水印与截帧后传回 OBS，生成 1 小时有效的下载链接。</p>
+          <code>FFmpeg + OBS + /api/transcode</code>
+        </article>
+        <article class="flow-card">
+          <span class="flow-no">04</span>
+          <p class="micro-label">REPORT / PROOF</p>
+          <h3>交回证据</h3>
+          <p>输出体积、压缩率、耗时与产物命名，避免只展示一个模糊的“处理成功”。</p>
+          <code>metrics + request trace</code>
+        </article>
+      </div>
+
+      <div class="boundary-strip">
+        <div class="boundary-copy">
+          <p class="micro-label">CAPABILITY BOUNDARY</p>
+          <h3>先把主链路做实，<br>再谈更酷的扩展。</h3>
+        </div>
+        <div class="capability-list" aria-label="能力边界">
+          <span class="capability is-ready">转码 <small>READY</small></span>
+          <span class="capability is-next">文字水印 <small>NEXT</small></span>
+          <span class="capability is-ready">DOTS 截图 <small>PREVIEW</small></span>
+          <span class="capability is-ready">LLM 规划 <small>READY</small></span>
+          <span class="capability is-next">图片水印 <small>NEXT</small></span>
+          <span class="capability is-next">转动图 <small>NEXT</small></span>
+          <span class="capability is-next">视频指纹 <small>NEXT</small></span>
+        </div>
+        <p class="boundary-note">
+          当前 Demo 的转码由服务端 FFmpeg 真实执行，视频上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 API Key 后，LLM 规划会切换为真实调用。
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-brand">
+      <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261113a" alt=""></span>
+      <div>
+        <strong>靠谱的不靠谱工坊</strong>
+        <p>让媒体处理，回到一句话。</p>
+      </div>
+    </div>
+    <div class="footer-meta">
+      <span>HUAWEI ICT 创新赛 · 赛题 1</span>
+      <span>不靠谱队 / 2026</span>
+      <span>LLM + FFMPEG + OBS</span>
+      <span>FONT / HARMONYOS SANS</span>
+    </div>
+    <div class="footer-legal">
+      <span>© 2026 不靠谱队 · 靠谱的不靠谱工坊。保留所有权利。</span>
+      <a href="/privacy.html">隐私协议</a>
+      <a href="/terms.html">用户协议</a>
+      <a href="/fonts.html">字体许可</a>
+      <span class="footer-legal-note">参赛 Demo · 非商用 · 非华为云官方服务</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script>
+    // 捕获 ES module 加载错误
+    window.addEventListener("error", function(e) {
+      if (e.target && e.target.tagName === "SCRIPT") {
+        var d = document.createElement("div");
+        d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#c00;color:#fff;padding:12px;font:14px monospace;z-index:99999";
+        d.textContent = "JS 加载失败: " + (e.target.src || "unknown");
+        document.body.prepend(d);
+      }
+    }, true);
+    window.addEventListener("unhandledrejection", function(e) {
+      console.error("Unhandled rejection:", e.reason);
+    });
+  </script>
+</body>
+</html>

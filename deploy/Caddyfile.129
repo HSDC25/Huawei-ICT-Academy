@@ -1,0 +1,102 @@
+{
+	email admin@hsdc.cloud
+	default_sni 129.204.17.193
+}
+
+# IP 直连 + Let's Encrypt 短期证书（IP 证书必须使用 shortlived profile）
+https://129.204.17.193 {
+	encode zstd gzip
+
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+
+	log {
+		output file /var/log/caddy/yanlink-access.log {
+			roll_size 20MB
+			roll_keep 5
+			roll_keep_for 168h
+		}
+		format json
+	}
+
+	route {
+		# 常见扫描器/敏感文件路径直接 404，不落 SPA 回退
+		@blocked path_regexp ^/(?:\.|wp-|wordpress|phpmyadmin|pma(?:/|$)|vendor/|config/|backup|server-status|actuator|cgi-bin|jenkins|solr|manager/html|console(?:/|$)|debug(?:/|$)|credentials|docker-compose|package\.json|composer\.json|xmlrpc\.php|app/|data/|deploy/|docs/|README|pyproject|uv\.lock|Caddyfile|requirements|\.pem$|\.key$|\.log$|.*\.php$|.*\.\.)
+		respond @blocked "Not Found" 404
+
+		# 只允许页面所需的 GET/HEAD/POST
+		@bad_method method PUT DELETE PATCH OPTIONS TRACE CONNECT
+		respond @bad_method "Method Not Allowed" 405
+
+		# 媒体文件只在浏览器本地处理，服务端上传入口永久关闭
+		handle /api/uploads* {
+			respond "Video upload is disabled; processing runs in the browser." 410
+		}
+
+		# 不暴露 FastAPI 文档和 OpenAPI
+		handle /api/docs* {
+			respond "Not Found" 404
+		}
+		handle /api/openapi.json {
+			respond "Not Found" 404
+		}
+		handle /api {
+			respond "Not Found" 404
+		}
+		handle /api/ {
+			respond "Not Found" 404
+		}
+
+		# 只接受小型 JSON 规划请求，避免大包和误用
+		handle /api/* {
+			request_body {
+				max_size 128KB
+			}
+			reverse_proxy 127.0.0.1:8000
+		}
+
+		# 静态资源由 Caddy 直接提供（/static/* 去掉前缀后映射到 static 目录）
+		handle /static/ {
+			respond "Not Found" 404
+		}
+		handle_path /static/* {
+			root * /opt/yanlian/static
+			file_server {
+				hide .*
+			}
+		}
+
+		handle /robots.txt {
+			root * /opt/yanlian/static
+			file_server
+		}
+
+		# 单页应用回退
+		handle {
+			root * /opt/yanlian/static
+			try_files {path} /index.html
+			file_server {
+				hide .*
+			}
+		}
+	}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		X-Frame-Options "DENY"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "require-corp"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self' blob:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+	}
+
+	header /static/* Cache-Control "public, max-age=3600"
+	header /robots.txt Cache-Control "public, max-age=3600"
+}

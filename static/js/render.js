@@ -1,0 +1,162 @@
+import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261114i";
+import { applyMedia, captureFrames } from "./media.js?v=20261114i";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261114i";
+
+export function showThinking() {
+  dom.planBrief.classList.add("is-hidden");
+  dom.timeline.replaceChildren();
+  const box = element("div", "thinking");
+  for (let index = 0; index < 4; index += 1) {
+    box.append(element("div", "thinking-line"));
+  }
+  dom.timeline.append(box);
+  dom.timelineFooter.textContent = "SERVER / 正在读取素材并生成计划";
+  dom.confidenceBar.value = 0;
+  dom.confidenceValue.textContent = "—";
+}
+
+export function showError(message) {
+  dom.timeline.replaceChildren();
+  const box = element("div", "run-error");
+  box.append(element("p", "micro-label", "RUN FAILED"));
+  box.append(element("h3", "", "这次没有跑起来"));
+  box.append(element("p", "", message));
+  dom.timeline.append(box);
+  dom.timelineFooter.textContent = "ERROR / 未产生任务计划";
+}
+
+export async function renderRun(job) {
+  state.job = job;
+  const plan = job.plan;
+  const planner = job.planner;
+  const planId = job.plan_id || job.job_id;
+  resetTranscode();
+  applyMedia(job.media);
+
+  dom.planBrief.classList.remove("is-hidden");
+  dom.planTitle.textContent = plan.title;
+  dom.planSummary.textContent = plan.summary;
+  dom.jobIdentity.textContent = `JOB ${String(planId).toUpperCase()} · ${new Date(job.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`;
+  dom.plannerMode.textContent = `${planner.label} · ${planner.mode.toUpperCase()}`;
+  dom.plannerMode.classList.toggle("is-llm", planner.mode === "llm");
+  dom.plannerMode.classList.toggle("is-fallback", planner.mode === "fallback");
+  setAgentStatus("RUNNING", "is-running");
+
+  const confidencePercent = Math.round(plan.confidence * 100);
+  dom.confidenceValue.textContent = `${confidencePercent}%`;
+  dom.confidenceBar.value = confidencePercent;
+
+  renderWarnings(plan.warnings);
+  dom.mpcJson.textContent = JSON.stringify(plan, null, 2);
+  dom.requestBlock.open = false;
+
+  dom.emptyTimeline?.remove();
+  dom.timeline.replaceChildren();
+
+  const stageViews = plan.pipeline.map((stage, index) => {
+    const item = element("div", "timeline-item");
+    const marker = element("span", "stage-marker", String(index + 1).padStart(2, "0"));
+    const card = element("div", "stage-card");
+    const topline = element("div", "stage-topline");
+    const titleGroup = element("div");
+    titleGroup.append(element("strong", "", stage.title));
+    titleGroup.append(element("span", "stage-tool", stage.tool.toUpperCase()));
+    const stateLabel = element("span", "stage-state", "QUEUED");
+    topline.append(titleGroup, stateLabel);
+    const detail = element("p", "stage-detail", stage.description);
+    card.append(topline, detail);
+
+    if (stage.params && Object.keys(stage.params).length) {
+      const details = element("details", "stage-params");
+      details.append(element("summary", "", "查看参数"));
+      details.append(element("pre", "", JSON.stringify(stage.params, null, 2)));
+      card.append(details);
+    }
+
+    item.append(marker, card);
+    dom.timeline.append(item);
+    return { item, stateLabel, detail };
+  });
+
+  dom.timelineFooter.textContent = `PLAN RECEIVED / ${stageViews.length} STEPS`;
+  await wait(260);
+
+  for (let index = 0; index < stageViews.length; index += 1) {
+    const view = stageViews[index];
+    const stage = plan.pipeline[index];
+    view.item.classList.add("is-visible", "is-active");
+    view.stateLabel.textContent = "READY";
+    view.detail.classList.add("is-running");
+    dom.timelineFooter.textContent = `STEP ${String(index + 1).padStart(2, "0")} / ${stage.tool.toUpperCase()}`;
+    await wait(400);
+    view.detail.classList.remove("is-running");
+    view.item.classList.remove("is-active");
+    view.item.classList.add("is-succeeded");
+    view.stateLabel.textContent = "OK";
+  }
+
+  setAgentStatus("DONE", null);
+  dom.timelineFooter.textContent = `PLAN READY / ${plan.pipeline.length} STEPS`;
+  renderResult(job);
+}
+
+function renderWarnings(warnings) {
+  dom.warningList.replaceChildren();
+  if (!warnings || !warnings.length) {
+    dom.warningBlock.classList.add("is-hidden");
+    dom.warningCount.textContent = "0";
+    return;
+  }
+  dom.warningBlock.classList.remove("is-hidden");
+  dom.warningCount.textContent = String(warnings.length);
+  warnings.forEach((warning) => dom.warningList.append(element("li", "", warning)));
+}
+
+async function renderResult(job) {
+  const plan = job.plan;
+  const planId = job.plan_id || job.job_id;
+  const media = job.media;
+  const thumbnailStep = plan.pipeline.find((step) => step.tool.endsWith(".thumbnail"));
+  const transcodeStep = plan.pipeline.find((step) => step.tool.endsWith(".transcode"));
+  const shotCount = Number(thumbnailStep?.params?.count || 0);
+  const targetMb = transcodeStep?.params?.max_size_mb;
+  const elapsedSeconds = state.planElapsedMs ? state.planElapsedMs / 1000 : null;
+
+  dom.resultSection.classList.remove("is-hidden");
+
+  dom.metricCompression.textContent = transcodeStep ? "待转码" : "保持原码率";
+  dom.metricSizes.textContent = `${formatSize(media.size_mb)} MB`;
+  dom.metricShots.textContent = String(shotCount);
+  dom.metricElapsed.textContent = elapsedSeconds !== null ? `${elapsedSeconds.toFixed(1)}s` : "—";
+  dom.resultJobId.textContent = `PLAN ${String(planId).slice(0, 12).toUpperCase()}`;
+  dom.reportJobSuffix.textContent = String(planId).slice(-3).toUpperCase();
+  dom.reportTitle.textContent = plan.title;
+  dom.reportSummary.textContent = plan.summary;
+  dom.outputName.textContent = transcodeStep ? "待服务端转码" : "原视频（仅水印/截帧）";
+  dom.targetSize.textContent = transcodeStep ? (targetMb ? `≤ ${formatSize(targetMb)} MB（目标）` : "—") : "保持原体积";
+  dom.reportEngine.textContent = job.planner.mode === "llm" ? `${job.planner.model} · LLM` : "规则计划 v1";
+  dom.requestCount.textContent = transcodeStep ? "0 · 待转码" : "未安排转码";
+  dom.disclaimer.textContent = job.note || "视频已上传至 OBS，点击转码后服务端 FFmpeg 处理。";
+  dom.simulationChip.textContent = "服务端计划";
+  dom.downloadPlan.href = job.plan_download_url || `/api/plans/${planId}/plan`;
+  dom.downloadPlan.setAttribute("download", `yanlian-plan-${planId}.json`);
+  dom.resultVideo.src = state.uploadedMedia?.preview_url || state.sample?.preview_url || state.objectUrl || "/static/demo.mp4";
+  dom.resultVideo.load();
+
+  configureTranscode(plan, media);
+
+  if (job.planner.reason) {
+    dom.plannerMode.title = job.planner.reason;
+  }
+
+  captureFrames(media, shotCount);
+  window.setTimeout(() => {
+    dom.resultSection.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  }, 280);
+}
+
+export function setAgentStatus(label, tone) {
+  dom.agentStatus.classList.remove("is-running", "is-fallback");
+  if (tone) dom.agentStatus.classList.add(tone);
+  dom.agentStatus.lastElementChild.textContent = label;
+}

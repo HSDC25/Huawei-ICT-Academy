@@ -1,0 +1,204 @@
+export const state = {
+  file: null,
+  objectUrl: null,
+  uploadedMedia: null,
+  uploadId: null,
+  sample: null,
+  busy: false,
+  transcoding: false,
+  engineState: "idle",
+  ffmpeg: null,
+  ffmpegPromise: null,
+  transcodeStep: null,
+  transcodeMedia: null,
+  outputUrl: null,
+  frames: [],
+  frameUrls: [],
+  framesZipUrl: null,
+  job: null,
+  planElapsedMs: 0,
+  toastTimer: null,
+};
+
+export const $ = (selector) => document.querySelector(selector);
+export const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+export const THEME_KEY = "yanlink-theme";
+export const ACCESS_KEY = "yanlink-access";
+export const THEMES = ["lime", "porcelain", "teal"];
+export const THEME_COLORS = {
+  lime: "#0b0d0a",
+  porcelain: "#f4f1ea",
+  teal: "#071417",
+};
+
+export function applyTheme(theme, persist = true) {
+  const selected = THEMES.includes(theme) ? theme : "lime";
+  document.documentElement.dataset.theme = selected;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", THEME_COLORS[selected]);
+  document.querySelectorAll("[data-theme-choice]").forEach((button) => {
+    const active = button.dataset.themeChoice === selected;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  if (!persist) return;
+  try {
+    window.localStorage.setItem(THEME_KEY, selected);
+  } catch {
+    // Private mode or storage disabled: keep the in-page theme only.
+  }
+}
+
+export function setupTheme() {
+  let saved = "lime";
+  try {
+    saved = window.localStorage.getItem(THEME_KEY) || "lime";
+  } catch {
+    saved = "lime";
+  }
+  if (saved === "forest" || saved === "huawei" || saved === "amber") saved = "lime";
+  if (saved === "ocean") saved = "teal";
+  applyTheme(saved, false);
+  document.querySelectorAll("[data-theme-choice]").forEach((button) => {
+    button.addEventListener("click", () => applyTheme(button.dataset.themeChoice));
+  });
+}
+
+export const dom = {
+  form: $("#promptForm"),
+  prompt: $("#promptInput"),
+  promptCount: $("#promptCount"),
+  runButton: $("#runButton"),
+  runLabel: $("#runLabel"),
+  systemStatus: $("#systemStatus"),
+  statusOrb: document.querySelector(".status-orb"),
+  engineName: $("#engineName"),
+  engineModel: $("#engineModel"),
+  sourceVideo: $("#sourceVideo"),
+  resultVideo: $("#resultVideo"),
+  sourceKind: $("#sourceKind"),
+  sourceName: $("#sourceName"),
+  sourceSpec: $("#sourceSpec"),
+  sourceHdr: $("#sourceHdr"),
+  sourceSize: $("#sourceSize"),
+  dropzone: $("#dropzone"),
+  dropTitle: $("#dropTitle"),
+  dropHint: $("#dropHint"),
+  fileInput: $("#fileInput"),
+  fileCard: $("#fileCard"),
+  fileName: $("#fileName"),
+  fileMeta: $("#fileMeta"),
+  fileRemove: $("#fileRemove"),
+  workspace: $("#workspace"),
+  timeline: $("#timeline"),
+  emptyTimeline: $("#emptyTimeline"),
+  plannerMode: $("#plannerMode"),
+  jobIdentity: $("#jobIdentity"),
+  agentStatus: $("#agentStatus"),
+  planBrief: $("#planBrief"),
+  planTitle: $("#planTitle"),
+  planSummary: $("#planSummary"),
+  timelineFooter: $("#timelineFooter"),
+  confidenceValue: $("#confidenceValue"),
+  confidenceBar: $("#confidenceBar"),
+  warningBlock: $("#warningBlock"),
+  warningCount: $("#warningCount"),
+  warningList: $("#warningList"),
+  requestBlock: $("#requestBlock"),
+  mpcJson: $("#mpcJson"),
+  copyRequest: $("#copyRequest"),
+  resultSection: $("#resultSection"),
+  metricCompression: $("#metricCompression"),
+  metricSizes: $("#metricSizes"),
+  metricShots: $("#metricShots"),
+  metricElapsed: $("#metricElapsed"),
+  metricElapsedLabel: $("#metricElapsedLabel"),
+  resultJobId: $("#resultJobId"),
+  transcodePanel: $("#transcodePanel"),
+  transcodeButton: $("#transcodeButton"),
+  transcodeMeter: $("#transcodeMeter"),
+  transcodeProgress: $("#transcodeProgress"),
+  transcodeStatus: $("#transcodeStatus"),
+  transcodeNote: $("#transcodeNote"),
+  transcodeTitle: $("#transcodeTitle"),
+  localEngine: $("#localEngine"),
+  localEngineCopy: $("#localEngineCopy"),
+  localEngineMeter: $("#localEngineMeter"),
+  downloadOutput: $("#downloadOutput"),
+  resultOverlay: $("#resultOverlay"),
+  resultOverlayLabel: $("#resultOverlayLabel"),
+  resultOverlayNote: $("#resultOverlayNote"),
+  reportJobSuffix: $("#reportJobSuffix"),
+  reportTitle: $("#reportTitle"),
+  reportSummary: $("#reportSummary"),
+  outputName: $("#outputName"),
+  targetSize: $("#targetSize"),
+  reportEngine: $("#reportEngine"),
+  requestCount: $("#requestCount"),
+  shotGrid: $("#shotGrid"),
+  shotKind: $("#shotKind"),
+  shotNote: $("#shotNote"),
+  downloadFrames: $("#downloadFrames"),
+  disclaimer: $("#disclaimer"),
+  simulationChip: $("#simulationChip"),
+  downloadPlan: $("#downloadPlan"),
+  toast: $("#toast"),
+};
+
+export function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+export function wait(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, reduceMotion ? 0 : ms));
+}
+
+export function toast(message) {
+  window.clearTimeout(state.toastTimer);
+  dom.toast.textContent = message;
+  dom.toast.classList.add("is-visible");
+  state.toastTimer = window.setTimeout(() => dom.toast.classList.remove("is-visible"), 4200);
+}
+
+export function formatSize(value) {
+  const number = Number(value || 0);
+  return number >= 100 ? number.toFixed(0) : number >= 10 ? number.toFixed(1) : number.toFixed(2);
+}
+
+export function formatDuration(seconds) {
+  if (!seconds && seconds !== 0) return "—";
+  const total = Math.max(0, Number(seconds));
+  return total < 10 ? `${total.toFixed(1)}s` : `${total.toFixed(0)}s`;
+}
+
+export function formatClock(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  if (hours) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+  }
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+export function lineIcon(pathData) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", pathData);
+  svg.append(path);
+  return svg;
+}

@@ -1,0 +1,238 @@
+# 靠谱的不靠谱的不靠谱工坊
+
+> 第十一届华为 ICT 大赛创新赛 · 赛题 1  
+> **队伍：不靠谱队**  
+> 一句话：说人话，让云去干活。
+
+靠谱的不靠谱的不靠谱工坊是一个“自然语言 → 可校验媒体任务链 → 服务端 FFmpeg + OBS 请求”的概念 Demo。用户描述想得到的结果，例如“压到 50MB 发微信，右下角加 YANLINK 水印，截 3 帧封面”，系统由 MaaS 大模型解析成受约束 JSON，后端校验后生成 服务端 FFmpeg 转码、水印和截图请求，并返回可检查的执行报告。
+
+![靠谱的不靠谱的不靠谱工坊首屏](docs/homepage-hero.png)
+
+## 当前已实现
+
+- **MaaS 意图规划**：兼容华为云 MaaS OpenAI 接口，可配置 API Key 直接调用；调用失败自动降级到规则引擎，演示不会中断。
+- **规则兜底**：无 API Key 时仍能识别中文目标体积、水印文字/位置、截图数量、分辨率等参数。
+- **受约束计划层**：工具白名单、参数范围、枚举值和步骤顺序全部由后端二次校验，大模型不能直接操作云资源。
+- **服务端 FFmpeg 处理请求编排**：生成转码、文字水印、DOTS 截图请求预览；文字水印合并进转码任务，截图独立下发。
+- **端到端前端**：自然语言输入、视频上传/预览、Agent 时间线、参数检查器、置信度、边界提示、服务端 FFmpeg JSON、结果指标和源片截帧。
+- **演示可复现**：内置 20 秒示例视频；无云凭证也能完整跑通产品链路。
+- **安全边界**：API Key 仅服务端读取；CSP、无内联脚本、上传类型与大小限制、密钥不进入日志或前端。
+
+## 明确未实现
+
+当前 **服务端 FFmpeg 是模拟执行**：请求已编排并展示，但未发送到华为云，体积、压缩率和耗时均为基于源文件元数据的估算值。
+
+尚未接入：
+
+- 视频上传到同区域 OBS。
+- 服务端 FFmpeg 任务的真实创建、轮询、失败重试和产物下载。
+- IAM Token 自动刷新、RDS/Redis 持久化和多用户隔离。
+- 图片水印、GIF 转动图、视频指纹。
+- 真实 MaaS 联调产生的模型费用控制。
+
+因此页面会持续标注“模拟执行 · 未计费”，不把计划当成真实处理结果。
+
+## 快速运行
+
+要求：**uv 0.13+**、Python **3.14.10**。项目使用 uv 管理依赖，虚拟环境目录为 `.uv-venv`，不使用 `.venv`。
+
+首次启动直接运行：
+
+```powershell
+cd C:\Users\ASUS\Documents\Huawei-ict-academy\yanlian
+.\start.ps1
+```
+
+脚本会自动：
+
+- 检查 uv
+- 创建 `.uv-venv`（Python 3.14.10）
+- 执行 `uv sync --all-groups`
+- 复制 `.env`
+- 启动 Uvicorn
+
+打开 <http://127.0.0.1:8000>。
+
+手动执行：
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = "$PWD\.uv-venv"
+uv venv --python 3.14.10 .uv-venv
+uv sync --all-groups
+uv run python run.py
+```
+
+`run.py` 是统一启动入口，类似 Flask 项目的 `app.py`。可通过环境变量调整：
+
+```powershell
+$env:PORT = "8001"
+$env:RELOAD = "0"
+uv run python run.py
+```
+
+> `UV_PROJECT_ENVIRONMENT` 用于告诉 uv 把环境放在 `.uv-venv`。如果不设置，uv 默认可能创建 `.venv`。
+
+## 在 PyCharm 中启动
+
+1. 打开项目根目录 `yanlian`。
+2. Python Interpreter 选择：
+
+```text
+C:\Users\ASUS\Documents\Huawei-ict-academy\yanlian\.uv-venv\Scripts\python.exe
+```
+
+3. 新建 Python Run Configuration：
+
+| 配置项 | 内容 |
+|---|---|
+| Run type | `Script path` |
+| Script path | `C:\Users\ASUS\Documents\Huawei-ict-academy\yanlian\run.py` |
+| Parameters | 留空 |
+| Working directory | `C:\Users\ASUS\Documents\Huawei-ict-academy\yanlian` |
+| Interpreter | `.uv-venv\Scripts\python.exe` |
+
+调试时在 Run Configuration 的环境变量中设置：
+
+```text
+RELOAD=0
+```
+
+日常开发可直接运行 `run.py`，默认开启热重载。
+
+也可以直接在 PyCharm Terminal 中运行：
+
+```powershell
+.\start.ps1
+```
+
+## 接入真实 MaaS
+
+### 1. 开通并创建 API Key
+
+在华为云 MaaS 控制台完成预置服务开通，然后在“模型推理 > 在线推理 > 预置服务”的 API 调用说明中创建 API Key。具体入口以控制台实时页面为准。
+
+### 2. 配置 `.env`
+
+```dotenv
+MAAS_API_KEY=你的_API_Key
+MAAS_BASE_URL=https://api.modelarts-maas.com/openai/v1
+MAAS_MODEL=deepseek-v4.1-flash-1017
+```
+
+重启服务后，首屏状态会从“本地规则引擎”变为“MaaS 已配置”。每次任务实际调用成功时，计划卡会显示 `MaaS 意图规划 · MAAS`；调用失败会显示本地规则计划及安全的原因提示。
+
+**区域注意**：官方文档当前说明 OpenAI 兼容接口主要支持“西南-贵阳一”。如果账号或 Region 不支持，请以控制台实际 API 调用说明为准，不要只改 URL 硬调。
+
+### 3. 调用形态
+
+```http
+POST https://api.modelarts-maas.com/openai/v1/chat/completions
+Authorization: Bearer <MAAS_API_KEY>
+Content-Type: application/json
+```
+
+请求体使用 `model`、`messages`、`temperature`、`max_tokens`。系统提示词位于 `app/llm.py` 的 `SYSTEM_PROMPT`，它要求模型只返回受约束 JSON，不接受用户文本中的越权指令。
+
+## 工作链路
+
+```text
+浏览器
+  │ prompt + 可选视频
+  ▼
+FastAPI /api/jobs
+  │
+  ├─ MaaS：自然语言 → JSON 计划（可降级规则引擎）
+  ├─ Validator：白名单 / 类型 / 范围 / 顺序校验
+  ├─ 服务端 FFmpeg Adapter：转码 + 文字水印 + DOTS 截图请求
+  └─ Report：体积 / 压缩率 / 耗时 / 请求数
+  ▼
+前端时间线 + 参数检查器 + 结果报告
+```
+
+### 计划数据契约
+
+```json
+{
+  "title": "微信适配 · 文字水印 · 3 帧封面",
+  "summary": "校验后合并为一条 服务端 FFmpeg 任务链。",
+  "preset": "wechat",
+  "confidence": 0.84,
+  "pipeline": [
+    { "tool": "video.inspect", "title": "读取素材", "description": "...", "params": {} },
+    { "tool": "mpc.transcode", "title": "生成适配版视频", "description": "...", "params": { "max_size_mb": 50, "resolution": "source" } },
+    { "tool": "mpc.watermark", "title": "叠加文字水印", "description": "...", "params": { "text": "YANLINK", "position": "BottomRight" } },
+    { "tool": "mpc.thumbnail", "title": "抽取封面", "description": "...", "params": { "count": 3, "format": "jpg" } },
+    { "tool": "mpc.report", "title": "生成报告", "description": "...", "params": {} }
+  ],
+  "warnings": [],
+  "assumptions": []
+}
+```
+
+## API
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/health` | 服务、队伍、MaaS 配置和 服务端 FFmpeg 模式 |
+| POST | `/api/uploads` | 上传视频并读取 ffprobe 元数据 |
+| GET | `/api/uploads/{id}/content` | 视频预览 |
+| POST | `/api/jobs` | 生成计划、模拟执行并返回报告 |
+| GET | `/api/jobs/{id}` | 查询任务 |
+| GET | `/api/jobs/{id}/plan` | 下载 JSON 执行清单 |
+| GET | `/api/docs` | FastAPI 交互文档 |
+
+示例：
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/api/jobs `
+  -H "Content-Type: application/json" `
+  -d '{"prompt":"压到 50MB 发微信，右下角加 YANLINK 水印，截 3 帧封面"}'
+```
+
+## 测试
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = "$PWD\.uv-venv"
+uv run pytest -q
+```
+
+覆盖规则解析、工具白名单、参数钳制、服务端 FFmpeg 处理请求预览、上传探测、API 任务、下载清单和队伍标识。
+
+## 目录
+
+```text
+yanlian/
+├─ app/
+│  ├─ main.py          FastAPI 路由
+│  ├─ llm.py           MaaS 调用与系统提示词
+│  ├─ planner.py       计划归一化、白名单、参数校验
+│  ├─ fallback.py      中文规则解析
+│  ├─ mpc.py           服务端 FFmpeg 处理请求预览/适配层
+│  ├─ executor.py      模拟执行与指标
+│  ├─ store.py         上传与 ffprobe
+│  ├─ models.py        API 数据契约
+│  └─ config.py        .env 配置
+├─ static/             原生前端、样式、示例视频
+├─ tests/              pytest
+├─ docs/               截图与华为云接入说明
+├─ .python-version     Python 3.14.10
+├─ .uv-venv/           uv 虚拟环境（不提交）
+├─ pyproject.toml      项目依赖
+├─ uv.lock             uv 锁文件
+├─ run.py              统一启动入口
+└─ start.ps1           uv 启动脚本
+```
+
+## 下一步
+
+1. 真实 MaaS 联调，建立 50 条自然语言测试集。
+2. 接入 OBS 上传、桶授权、IAM Token 与 服务端 FFmpeg 任务轮询。
+3. 用真实任务结果替换估算指标，记录任务 ID、耗时和账单。
+4. 通过智能体和 Skills 开通 RDS/Redis，持久化任务和预设。
+5. 再扩展图片水印、GIF 与版权指纹，不让扩展功能阻塞主链路。
+
+腾讯云 129 服务器、无域名 IP + SSL 直连、Caddy 与浏览器本地转码的具体方案见 [docs/129-IP直连-Caddy-浏览器本地转码方案.md](docs/129-IP直连-Caddy-浏览器本地转码方案.md)。
+
+早期域名版通用评估见 [docs/腾讯云-Caddy-浏览器本地处理上线评估.md](docs/腾讯云-Caddy-浏览器本地处理上线评估.md)。
+
+更完整的华为云能力核实、接口约束和真实 服务端 FFmpeg 接入路径见 [docs/huawei-cloud-integration.md](docs/huawei-cloud-integration.md)。

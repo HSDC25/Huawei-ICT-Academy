@@ -1,0 +1,8 @@
+User-Agent: *
+Disallow: /
+
+# IETF AIPREF 个人草案：向支持 __usage_ai-training 的 AI 厂商声明
+# 本站内容不用于生成式 AI 模型训练（不控制抓取，也不影响搜索收录）。
+# 草案：draft-kelley-aipref-training-preference-signal-00
+User-Agent: __usage_ai-training
+Disallow: /

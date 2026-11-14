@@ -1,0 +1,25 @@
+[Unit]
+Description=YanLink browser-local planning service
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/yanlian
+EnvironmentFile=/opt/yanlian/.env
+Environment=HOST=127.0.0.1
+Environment=PORT=8000
+Environment=RELOAD=0
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/yanlian/.uv-venv/bin/python /opt/yanlian/run.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/yanlian/data
+
+[Install]
+WantedBy=multi-user.target

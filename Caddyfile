@@ -1,0 +1,55 @@
+:{$CADDY_PORT:8080} {
+	log {
+		output stdout
+		level DEBUG
+	}
+
+	route {
+		# /api/* 反向代理到 FastAPI
+		handle /api/* {
+			reverse_proxy 127.0.0.1:{$APP_PORT:8000} {
+				header_up X-Real-IP {http.request.remote.host}
+				transport http {
+					dial_timeout 10s
+					read_timeout 300s
+					write_timeout 300s
+				}
+			}
+		}
+
+		# 静态资源
+		handle_path /static/* {
+			root * {$APP_STATIC_DIR:/workspace/yanlian/static}
+
+			@noCache path *.js *.html
+			header @noCache Cache-Control "no-cache, must-revalidate"
+
+			file_server {
+				hide .*
+			}
+		}
+
+		handle /robots.txt {
+			root * {$APP_STATIC_DIR:/workspace/yanlian/static}
+			file_server
+		}
+
+		# SPA 回退
+		handle {
+			root * {$APP_STATIC_DIR:/workspace/yanlian/static}
+
+			header Cache-Control "no-cache, must-revalidate"
+
+			try_files {path} /index.html
+			file_server {
+				hide .*
+			}
+		}
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}

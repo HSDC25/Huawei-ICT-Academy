@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+ToolName = Literal[
+    "video.inspect",
+    "mpc.transcode",
+    "mpc.watermark",
+    "mpc.thumbnail",
+    "mpc.report",
+    "local.transcode",
+    "local.watermark",
+    "local.thumbnail",
+    "local.report",
+]
+
+
+class MediaInfo(BaseModel):
+    kind: Literal["upload", "sample", "local"] = "sample"
+    upload_id: str | None = None
+    filename: str = "yanlian-demo.mp4"
+    content_type: str = "video/mp4"
+    size_bytes: int = 0
+    size_mb: float = 0.0
+    duration_seconds: float | None = None
+    width: int | None = None
+    height: int | None = None
+    codec: str | None = None
+    preview_url: str | None = None
+    probe_status: Literal["ok", "unknown"] = "unknown"
+    is_hdr: bool | None = None
+    hdr_type: str | None = None
+    color_primaries: str | None = None
+    color_transfer: str | None = None
+
+    @model_validator(mode="after")
+    def fill_size_mb(self) -> MediaInfo:
+        if self.size_mb <= 0 and self.size_bytes > 0:
+            self.size_mb = round(self.size_bytes / (1024 * 1024), 2)
+        return self
+
+
+class PlanRequest(BaseModel):
+    prompt: str = Field(min_length=2, max_length=1200)
+
+    @field_validator("prompt")
+    @classmethod
+    def clean_prompt(cls, value: str) -> str:
+        value = " ".join(value.split()).strip()
+        if not value:
+            raise ValueError("请输入具体需求")
+        return value
+
+
+class LocalPlanRequest(BaseModel):
+    prompt: str = Field(min_length=2, max_length=1200)
+    media: MediaInfo
+
+    @field_validator("prompt")
+    @classmethod
+    def clean_prompt(cls, value: str) -> str:
+        value = " ".join(value.split()).strip()
+        if not value:
+            raise ValueError("请输入具体需求")
+        return value
+
+
+class ActionStep(BaseModel):
+    id: str
+    tool: ToolName
+    title: str
+    description: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentPlan(BaseModel):
+    title: str
+    summary: str
+    preset: str = "custom"
+    confidence: float = 0.7
+    pipeline: list[ActionStep]
+    warnings: list[str] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+
+
+class Stage(BaseModel):
+    id: str
+    tool: str
+    title: str
+    detail: str
+    status: Literal["queued", "running", "succeeded", "warning", "failed"] = "succeeded"
+    duration_ms: int = 0
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class Metrics(BaseModel):
+    input_size_mb: float
+    output_size_mb: float
+    compression_ratio: float
+    duration_seconds: float | None = None
+    screenshot_count: int = 0
+    simulated_elapsed_seconds: float = 0.0
+    target_size_mb: float | None = None
+
+
+class ExecutionResult(BaseModel):
+    mode: Literal["simulation", "remote"]
+    stages: list[Stage]
+    metrics: Metrics
+    output_filename: str
+    mpc_requests: list[dict[str, Any]]
+    disclaimer: str
+
+
+class PlannerInfo(BaseModel):
+    mode: Literal["llm", "fallback"]
+    model: str
+    label: str
+    reason: str | None = None
+
+
+class JobResponse(BaseModel):
+    job_id: str
+    status: Literal["succeeded"]
+    team_name: str
+    created_at: str
+    planner: PlannerInfo
+    plan: AgentPlan
+    execution: ExecutionResult
+    media: MediaInfo
+    plan_download_url: str
+
+
+class LocalPlanResponse(BaseModel):
+    plan_id: str
+    status: Literal["planned"]
+    mode: Literal["server-ffmpeg"]
+    team_name: str
+    created_at: str
+    planner: PlannerInfo
+    plan: AgentPlan
+    media: MediaInfo
+    note: str
+    plan_download_url: str
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app: str
+    team_name: str
+    llm_configured: bool
+    llm_model: str
+    llm_provider: str
+    mpc_mode: str
+    real_mpc_configured: bool
+class SessionRequest(BaseModel):
+    ticket: str = Field(min_length=10, max_length=400)
+
+
+class SessionResponse(BaseModel):
+    token: str
+    expires_in: int

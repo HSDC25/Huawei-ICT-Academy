@@ -1,0 +1,226 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .fallback import build_fallback_plan
+from .models import ActionStep, AgentPlan, MediaInfo
+
+MPC_TOOLS = {
+    "video.inspect",
+    "mpc.transcode",
+    "mpc.watermark",
+    "mpc.thumbnail",
+    "mpc.report",
+}
+LOCAL_TOOLS = {
+    "video.inspect",
+    "local.transcode",
+    "local.watermark",
+    "local.thumbnail",
+    "local.report",
+}
+ALLOWED_TOOLS = MPC_TOOLS | LOCAL_TOOLS
+POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft"}
+RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
+
+
+def extract_json_object(text: str) -> dict[str, Any] | None:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(cleaned[start : end + 1])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _safe_text(value: Any, default: str, limit: int) -> str:
+    if not isinstance(value, str):
+        return default
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", value).strip()
+    return text[:limit] or default
+
+
+def _safe_string_list(value: Any, limit: int = 6) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    output: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            text = item.strip()[:180]
+            if text not in output:
+                output.append(text)
+        if len(output) >= limit:
+            break
+    return output
+
+
+def _number(value: Any, default: float, low: float, high: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return round(min(high, max(low, parsed)), 2)
+
+
+def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[str, Any]:
+    source = raw if isinstance(raw, dict) else {}
+    defaults = fallback.params if fallback else {}
+    base_tool = tool.rsplit(".", 1)[-1]
+    if base_tool == "inspect":
+        return {}
+    if base_tool == "transcode":
+        resolution = source.get("resolution", defaults.get("resolution", "source"))
+        raw_size = source.get("max_size_mb")
+        if raw_size in (None, "", 0):
+            raw_size = defaults.get("max_size_mb")
+        max_size = _number(raw_size, 0, 1, 4096) if raw_size not in (None, "", 0) else None
+        return {
+            "max_size_mb": max_size,
+            "container": "mp4",
+            "codec": "h264",
+            "resolution": resolution if resolution in RESOLUTIONS else "source",
+            "preset": _safe_text(source.get("preset"), str(defaults.get("preset", "balanced")), 24),
+        }
+    if base_tool == "watermark":
+        position = source.get("position", defaults.get("position", "BottomRight"))
+        text = _safe_text(source.get("text"), str(defaults.get("text", "靠谱的不靠谱工坊")), 48)
+        return {
+            "text": text,
+            "position": position if position in POSITIONS else "BottomRight",
+            "text_context_base64": None,
+        }
+    if base_tool == "thumbnail":
+        count = _number(source.get("count"), float(defaults.get("count", 3)), 1, 120)
+        return {
+            "count": int(count),
+            "format": "jpg",
+            "max_length": int(_number(source.get("max_length"), float(defaults.get("max_length", 960)), 240, 4096)),
+        }
+    if base_tool == "report":
+        include = source.get("include", defaults.get("include", ["size", "compression", "duration"]))
+        allowed = {"size", "compression", "duration", "screenshots"}
+        include = [str(item) for item in include if str(item) in allowed] if isinstance(include, list) else []
+        return {"include": include or ["size", "compression", "duration"]}
+    return {}
+
+
+def normalize_plan(
+    raw: dict[str, Any] | None,
+    prompt: str,
+    media: MediaInfo,
+    mode: str = "mpc",
+) -> AgentPlan:
+    local_mode = mode == "local"
+    tool_prefix = "local" if local_mode else "mpc"
+    allowed_tools = LOCAL_TOOLS if local_mode else MPC_TOOLS
+    fallback = build_fallback_plan(prompt, media, mode)
+    if not raw:
+        return fallback
+
+    candidate = raw.get("plan") if isinstance(raw.get("plan"), dict) else raw
+    if not isinstance(candidate, dict):
+        return fallback
+
+    raw_pipeline = candidate.get("pipeline") or candidate.get("steps")
+    if not isinstance(raw_pipeline, list):
+        return fallback
+
+    fallback_by_tool = {step.tool: step for step in fallback.pipeline}
+    steps: list[ActionStep] = []
+    seen_tools: set[str] = set()
+
+    for index, item in enumerate(raw_pipeline):
+        if not isinstance(item, dict):
+            continue
+        tool = item.get("tool")
+        if tool not in allowed_tools or tool in seen_tools:
+            continue
+        fallback_step = fallback_by_tool.get(tool)
+        defaults = {
+            "video.inspect": ("读取素材", "确认源视频与需求上下文。"),
+            f"{tool_prefix}.transcode": ("生成适配版视频", "按目标体积处理。"),
+            f"{tool_prefix}.watermark": ("叠加文字水印", "展示水印位置。"),
+            f"{tool_prefix}.thumbnail": ("截取视频封面", "按时间点生成截图。"),
+            f"{tool_prefix}.report": ("生成处理报告", "汇总处理指标。"),
+        }
+        default_title, default_description = (
+            (fallback_step.title, fallback_step.description) if fallback_step else defaults[tool]
+        )
+        if tool == "video.inspect":
+            params = {
+                "filename": media.filename,
+                "duration_seconds": media.duration_seconds,
+                "size_mb": media.size_mb,
+            }
+        else:
+            params = _sanitize_params(tool, item.get("params"), fallback_step)
+        steps.append(
+            ActionStep(
+                id=f"{tool.replace('.', '-')}-{index + 1}",
+                tool=tool,  # type: ignore[arg-type]
+                title=_safe_text(item.get("title"), default_title, 60),
+                description=_safe_text(item.get("description"), default_description, 180),
+                params=params,
+            )
+        )
+        seen_tools.add(tool)
+
+    report_tool = f"{tool_prefix}.report"
+    media_actions = [step for step in steps if step.tool not in {"video.inspect", report_tool}]
+    if not media_actions:
+        return fallback
+
+    inspect = next((step for step in steps if step.tool == "video.inspect"), None)
+    report = next((step for step in steps if step.tool == report_tool), None)
+    middle = [step for step in steps if step.tool not in {"video.inspect", report_tool}]
+    if inspect is None:
+        inspect = fallback.pipeline[0].model_copy(
+            update={
+                "params": {
+                    "filename": media.filename,
+                    "duration_seconds": media.duration_seconds,
+                    "size_mb": media.size_mb,
+                }
+            }
+        )
+    if report is None:
+        report = fallback.pipeline[-1]
+    if any(step.tool == f"{tool_prefix}.watermark" for step in middle) and not any(
+        step.tool == f"{tool_prefix}.transcode" for step in middle
+    ):
+        fallback_transcode = fallback_by_tool.get(f"{tool_prefix}.transcode")
+        if fallback_transcode:
+            middle.insert(0, fallback_transcode)
+
+    warnings = _safe_string_list(candidate.get("warnings"))
+    for warning in fallback.warnings:
+        if warning not in warnings:
+            warnings.append(warning)
+    assumptions = _safe_string_list(candidate.get("assumptions"))
+    for assumption in fallback.assumptions:
+        if assumption not in assumptions:
+            assumptions.append(assumption)
+
+    title = _safe_text(candidate.get("title"), fallback.title, 60)
+    summary = _safe_text(candidate.get("summary"), fallback.summary, 220)
+    preset = _safe_text(candidate.get("preset"), fallback.preset, 24)
+    confidence = _number(candidate.get("confidence"), fallback.confidence, 0, 1)
+
+    return AgentPlan(
+        title=title,
+        summary=summary,
+        preset=preset,
+        confidence=confidence,
+        pipeline=[inspect, *middle[:4], report],
+        warnings=warnings[:8],
+        assumptions=assumptions[:6],
+    )
