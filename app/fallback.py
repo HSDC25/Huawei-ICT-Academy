@@ -15,13 +15,45 @@ def _extract_target_mb(prompt: str) -> float | None:
     return None
 
 
-def _extract_screenshot_count(prompt: str) -> int:
-    match = re.search(r"截\s*(\d+)\s*帧", prompt)
-    if match:
-        return min(int(match.group(1)), 6)
+def _extract_screenshot_config(prompt: str) -> dict:
+    """解析截帧意图，返回 {mode, count, fps_value}。
+
+    mode:
+      "complete" — 完整截取每一帧（"完整截图"/"逐帧截图"/"截完"）
+      "fps"      — 按帧率（"每秒2帧"/"每秒N帧"）
+      "interval" — 按秒数（"每5秒一帧"/"每N秒"）
+      "count"    — 按数量（"截3帧"/"截N帧"）
+    """
+    # 每秒 N 帧（优先于完整截取，因为更具体）
+    m = re.search(r"每秒\s*(\d+(?:\.\d+)?)\s*帧", prompt)
+    if m:
+        return {"mode": "fps", "count": 0, "fps_value": float(m.group(1))}
+
+    # 每 N 秒一帧
+    m = re.search(r"每\s*(\d+(?:\.\d+)?)\s*秒", prompt)
+    if m and ("截" in prompt or "帧" in prompt or "图" in prompt):
+        return {"mode": "interval", "count": 0, "fps_value": float(m.group(1))}
+
+    # 完整截取
+    if ("完整" in prompt and ("截" in prompt or "帧" in prompt)) or "逐帧" in prompt or "截完" in prompt:
+        return {"mode": "complete", "count": 0, "fps_value": 0}
+
+    # 截 N 帧
+    m = re.search(r"截\s*(\d+)\s*帧", prompt)
+    if m:
+        return {"mode": "count", "count": min(int(m.group(1)), 120), "fps_value": 0}
+
+    # 默认截帧
     if "截帧" in prompt or "封面" in prompt or "截图" in prompt:
-        return 3
-    return 0
+        return {"mode": "count", "count": 3, "fps_value": 0}
+
+    return {"mode": "count", "count": 0, "fps_value": 0}
+
+
+def _extract_screenshot_count(prompt: str) -> int:
+    """兼容旧调用"""
+    cfg = _extract_screenshot_config(prompt)
+    return cfg["count"]
 
 
 def _extract_resolution(prompt: str) -> str | None:
@@ -81,7 +113,8 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     ]
 
     target_mb = _extract_target_mb(compact)
-    shot_count = _extract_screenshot_count(compact)
+    shot_cfg = _extract_screenshot_config(compact)
+    shot_count = shot_cfg["count"]
     resolution = _extract_resolution(compact)
     watermark_text, watermark_position, watermark_warning = _extract_watermark(compact)
     if watermark_warning:
@@ -177,14 +210,26 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             )
         )
 
-    if shot_count:
+    if shot_cfg["mode"] != "count" or shot_count > 0:
+        mode_label = {
+            "complete": "完整逐帧截取",
+            "fps": f"按帧率 {shot_cfg['fps_value']} fps 截取",
+            "interval": f"每 {shot_cfg['fps_value']} 秒截一帧",
+            "count": f"抽取 {shot_count} 帧封面",
+        }.get(shot_cfg["mode"], "截取封面")
         actions.append(
             ActionStep(
                 id="thumbnail",
                 tool=f"{tool_prefix}.thumbnail",  # type: ignore[arg-type]
-                title=f"抽取 {shot_count} 帧封面",
-                description="按视频时长均匀选择时间点，服务端 FFmpeg 生成 JPG 截图素材。",
-                params={"count": shot_count, "format": "jpg", "max_length": 960},
+                title=mode_label,
+                description="服务端 FFmpeg 批量截帧，HDR 源直出 AVIF+JXL 保留 HDR 元数据。",
+                params={
+                    "count": shot_count,
+                    "mode": shot_cfg["mode"],
+                    "fps_value": shot_cfg["fps_value"],
+                    "format": "jpg",
+                    "max_length": 960,
+                },
             )
         )
 

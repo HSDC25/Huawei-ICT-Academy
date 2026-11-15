@@ -100,8 +100,14 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         }
     if base_tool == "thumbnail":
         count = _number(source.get("count"), float(defaults.get("count", 3)), 1, 120)
+        mode = str(source.get("mode", defaults.get("mode", "count")))
+        if mode not in ("count", "fps", "interval", "complete"):
+            mode = "count"
+        fps_value = _number(source.get("fps_value"), float(defaults.get("fps_value", 0)), 0, 120)
         return {
             "count": int(count),
+            "mode": mode,
+            "fps_value": float(fps_value),
             "format": "jpg",
             "max_length": int(_number(source.get("max_length"), float(defaults.get("max_length", 960)), 240, 4096)),
         }

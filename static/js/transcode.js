@@ -260,7 +260,10 @@ export async function runTranscode() {
         dom.downloadFrames.textContent = "下载全部封面 (ZIP)";
         dom.downloadFrames.classList.remove("is-hidden");
       }
-      dom.shotNote.textContent = `已截取 ${frameItems.length} 帧，均已上传至 OBS，可单帧或打包下载。`;
+      const totalFrames = result.screenshot_count || frameItems.length;
+      dom.shotNote.textContent = totalFrames > frameItems.length
+        ? `共 ${totalFrames} 帧，此处展示前 ${frameItems.length} 张预览，完整集请下载 ZIP。`
+        : `已截取 ${frameItems.length} 帧，均可单帧或打包下载。`;
     }
 
     dom.outputName.textContent = outputFilename;
