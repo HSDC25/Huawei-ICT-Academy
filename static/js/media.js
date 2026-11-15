@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115e";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115j";
 
 export function applyMedia(media) {
   if (!media) return;
@@ -200,7 +200,7 @@ export async function buildFramesZip(media) {
 export async function captureFrames(media, count, watermarked = false) {
   resetFrames();
   dom.shotGrid.replaceChildren();
-  const frameCount = Math.max(0, Math.min(6, Number(count || 0)));
+  const frameCount = Math.max(0, Number(count || 0));
   if (!frameCount) {
     const empty = element("div", "shot-placeholder", "NO FRAME");
     empty.classList.add("is-wide");

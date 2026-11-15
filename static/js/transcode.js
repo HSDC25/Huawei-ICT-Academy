@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261115i";
-import { fetchJson } from "./api.js?v=20261115i";
+import { dom, formatSize, state, toast } from "./core.js?v=20261115j";
+import { fetchJson } from "./api.js?v=20261115j";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -218,9 +218,7 @@ export async function runTranscode() {
       : frameUrls.map((url, i) => ({ name: url.split("/").pop() || `frame-${i + 1}`, url }));
     if (frameItems.length) {
       dom.shotGrid.replaceChildren();
-      // fix-4: 只渲染前 6 张预览图，其余通过 ZIP 下载获取，避免页面爆炸
-      const previewCount = Math.min(6, frameItems.length);
-      frameItems.slice(0, previewCount).forEach((fr, i) => {
+      frameItems.forEach((fr, i) => {
         const link = document.createElement("a");
         link.className = "shot-item";
         link.target = "_blank";
@@ -262,10 +260,7 @@ export async function runTranscode() {
         dom.downloadFrames.textContent = "下载全部封面 (ZIP)";
         dom.downloadFrames.classList.remove("is-hidden");
       }
-      // fix-4: 超过 6 张时提示完整集在 ZIP 中
-      dom.shotNote.textContent = frameItems.length > previewCount
-        ? `已截取 ${frameItems.length} 帧，此处展示前 ${previewCount} 张预览，完整集请下载 ZIP。`
-        : `已截取 ${frameItems.length} 帧，均已上传至 OBS，可单帧或打包下载。`;
+      dom.shotNote.textContent = `已截取 ${frameItems.length} 帧，均已上传至 OBS，可单帧或打包下载。`;
     }
 
     dom.outputName.textContent = outputFilename;
