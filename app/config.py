@@ -182,7 +182,7 @@ class Settings:
         default_factory=lambda: os.getenv("FFPROBE_PATH", "/usr/local/bin/ffprobe").strip()
     )
     max_upload_mb: int = field(
-        default_factory=lambda: max(1, _env_int("MAX_UPLOAD_MB", 200))
+        default_factory=lambda: max(1, _env_int("MAX_UPLOAD_MB", 2048))
     )
 
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "data" / "uploads"))))
