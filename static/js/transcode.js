@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261115h";
-import { fetchJson } from "./api.js?v=20261115h";
+import { dom, formatSize, state, toast } from "./core.js?v=20261115i";
+import { fetchJson } from "./api.js?v=20261115i";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -223,15 +223,36 @@ export async function runTranscode() {
       frameItems.slice(0, previewCount).forEach((fr, i) => {
         const link = document.createElement("a");
         link.className = "shot-item";
-        link.href = fr.url;
-        link.download = fr.name || `frame-${i + 1}`;
         link.target = "_blank";
         link.rel = "noopener";
-        const img = document.createElement("img");
-        img.src = fr.url;
-        img.alt = `第 ${i + 1} 帧封面`;
-        img.loading = "lazy";
-        link.append(img);
+
+        // HDR: 有 jxl_url + avif_url → <picture> 自动选格式
+        // SDR: 只有 url → 普通 <img>
+        if (fr.jxl_url && fr.avif_url) {
+          link.href = fr.jxl_url;  // 优先下载 JXL
+          link.download = fr.jxl_name || `${fr.name}.jxl`;
+          const pic = document.createElement("picture");
+          const srcJxl = document.createElement("source");
+          srcJxl.srcset = fr.jxl_url;
+          srcJxl.type = "image/jxl";
+          const srcAvif = document.createElement("source");
+          srcAvif.srcset = fr.avif_url;
+          srcAvif.type = "image/avif";
+          const img = document.createElement("img");
+          img.src = fr.avif_url;  // fallback
+          img.alt = `第 ${i + 1} 帧封面 (HDR)`;
+          img.loading = "lazy";
+          pic.append(srcJxl, srcAvif, img);
+          link.append(pic);
+        } else {
+          link.href = fr.url;
+          link.download = fr.name || `frame-${i + 1}`;
+          const img = document.createElement("img");
+          img.src = fr.url;
+          img.alt = `第 ${i + 1} 帧封面`;
+          img.loading = "lazy";
+          link.append(img);
+        }
         dom.shotGrid.append(link);
       });
       dom.shotKind.textContent = "服务端截取封面";

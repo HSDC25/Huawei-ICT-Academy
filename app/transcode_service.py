@@ -385,57 +385,85 @@ def _extract_thumbnails(
 ) -> list[Path]:
     """从源视频按时间点截帧。
 
-    HDR 源：直出 10-bit AVIF（libaom-av1 + yuv420p10le + bt2020/arib-std-b67/bt2020nc），
-            保留完整 HDR 元数据（CICP 9/18/9），不做任何 tone map，
-            Chrome/Edge/Safari 新版可直接 HDR 显示。
+    HDR 源：同时直出 AVIF + JXL（均保留 CICP 9/18/9，不做 tone map）。
+            AVIF: libaom-av1 + yuv420p10le（10-bit），Chrome 85+/Edge 85+/Safari 16+
+            JXL:  libjxl + rgb48le（16-bit），Chrome 108+/Firefox 105+/Safari 17+
+            前端用 <picture> 自动选 JXL → AVIF 回退。
     SDR 源：输出 JPG（tonemap 不需要）。
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     frames: list[Path] = []
     count = max(1, min(120, count))
     ml = max(64, int(max_length or 1920))
+    vf = f"scale='min({ml},iw)':-2:flags=lanczos"
 
-    # HDR 源：直出 AVIF，保留 HDR；SDR 源：输出 JPG
     if is_hdr:
-        ext = "avif"
         cm = color_meta or {}
         prim = cm.get("color_primaries") or "bt2020"
         trc = cm.get("color_transfer") or "arib-std-b67"
         matrix = cm.get("color_space") or "bt2020nc"
-        vf = f"scale='min({ml},iw)':-2:flags=lanczos"
-        print(f"[Frames] HDR mode: direct AVIF 10-bit (CICP {prim}/{trc}/{matrix}), no tonemap")
+        print(f"[Frames] HDR mode: dual AVIF+JXL (CICP {prim}/{trc}/{matrix}), no tonemap")
     else:
-        ext = "jpg"
         prim = trc = matrix = None
-        vf = f"scale='min({ml},iw)':-2:flags=lanczos"
 
     print(f"[Frames] extracting {count} frames from {duration:.1f}s video, HDR={is_hdr}")
     for i in range(count):
         point = duration * ((i + 1) / (count + 1))
-        frame_path = output_dir / f"frame-{i + 1:02d}.{ext}"
-        args = [
-            "-ss", f"{point:.2f}", "-i", str(video_path),
-            "-frames:v", "1", "-vf", vf,
-        ]
+        tag = f"frame-{i+1:02d} @ {point:.1f}s/{duration:.1f}s"
+
         if is_hdr:
-            # AVIF HDR: libaom-av1 + 10-bit + 原始色彩标签
-            args.extend([
+            # --- AVIF (10-bit, libaom-av1) ---
+            avif_path = output_dir / f"frame-{i + 1:02d}.avif"
+            args = [
+                "-ss", f"{point:.2f}", "-i", str(video_path),
+                "-frames:v", "1", "-vf", vf,
                 "-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
                 "-pix_fmt", "yuv420p10le",
                 "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                 "-color_range", "tv",
-            ])
-        else:
-            args.extend(["-q:v", "2"])
-        args.extend(["-y", str(frame_path)])
+                "-y", str(avif_path),
+            ]
+            ok, err = _run_ffmpeg(args, timeout=60)
+            if ok and avif_path.exists():
+                frames.append(avif_path)
+                print(f"[Frames]   {tag} OK (avif)")
+            else:
+                print(f"[Frames]   {tag} FAILED avif: {err[:120]}")
 
-        ok, err = _run_ffmpeg(args, timeout=60)
-        if ok and frame_path.exists():
-            frames.append(frame_path)
-            print(f"[Frames]   frame-{i+1:02d} @ {point:.1f}s/{duration:.1f}s OK ({ext})")
+            # --- JXL (16-bit, libjxl) ---
+            jxl_path = output_dir / f"frame-{i + 1:02d}.jxl"
+            args = [
+                "-ss", f"{point:.2f}", "-i", str(video_path),
+                "-frames:v", "1", "-vf", vf,
+                "-c:v", "libjxl", "-distance", "7",
+                "-pix_fmt", "yuv420p10le",
+                "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+                "-color_range", "tv",
+                "-y", str(jxl_path),
+            ]
+            ok, err = _run_ffmpeg(args, timeout=60)
+            if ok and jxl_path.exists():
+                frames.append(jxl_path)
+                print(f"[Frames]   {tag} OK (jxl)")
+            else:
+                print(f"[Frames]   {tag} FAILED jxl: {err[:120]}")
         else:
-            print(f"[Frames]   frame-{i+1:02d} @ {point:.1f}s FAILED: {err[:120]}")
-    print(f"[Frames] done: {len(frames)}/{count} frames extracted")
+            # --- JPG (SDR) ---
+            jpg_path = output_dir / f"frame-{i + 1:02d}.jpg"
+            args = [
+                "-ss", f"{point:.2f}", "-i", str(video_path),
+                "-frames:v", "1", "-vf", vf,
+                "-q:v", "2",
+                "-y", str(jpg_path),
+            ]
+            ok, err = _run_ffmpeg(args, timeout=60)
+            if ok and jpg_path.exists():
+                frames.append(jpg_path)
+                print(f"[Frames]   {tag} OK (jpg)")
+            else:
+                print(f"[Frames]   {tag} FAILED: {err[:120]}")
+
+    print(f"[Frames] done: {len(frames)} files for {count} frames")
     return frames
 
 
@@ -605,13 +633,35 @@ def transcode(
             screenshot_count = len(frames)
             report(86, "截取封面")
             # 上传帧到 OBS（并提供单帧 + 打包 ZIP 下载）
-            for frame in frames:
-                frame_key = obs_key(upload_id, frame.name, "output/frames")
-                if upload_to_obs(frame, frame_key, bucket=settings.obs_bucket_done):
-                    url = sign_url_autodelete(frame_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
-                    if url:
-                        frame_urls.append(url)
-                        result["frames"].append({"name": frame.name, "url": url})
+            # HDR: 每帧有 .avif + .jxl 两个文件，配对返回给前端 <picture>
+            # SDR: 每帧一个 .jpg
+            if is_hdr:
+                # 按帧号配对 avif + jxl
+                pair_map: dict[str, dict] = {}
+                for frame in frames:
+                    stem_f = frame.stem  # e.g. "frame-01"
+                    ext = frame.suffix.lstrip(".")  # "avif" or "jxl"
+                    frame_key = obs_key(upload_id, frame.name, "output/frames")
+                    if upload_to_obs(frame, frame_key, bucket=settings.obs_bucket_done):
+                        url = sign_url_autodelete(frame_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
+                        if url:
+                            frame_urls.append(url)
+                            if stem_f not in pair_map:
+                                pair_map[stem_f] = {"name": stem_f}
+                            pair_map[stem_f][f"{ext}_url"] = url
+                            pair_map[stem_f][f"{ext}_name"] = frame.name
+                # 按帧号排序输出
+                for k in sorted(pair_map):
+                    result["frames"].append(pair_map[k])
+            else:
+                for frame in frames:
+                    frame_key = obs_key(upload_id, frame.name, "output/frames")
+                    if upload_to_obs(frame, frame_key, bucket=settings.obs_bucket_done):
+                        url = sign_url_autodelete(frame_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
+                        if url:
+                            frame_urls.append(url)
+                            result["frames"].append({"name": frame.name, "url": url})
+            # ZIP 包含所有帧文件（HDR: avif+jxl，SDR: jpg）
             if frames:
                 zip_path = frames_dir / f"{stem}_frames.zip"
                 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:

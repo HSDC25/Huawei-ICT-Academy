@@ -38,6 +38,9 @@
 			@avif path *.avif
 			header @avif Content-Type "image/avif"
 
+			@jxl path *.jxl
+			header @jxl Content-Type "image/jxl"
+
 			file_server {
 				hide .*
 			}

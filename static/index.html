@@ -8,7 +8,7 @@
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css?v=20261113h">
-  <script type="module" src="/static/app.js?v=20261115h"></script>
+  <script type="module" src="/static/app.js?v=20261115i"></script>
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
@@ -110,7 +110,7 @@
               <strong id="dropTitle">拖入一段视频，或点击选择</strong>
               <small id="dropHint">视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB · 支持 4K</small>
             </span>
-            <span class="drop-action" aria-hidden="true"><img src="/static/icons/upload.svg?v=20261115h" class="hmos" alt=""></span>
+            <span class="drop-action" aria-hidden="true"><img src="/static/icons/upload.svg?v=20261115i" class="hmos" alt=""></span>
           </div>
 
           <div class="file-card is-hidden" id="fileCard">
@@ -121,7 +121,7 @@
               <strong id="fileName">—</strong>
               <span id="fileMeta">—</span>
             </div>
-            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频"><img src="/static/icons/close.svg?v=20261115h" class="hmos" alt=""></button>
+            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频"><img src="/static/icons/close.svg?v=20261115i" class="hmos" alt=""></button>
           </div>
 
           <button class="run-button" id="runButton" type="submit">
@@ -129,7 +129,7 @@
               <small>UPLOAD → SERVER TRANSCODE</small>
               <strong id="runLabel">生成执行计划</strong>
             </span>
-            <span class="run-arrow" aria-hidden="true"><img src="/static/icons/arrow_right.svg?v=20261115h" class="hmos" alt=""></span>
+            <span class="run-arrow" aria-hidden="true"><img src="/static/icons/arrow_right.svg?v=20261115i" class="hmos" alt=""></span>
           </button>
           <p class="privacy-note" id="promptHint">视频上传至华为云 OBS；服务端 FFmpeg 处理后结果传回 OBS。API Key 只保存在服务端。</p>
           <div class="local-engine" id="localEngine" data-state="idle" aria-live="polite">
@@ -250,7 +250,7 @@
         <div class="result-actions">
           <span class="simulation-chip" id="simulationChip">服务端输出</span>
           <a class="download-button" id="downloadPlan" href="#" download>
-            <img src="/static/icons/download.svg?v=20261115h" class="hmos" alt=""> 下载计划清单
+            <img src="/static/icons/download.svg?v=20261115i" class="hmos" alt=""> 下载计划清单
           </a>
         </div>
       </div>
@@ -266,7 +266,7 @@
             开始服务端转码
           </button>
           <a class="download-button is-hidden" id="downloadOutput" href="#" download>
-            <img src="/static/icons/download.svg?v=20261115h" class="hmos" alt=""> 下载 MP4
+            <img src="/static/icons/download.svg?v=20261115i" class="hmos" alt=""> 下载 MP4
           </a>
         </div>
         <div class="transcode-meter" id="transcodeProgress" role="progressbar" aria-label="服务端转码进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -317,7 +317,7 @@
         <aside class="report-card">
           <div class="report-top">
             <span class="report-number">REPORT / <span id="reportJobSuffix">000</span></span>
-            <span class="report-check" aria-hidden="true"><img src="/static/icons/check.svg?v=20261115h" class="hmos" alt=""></span>
+            <span class="report-check" aria-hidden="true"><img src="/static/icons/check.svg?v=20261115i" class="hmos" alt=""></span>
           </div>
           <h3 id="reportTitle">—</h3>
           <p id="reportSummary">—</p>
@@ -340,7 +340,7 @@
               <div class="shot-placeholder">FRAME 03</div>
             </div>
             <a class="download-button shot-download is-hidden" id="downloadFrames" href="#" download>
-              <img src="/static/icons/download.svg?v=20261115h" class="hmos" alt=""> 下载截帧 ZIP
+              <img src="/static/icons/download.svg?v=20261115i" class="hmos" alt=""> 下载截帧 ZIP
             </a>
             <p class="shot-note" id="shotNote">这些帧由服务端 FFmpeg 从转码产物截取，JPG 已存入 OBS。</p>
           </div>
