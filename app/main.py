@@ -169,14 +169,21 @@ def _client_key(request: Request) -> str:
 @app.middleware("http")
 async def harden_response(request: Request, call_next):
     _rl_path = request.url.path
+    _is_chunk = _rl_path.startswith("/api/uploads/") and "/chunks/" in _rl_path
+    # 口令校验：所有写操作都要过（含分块上传）
     if request.method in {"POST", "PUT"} and (
         _rl_path.startswith("/api/uploads")
-        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode", "/api/session"}
+        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
     ):
         denial = _access_failure(request)
         if denial is not None:
             _apply_security_headers(denial, request)
             return denial
+    # 限流：分块上传(PUT .../chunks/N)不限流，只限初始化和任务类接口
+    if request.method in {"POST", "PUT"} and not _is_chunk and (
+        _rl_path.startswith("/api/uploads")
+        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
+    ):
         limit = (
             settings.rate_limit_plans_per_minute
             if request.url.path == "/api/plans"
@@ -269,6 +276,8 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
             "probe_status": "ok" if meta else "unknown",
             "is_hdr": meta.get("is_hdr"),
             "hdr_type": meta.get("hdr_type"),
+            "is_hdr_vivid": meta.get("is_hdr_vivid"),
+            "has_dynamic_metadata": meta.get("has_dynamic_metadata"),
             "is_10bit": meta.get("is_10bit"),
             "pix_fmt": meta.get("pix_fmt"),
             "color_primaries": meta.get("color_primaries"),
@@ -444,6 +453,14 @@ async def upload_video(
         "height": meta.get("height"),
         "codec": meta.get("codec"),
         "probe_status": "ok" if meta else "unknown",
+        "is_hdr": meta.get("is_hdr"),
+        "hdr_type": meta.get("hdr_type"),
+        "is_hdr_vivid": meta.get("is_hdr_vivid"),
+        "has_dynamic_metadata": meta.get("has_dynamic_metadata"),
+        "is_10bit": meta.get("is_10bit"),
+        "pix_fmt": meta.get("pix_fmt"),
+        "color_primaries": meta.get("color_primaries"),
+        "color_transfer": meta.get("color_transfer"),
         "obs_key": obs_object_key,
     }
     _remember(upload_records, upload_id, media_info)

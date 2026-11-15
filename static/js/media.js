@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115j";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115p";
 
 export function applyMedia(media) {
   if (!media) return;
@@ -20,6 +20,9 @@ export function applyMedia(media) {
     if (media.is_hdr === true) {
       dom.sourceHdr.textContent = media.hdr_type || "HDR";
       dom.sourceHdr.dataset.dynamicRange = "hdr";
+      dom.sourceHdr.title = media.is_hdr_vivid
+        ? "HDR Vivid：基础层（BT.2020 + HLG）+ 逐帧 CUVA 005.1 动态元数据。截图/重编码保留基础层，逐帧动态元数据不随静态图保留。"
+        : (media.has_dynamic_metadata ? "检测到动态 HDR 元数据；静态图仅保留基础层。" : "");
     } else if (media.is_hdr === false) {
       dom.sourceHdr.textContent = "SDR";
       dom.sourceHdr.dataset.dynamicRange = "sdr";
@@ -209,11 +212,15 @@ export async function captureFrames(media, count, watermarked = false) {
   }
   // fix-5: HDR 源片浏览器端 canvas 不做 tone mapping，截帧会过曝泛白
   if (media.is_hdr) {
-    const hdrNote = element("div", "shot-placeholder", "HDR 源片 · 截帧将在转码后由服务端 FFmpeg 生成");
+    const isVivid = media.is_hdr_vivid;
+    const hdrNote = element("div", "shot-placeholder",
+      isVivid ? "HDR Vivid 源片 · 逐帧截图保留 HLG 基础层" : "HDR 源片 · 截帧将在转码后由服务端 FFmpeg 生成");
     hdrNote.classList.add("is-wide");
     dom.shotGrid.append(hdrNote);
-    dom.shotKind.textContent = "HDR 源片";
-    dom.shotNote.textContent = "浏览器端 Canvas 不支持 HDR tone mapping，截帧将在转码后由服务端 FFmpeg 生成。";
+    dom.shotKind.textContent = isVivid ? "HDR Vivid 源片" : "HDR 源片";
+    dom.shotNote.textContent = isVivid
+      ? "HDR Vivid：截图输出 10-bit HDR（BT.2020 + HLG 基础层，CICP 9/18/9）；逐帧 CUVA 005.1 动态元数据为时间序列信号，静态图与重编码均不承载。"
+      : "浏览器端 Canvas 不支持 HDR tone mapping，截帧将在转码后由服务端 FFmpeg 生成。";
     return;
   }
 

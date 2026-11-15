@@ -263,3 +263,24 @@ ffmpeg -v error -i FILE -vf "select=eq(n\,10),signalstats,metadata=print:file=-"
 - H.264 8bit 无法携带 HDR；保留 HDR 必须 HEVC/AV1 10bit（播放器兼容需评估）。
 - DV/Vivid 动态元数据的“重编码保留”依赖外部工具/MPC，本机 FFmpeg 原生做不到。
 - 参考：FFmpeg filters `tonemap`/`zscale`/`libplacebo`、codecs `libx265`；FFmpeg 9.0 Changelog；`dovi_tool`；UWA HDR Vivid（CUVA 005.1）。
+
+---
+
+## 15. 实施状态（2026-11-15 落地到 app/transcode_service.py）
+
+本方案 §10 的「HDR Vivid 探测」已从规划落地为代码：
+
+- **`_probe_dynamic_metadata(path)`**：读前 N 帧 `frame=side_data_list`，命中
+  `HDR Dynamic Metadata CUVA 005.1 2021 (Vivid)` / `DYNAMIC_HDR_VIVID` 判为 HDR Vivid，
+  并采集 `Mastering display` / `Content light level` 静态元数据类型。
+- **`probe_metadata`** 输出新增字段：`is_hdr_vivid`、`has_dynamic_metadata`、
+  `dynamic_metadata_types`、`static_metadata_types`；命中 Vivid 时 `hdr_type` 标为 `"HDR Vivid"`。
+- 判据遵循 §11.7「容器标签 → 帧级 side_data → 码流 SEI」三层，不看文件名/HLG 标签。
+
+逐帧截图实现要点（对齐 §11.9 实测结论）：
+
+- **主视频**：`preserve_hdr` 默认开启，libx265 + yuv420p10le + 源色彩标签 + `-fps_mode passthrough`（三条铁律）。
+- **截图 HDR**：`count`（少量预览）每帧独立编码 AVIF+JXL；`fps/interval/complete`（批量）用 JXL 序列
+  （libaom image2 序列仅第 1 帧可靠，批量改用 JXL）+ `-fps_mode passthrough`（VFR 对齐）。
+- **截图 SDR**：JPG 序列 + `-fps_mode passthrough`。
+- **边界口径**：静态图与重编码均不承载逐帧 CUVA 005.1 动态元数据；保留的是 10-bit / BT.2020 / HLG 基础层与静态元数据。

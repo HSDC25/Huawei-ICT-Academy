@@ -87,6 +87,52 @@ HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 
 
+def _probe_dynamic_metadata(path: Path, sample_frames: int = 10) -> dict[str, Any]:
+    """探测帧级动态 HDR 元数据（HDR Vivid / CUVA 005.1、HDR10+ 等）。
+
+    通过读取前 N 帧的 frame side_data_list 判定——这是判断一份素材是否为
+    「真正带逐帧动态元数据的 HDR Vivid」的决定性判据（不能只看 HLG 标签/文件名）。
+    返回 {"is_hdr_vivid", "has_dynamic_metadata", "dynamic_types", "static_types"}。
+    """
+    empty = {"is_hdr_vivid": False, "has_dynamic_metadata": False,
+             "dynamic_types": [], "static_types": []}
+    cmd = [
+        settings.ffprobe_path, "-v", "error", "-select_streams", "v:0",
+        "-read_intervals", f"%+#{max(1, sample_frames)}", "-show_frames",
+        "-show_entries", "frame=side_data_list", "-of", "json", str(path),
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        if r.returncode != 0 or not r.stdout.strip():
+            return empty
+        data = json.loads(r.stdout)
+    except Exception:
+        return empty
+
+    types: set[str] = set()
+    for fr in data.get("frames", []):
+        for sd in (fr.get("side_data_list") or []):
+            t = str((sd or {}).get("side_data_type", ""))
+            if t:
+                types.add(t)
+
+    vivid = any(
+        ("CUVA" in t and "Vivid" in t) or "DYNAMIC_HDR_VIVID" in t or "HDR Vivid" in t
+        for t in types
+    )
+    dynamic = vivid or any(
+        ("HDR10+" in t) or ("Dynamic HDR" in t) or ("2094-40" in t) or ("2094-50" in t)
+        for t in types
+    )
+    static = sorted(t for t in types if ("Mastering display" in t) or ("Content light" in t))
+    return {
+        "is_hdr_vivid": vivid,
+        "has_dynamic_metadata": dynamic,
+        "dynamic_types": sorted(types),
+        "static_types": static,
+    }
+
+
 def _detect_hdr(stream: dict[str, Any]) -> dict[str, Any]:
     """从 ffprobe video stream 检测 HDR 信息。
 
@@ -146,19 +192,34 @@ def probe_metadata(path: Path) -> dict[str, Any]:
 
     hdr_info = _detect_hdr(vs)
 
+    # HDR 源才探测帧级动态元数据（HDR Vivid / CUVA 005.1）；SDR 跳过，省时
+    if hdr_info["is_hdr"]:
+        dyn = _probe_dynamic_metadata(path)
+    else:
+        dyn = {"is_hdr_vivid": False, "has_dynamic_metadata": False,
+               "dynamic_types": [], "static_types": []}
+
+    hdr_type = hdr_info["hdr_type"]
+    if dyn["is_hdr_vivid"]:
+        hdr_type = "HDR Vivid"  # 基础层之上带逐帧 CUVA 005.1 动态元数据
+
     return {
         "duration_seconds": round(duration, 2) if duration > 0 else None,
         "width": int(vs.get("width") or 0) or None,
         "height": int(vs.get("height") or 0) or None,
         "codec": str(vs.get("codec_name") or "")[:24] or None,
         "is_hdr": hdr_info["is_hdr"],
-        "hdr_type": hdr_info["hdr_type"],
+        "hdr_type": hdr_type,
         "color_primaries": hdr_info["color_primaries"],
         "color_transfer": hdr_info["color_transfer"],
         "color_space": hdr_info["color_space"],
         "pix_fmt": str(vs.get("pix_fmt") or ""),
         "is_10bit": ("10" in str(vs.get("pix_fmt") or "")) or ("12" in str(vs.get("pix_fmt") or "")),
         "dolby_vision": hdr_info.get("dolby_vision", False),
+        "is_hdr_vivid": dyn["is_hdr_vivid"],
+        "has_dynamic_metadata": dyn["has_dynamic_metadata"],
+        "dynamic_metadata_types": dyn["dynamic_types"],
+        "static_metadata_types": dyn["static_types"],
     }
 
 
@@ -406,7 +467,7 @@ def _extract_thumbnails(
         prim = cm.get("color_primaries") or "bt2020"
         trc = cm.get("color_transfer") or "arib-std-b67"
         matrix = cm.get("color_space") or "bt2020nc"
-        print(f"[Frames] HDR: dual AVIF+JXL (CICP {prim}/{trc}/{matrix}), no tonemap")
+        print(f"[Frames] HDR (CICP {prim}/{trc}/{matrix}), no tonemap; count=AVIF+JXL, bulk=JXL")
     else:
         prim = trc = matrix = None
 
@@ -468,19 +529,19 @@ def _extract_thumbnails(
     vf = f"{fps_filter},{scale_vf}" if fps_filter else scale_vf
 
     # 批量输出 pattern
+    # 注意（实测）：libaom-av1 的 image2 序列只有第 1 帧能可靠解码，第 2 帧起会出
+    # 退化/损坏帧 → 批量 HDR 用 JXL（16-bit libjxl，序列可靠）；AVIF 只在 count 模式
+    # 逐帧独立编码（少量预览）。SDR 用 JPG 序列，两皆最成熟。
     if is_hdr:
-        exts = [
-            ("avif", ["-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
-                      "-pix_fmt", "yuv420p10le"]),
-            ("jxl",  ["-c:v", "libjxl", "-distance", "7",
-                      "-pix_fmt", "yuv420p10le"]),
-        ]
+        exts = [("jxl", ["-c:v", "libjxl", "-distance", "7", "-pix_fmt", "yuv420p10le"])]
     else:
         exts = [("jpg", ["-q:v", "2"])]
 
     for ext, enc_args in exts:
         pattern = str(output_dir / f"frame_%05d.{ext}")
-        args = ["-i", str(video_path), "-vf", vf, "-f", "image2"] + enc_args
+        # -fps_mode passthrough：对齐 VFR 源，避免默认 CFR 补帧/丢帧（文档 §10.3/§11.9）
+        args = ["-i", str(video_path), "-fps_mode", "passthrough",
+                "-vf", vf, "-f", "image2"] + enc_args
         if is_hdr:
             args += ["-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                      "-color_range", "tv"]
@@ -669,8 +730,8 @@ def transcode(
                 is_hdr=is_hdr, max_length=max_len, color_meta=meta,
                 mode=shot_mode, fps_value=shot_fps,
             )
-            # 帧数 = 文件数（SDR）或 文件数/2（HDR avif+jxl）
-            screenshot_count = len(frames) // 2 if is_hdr else len(frames)
+            # 帧数 = 去重后的帧号数量（count 模式 HDR 有 avif+jxl 同 stem；bulk 模式仅一个后缀）
+            screenshot_count = len({f.stem for f in frames})
             print(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             report(86, "截取封面")
 

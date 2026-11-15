@@ -225,47 +225,58 @@ obs://video-transcode/                 # 旧桶保留：历史数据 + backup/
 ```
 
 
-### 4.4 HDR 检测与 Tone Mapping（transcode_service.py）
+### 4.4 HDR 原样保留 / HDR Vivid 探测 / 截图（transcode_service.py）
 
-这是本系统的核心技术亮点。
+这是本系统的核心技术亮点：**默认原样保留 HDR**（而非粗暴降 8-bit SDR），仅当用户明确要「SDR / 发微信 / 兼容普通设备」时才 tone map。
 
-**HDR 检测：**
+**HDR 检测（`probe_metadata` / `_detect_hdr`）：**
 
-通过 `ffprobe` 读取视频流的色彩信息：
+通过 `ffprobe` 读取视频流色彩信息，并按**帧级 side_data** 判定 HDR Vivid：
 
 ```python
-HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}  # PQ, HLG
-HDR_PRIMARIES = {"bt2020nc", "bt2020p"}
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}  # PQ(HDR10) / HLG
+HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 ```
 
-检测逻辑：
-- `color_transfer = smpte2084` → **HDR10**（PQ 传输函数，Dolby）
-- `color_transfer = arib-std-b67` → **HLG**（BBC/NHK 标准）
+- `color_transfer = smpte2084` → **HDR10**（PQ）
+- `color_transfer = arib-std-b67` → **HLG**
 - `color_transfer = bt709/bt601` → **SDR**
-- 其他 → unknown
+- **HDR Vivid（菁彩 HDR / CUVA 005.1）**：基础层是 HLG/PQ，必须靠帧级 side_data 判定——
+  `_probe_dynamic_metadata()` 读前 N 帧 `frame=side_data_list`，命中
+  `HDR Dynamic Metadata CUVA 005.1 2021 (Vivid)` / `DYNAMIC_HDR_VIVID` 即判为 **HDR Vivid**；
+  同时采集 `Mastering display metadata`、`Content light level metadata` 静态元数据类型。
+  判据是「容器标签 → 帧级 side_data → 码流 SEI」三层，**不能只看 HLG 标签或文件名**。
 
-**Tone Mapping 滤镜链：**
+> 实测边界（关键，答辩口径）：静态图（AVIF/JXL/JPEG）没有承载**逐帧动态元数据**的标准字段；
+> 加水印/压缩这类**重编码同样会丢逐帧 CUVA 动态元数据**（x265 无 CUVA SEI 写入路径，`-c copy` 不重编码才保）。
+> 我们保的是 **HDR 基础层 + 静态元数据**，不保逐帧动态层。
+
+**主视频链路——「三条铁律」（preserve_hdr，默认）：**
 
 ```python
-def _build_tonemap_filter() -> str:
-    return (
-        "zscale=t=linear:npl=100,"            # BT.2020 → 线性空间
-        "tonemap=tonemap=hable:desat=0,"      # HDR → SDR 亮度映射
-        "zscale=p=bt709:t=bt709:m=bt709:r=tv" # 线性 → BT.709 SDR
-    )
+# 不做 tone mapping / zscale / scale / format；不降位深；不改色彩标签
+["-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+ "-x265-params", f"colorprim={prim}:transfer={trc}:colormatrix={matrix}:range=limited",
+ "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+ "-tag:v", "hvc1", "-fps_mode", "passthrough"]
 ```
 
-三步流程：
-1. `zscale t=linear` — 将 HDR 色彩空间转换到线性光空间
-2. `tonemap hable` — Hable 曲线做亮度映射（HDR 高光 → SDR 可显示范围）
-3. `zscale p=bt709 t=bt709 m=bt709 r=tv` — 转换到 BT.709 色彩空间，limited range 输出
+1. 不做任何 tone mapping / zscale / scale / format 滤镜（主链路 `-vf` 只放水印）
+2. 不降位深：libx265 + 显式 `yuv420p10le`（禁用默认 8-bit 的 libx264）
+3. 不改色彩标签：`color_primaries/-trc/-colorspace` 从 ffprobe **原样复制**
+   `-fps_mode passthrough` 对齐 VFR，避免默认 CFR 补帧/丢帧。
+   转码后再 ffprobe 断言 pix_fmt 与三个 color 字段 == 源，不等则 job=failed（不静默产出 SDR）。
 
-**转码参数构建逻辑：**
+**SDR 路径（preserve_hdr=false，仅在明确要求时）：** 正确 tone map 链
+`zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:t=linear:npl=600 → format=gbrpf32le → tonemap=hable:desat=0 → zscale=p=bt709:t=bt709:m=bt709` → libx264。`tonemap` 只接受单精度浮点，必须先 `format=gbrpf32le`。
 
-- **HDR 源**：加 tone mapping 滤镜链 → libx264（bt709 输出），避免高光截断
-- **SDR 源**：直接 libx264（bt709，无 tone mapping），保持原有画质
-- **水印**：overlay 滤镜，位置可配置（四角），边距按分辨率自适应
-- **截图**：`-ss {time} -frames:v 1`，HDR 源截图也加 tone mapping，避免发白/过曝
+**逐帧截图（`_extract_thumbnails`，与主链路互斥）：**
+
+- **HDR 源**：直出 10-bit HDR 静态图，CICP 原样保留 BT.2020 + HLG（9/18/9），不做 tone map。
+  - `count`（少量预览）→ 每帧独立编码 **AVIF（libaom-av1）+ JXL（libjxl）**；前端 `<picture>` 自动选 JXL→AVIF 回退。
+  - `fps/interval/complete`（批量逐帧）→ **JXL 16-bit 序列**（libaom 的 image2 序列仅第 1 帧可靠，故批量用 JXL）+ `-fps_mode passthrough`。
+- **SDR 源**：JPG 序列 + `-fps_mode passthrough`。
+- ZIP 打包全部帧；逐帧动态元数据（CUVA 005.1）不随静态图保留（格式边界）。
 
 ### 4.5 LLM 规划器（llm.py）
 
@@ -285,7 +296,7 @@ def _build_tonemap_filter() -> str:
 | 限流 | 滑动窗口；覆盖 `/api/uploads*` 全系 + `/api/session` + `/api/plans` + `/api/transcode` |
 | 结果下载 | OBS **短时预签名** URL（默认 600s），过期后源文件与产物**自动删除** |
 | 计划下载 | HMAC 签名链接（`DOWNLOAD_TTL_SECONDS`） |
-| 上传安全 | 文件名净化（防路径遍历）、流式写入（防内存 DoS）、上限 200MB |
+| 上传安全 | 文件名净化（防路径遍历）、流式写入（防内存 DoS）、上限 2GB（MAX_UPLOAD_MB=2048） |
 | CSP 头 | Caddy 设置 Content-Security-Policy，限制资源来源 |
 
 ---

@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261115j";
-import { fetchJson } from "./api.js?v=20261115j";
+import { dom, formatSize, state, toast } from "./core.js?v=20261115p";
+import { fetchJson } from "./api.js?v=20261115p";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -242,6 +242,15 @@ export async function runTranscode() {
           img.loading = "lazy";
           pic.append(srcJxl, srcAvif, img);
           link.append(pic);
+        } else if (fr.jxl_url) {
+          // 批量逐帧 HDR：只有 JXL（16-bit，保 HDR；现代浏览器原生支持）
+          link.href = fr.jxl_url;
+          link.download = fr.jxl_name || `${fr.name}.jxl`;
+          const img = document.createElement("img");
+          img.src = fr.jxl_url;
+          img.alt = `第 ${i + 1} 帧封面 (HDR·JXL)`;
+          img.loading = "lazy";
+          link.append(img);
         } else {
           link.href = fr.url;
           link.download = fr.name || `frame-${i + 1}`;
