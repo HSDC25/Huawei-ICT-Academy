@@ -24,8 +24,11 @@ def _extract_screenshot_config(prompt: str) -> dict:
       "interval" — 按秒数（"每5秒一帧"/"每N秒"）
       "count"    — 按数量（"截3帧"/"截N帧"）
     """
-    # 每秒 N 帧（优先于完整截取，因为更具体）
-    m = re.search(r"每秒\s*(\d+(?:\.\d+)?)\s*帧", prompt)
+    # 每 N 帧截一帧 / 每隔 N 帧（按帧间隔）
+    m = re.search(r"每\s*(\d+)\s*帧\s*截", prompt)
+    if m:
+        return {"mode": "fps", "count": 0, "fps_value": float(m.group(1))}
+    m = re.search(r"每隔\s*(\d+)\s*帧", prompt)
     if m:
         return {"mode": "fps", "count": 0, "fps_value": float(m.group(1))}
 
@@ -213,7 +216,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     if shot_cfg["mode"] != "count" or shot_count > 0:
         mode_label = {
             "complete": "完整逐帧截取",
-            "fps": f"按帧率 {shot_cfg['fps_value']} fps 截取",
+            "fps": f"每 {int(shot_cfg['fps_value'])} 帧截一帧",
             "interval": f"每 {shot_cfg['fps_value']} 秒截一帧",
             "count": f"抽取 {shot_count} 帧封面",
         }.get(shot_cfg["mode"], "截取封面")

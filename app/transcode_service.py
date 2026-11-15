@@ -450,10 +450,11 @@ def _extract_thumbnails(
 
     # ── fps / interval / complete 模式：FFmpeg fps 滤镜批量截取 ──
     if mode == "fps":
-        fps = max(0.1, float(fps_value or 1))
-        fps_filter = f"fps={fps}"
-        est = int(duration * fps)
-        print(f"[Frames] fps mode: {fps} fps ≈ {est} frames, HDR={is_hdr}")
+        # 按帧间隔：每 N 帧截一帧 → select=not(mod(n,N))
+        frame_interval = max(2, int(fps_value or 2))
+        fps_filter = f"select=not(mod(n\\,{frame_interval}))"
+        est = int(duration * 30 / frame_interval)  # 粗估，实际取决于源 fps
+        print(f"[Frames] fps mode: every {frame_interval} frames ≈ {est} frames, HDR={is_hdr}")
     elif mode == "interval":
         interval = max(0.5, float(fps_value or 5))
         fps_filter = f"fps=1/{interval}"
