@@ -35,6 +35,9 @@
 			@ttf path *.ttf
 			header @ttf Content-Type "font/ttf"
 
+			@avif path *.avif
+			header @avif Content-Type "image/avif"
+
 			file_server {
 				hide .*
 			}

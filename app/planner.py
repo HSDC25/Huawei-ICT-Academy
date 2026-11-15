@@ -22,7 +22,7 @@ LOCAL_TOOLS = {
     "local.report",
 }
 ALLOWED_TOOLS = MPC_TOOLS | LOCAL_TOOLS
-POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft"}
+POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scroll"}
 RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
 
 

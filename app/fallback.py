@@ -53,8 +53,10 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str | None]:
         position = "bottom-left"
     elif "右下" in prompt:
         position = "bottom-right"
+    elif "滚动" in prompt or "跑马灯" in prompt:
+        position = "Scroll"
     elif "居中" in prompt or "中间" in prompt:
-        position = "center"
+        position = "Center"
 
     if "图片水印" in prompt or "logo 水印" in prompt or "logo水印" in prompt:
         warning = "图片水印需要额外素材；当前版本仅支持文字水印。"
@@ -118,7 +120,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         wants_transcode = True
         assumptions.append("需求中没有明确媒体参数，默认先做一次微信分享友好的压缩。")
 
-    if not target_mb and wants_transcode:
+    if not target_mb and wants_transcode and "微信" in compact:
         target_mb = 50.0
         assumptions.append("检测到微信分享场景，默认目标体积为 50 MB。")
 

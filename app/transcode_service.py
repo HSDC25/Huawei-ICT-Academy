@@ -182,8 +182,8 @@ def _build_tonemap_filter(color_meta: dict | None = None) -> str:
     pin = _zscale_prim(cm.get("color_primaries") or "bt2020")
     min_ = _zscale_matrix(cm.get("color_space") or "bt2020nc")
     return (
-    # fix-6: npl=200（原100过低）、hable（原mobius:param=0.3过激进）、desat=0（原2去饱和过高）
-        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=200,"
+    # fix-6: npl=600（原100过低）、hable（原mobius:param=0.3过激进）、desat=0（原2去饱和过高）
+        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=600,"
         "format=gbrpf32le,"
         "tonemap=tonemap=hable:desat=0,"
         "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
@@ -200,6 +200,7 @@ def _build_transcode_args(
     source_size_mb: float,
     watermark_path: Path | None = None,
     watermark_position: str = "BottomRight",
+    watermark_text: str = "",
     width: int = 1280,
     is_hdr: bool = False,
     color_meta: dict | None = None,
@@ -221,11 +222,36 @@ def _build_transcode_args(
     scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
 
     args = ["-i", str(input_path)]
-    if watermark_path:
+    _wpos = str(watermark_position or "").lower().replace("-", "")
+    _is_scroll = "scroll" in _wpos
+    if _is_scroll and watermark_text:
+        # 滚动水印：用 drawtext 动态 x 实现从右向左滚动
+        fontfile = _resolve_cjk_font()
+        font_size = max(22, round(max(width, height) * 0.036))
+        margin = max(16, round(height * 0.05))
+        # 写文本到临时文件避免 shell 转义问题
+        _wm_txt = output_path.parent / "_scroll_wm.txt"
+        _wm_txt.write_text(watermark_text, encoding="utf-8")
+        scroll_speed = max(80, width // 6)  # 滚动速度（像素/秒）
+        drawtext = (
+            f"drawtext=textfile='{_wm_txt}':fontcolor=0xB0B0B0:fontsize={font_size}"
+            f":borderw=2:bordercolor=black@0.55"
+            f":x=w-mod(t*{scroll_speed}\\,w+text_w):y=H-text_h-{margin}"
+        )
+        if fontfile:
+            drawtext += f":fontfile='{fontfile}'"
+        vf_scroll = drawtext
+        if scale_filter:
+            vf_scroll += f",{scale_filter}"
+        args.extend(["-vf", vf_scroll, "-map", "0:v:0", "-map", "0:a?"])
+    elif watermark_path:
         margin = max(16, round(width * 0.022))
-        _wpos = str(watermark_position or "").lower().replace("-", "")
-        x = f"W-w-{margin}" if "right" in _wpos else f"{margin}"
-        y = f"H-h-{margin}" if "bottom" in _wpos else f"{margin}"
+        if "center" in _wpos:
+            x = "(W-w)/2"
+            y = "(H-h)/2"
+        else:
+            x = f"W-w-{margin}" if "right" in _wpos else f"{margin}"
+            y = f"H-h-{margin}" if "bottom" in _wpos else f"{margin}"
         args.extend([
             "-i", str(watermark_path),
             "-filter_complex", f"[0:v][1:v]overlay={x}:{y}:format=auto{(',' + scale_filter) if scale_filter else ''}[v]",
@@ -357,28 +383,59 @@ def _extract_thumbnails(
     max_length: int = 1920,
     color_meta: dict | None = None,
 ) -> list[Path]:
-    """从源视频按时间点截 JPG（HDR 只 tonemap 一次；尊重 max_length）。"""
+    """从源视频按时间点截帧。
+
+    HDR 源：直出 10-bit AVIF（libaom-av1 + yuv420p10le + bt2020/arib-std-b67/bt2020nc），
+            保留完整 HDR 元数据（CICP 9/18/9），不做任何 tone map，
+            Chrome/Edge/Safari 新版可直接 HDR 显示。
+    SDR 源：输出 JPG（tonemap 不需要）。
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     frames: list[Path] = []
     count = max(1, min(120, count))
     ml = max(64, int(max_length or 1920))
 
+    # HDR 源：直出 AVIF，保留 HDR；SDR 源：输出 JPG
     if is_hdr:
-        base = _build_tonemap_filter(color_meta)
-        vf = base + f",scale='min({ml},iw)':-2:flags=lanczos"
+        ext = "avif"
+        cm = color_meta or {}
+        prim = cm.get("color_primaries") or "bt2020"
+        trc = cm.get("color_transfer") or "arib-std-b67"
+        matrix = cm.get("color_space") or "bt2020nc"
+        vf = f"scale='min({ml},iw)':-2:flags=lanczos"
+        print(f"[Frames] HDR mode: direct AVIF 10-bit (CICP {prim}/{trc}/{matrix}), no tonemap")
     else:
+        ext = "jpg"
+        prim = trc = matrix = None
         vf = f"scale='min({ml},iw)':-2:flags=lanczos"
 
+    print(f"[Frames] extracting {count} frames from {duration:.1f}s video, HDR={is_hdr}")
     for i in range(count):
         point = duration * ((i + 1) / (count + 1))
-        frame_path = output_dir / f"frame-{i + 1:02d}.jpg"
+        frame_path = output_dir / f"frame-{i + 1:02d}.{ext}"
         args = [
             "-ss", f"{point:.2f}", "-i", str(video_path),
-            "-frames:v", "1", "-vf", vf, "-q:v", "2", "-y", str(frame_path),
+            "-frames:v", "1", "-vf", vf,
         ]
-        ok, _ = _run_ffmpeg(args, timeout=60)
+        if is_hdr:
+            # AVIF HDR: libaom-av1 + 10-bit + 原始色彩标签
+            args.extend([
+                "-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
+                "-pix_fmt", "yuv420p10le",
+                "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+                "-color_range", "tv",
+            ])
+        else:
+            args.extend(["-q:v", "2"])
+        args.extend(["-y", str(frame_path)])
+
+        ok, err = _run_ffmpeg(args, timeout=60)
         if ok and frame_path.exists():
             frames.append(frame_path)
+            print(f"[Frames]   frame-{i+1:02d} @ {point:.1f}s/{duration:.1f}s OK ({ext})")
+        else:
+            print(f"[Frames]   frame-{i+1:02d} @ {point:.1f}s FAILED: {err[:120]}")
+    print(f"[Frames] done: {len(frames)}/{count} frames extracted")
     return frames
 
 
@@ -474,12 +531,16 @@ def transcode(
         watermark_path = None
         if watermark_step:
             wm_text = str(watermark_step.get("params", {}).get("text", "靠谱的不靠谱工坊"))
-            watermark_path = tmp / "watermark.png"
-            _create_watermark_png(width, height, wm_text, watermark_path)
-            if not watermark_path.exists():
-                watermark_path = None
+            wm_pos = str(watermark_step.get("params", {}).get("position", "BottomRight"))
+            result["watermark_text"] = wm_text
+            # 滚动水印用 drawtext 动态实现，不需要生成 PNG
+            if "scroll" in wm_pos.lower():
+                print(f"[Watermark] scroll mode: '{wm_text}' (drawtext dynamic x)")
             else:
-                result["watermark_text"] = wm_text
+                watermark_path = tmp / "watermark.png"
+                _create_watermark_png(width, height, wm_text, watermark_path)
+                if not watermark_path.exists():
+                    watermark_path = None
 
         report(16, "生成水印")
         # 3. 仅在有转码或水印需求时才重编码；仅截帧/报告则直接复用源文件，绝不压缩
@@ -496,10 +557,13 @@ def transcode(
             target_height = _res_map.get(_resolution, 0)  # source → 0（不缩放）
             if target_height:
                 print(f"[Transcode] target resolution: {_resolution} (scale to height {target_height})")
+            _wm_pos = watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight"
+            _wm_text = str(watermark_step.get("params", {}).get("text", "")) if watermark_step else ""
             args = _build_transcode_args(
                 source_path, output_path, target_mb, duration, source_size_mb,
                 watermark_path,
-                watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight",
+                _wm_pos,
+                _wm_text,
                 width,
                 is_hdr=is_hdr,
                 color_meta=meta,
