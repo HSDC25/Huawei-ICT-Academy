@@ -223,7 +223,7 @@ def _build_transcode_args(
     args = ["-i", str(input_path)]
     if watermark_path:
         margin = max(16, round(width * 0.022))
-        _wpos = str(watermark_position or "").lower()
+        _wpos = str(watermark_position or "").lower().replace("-", "")
         x = f"W-w-{margin}" if "right" in _wpos else f"{margin}"
         y = f"H-h-{margin}" if "bottom" in _wpos else f"{margin}"
         args.extend([
@@ -247,8 +247,8 @@ def _build_transcode_args(
             f"colorprim={prim}:transfer={trc}:colormatrix={matrix}:range=limited",
             "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
             "-color_range", "tv", "-tag:v", "hvc1",
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart", "-fps_mode", "cfr",
+            "-c:a", "copy",
+            "-movflags", "+faststart", "-fps_mode", "passthrough",
         ])
         if not high_quality:
             target_kbps = (target_mb * 8 * 1024) / duration
@@ -270,8 +270,8 @@ def _build_transcode_args(
             "-pix_fmt", "yuv420p",
             "-color_primaries", "bt709", "-color_trc", "bt709",
             "-colorspace", "bt709", "-color_range", "tv",
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart", "-fps_mode", "cfr",
+            "-c:a", "copy",
+            "-movflags", "+faststart", "-fps_mode", "passthrough",
         ])
         if not high_quality:
             source_kbps = (source_size_mb * 8 * 1024) / duration if duration > 0 else 0
@@ -327,7 +327,7 @@ def _create_watermark_png(
     box_w = int(len(text) * font_size * 1.08) + font_size * 2
     box_h = int(font_size * 1.9)
     drawtext = (
-        f"drawtext=textfile='{text_file}':fontcolor=white:fontsize={font_size}"
+        f"drawtext=textfile='{text_file}':fontcolor=0xB0B0B0:fontsize={font_size}"
         f":borderw=2:bordercolor=black@0.55"
         f":x=(w-text_w)/2:y=(h-text_h)/2"
     )
