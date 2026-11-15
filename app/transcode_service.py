@@ -204,6 +204,7 @@ def _build_transcode_args(
     is_hdr: bool = False,
     color_meta: dict | None = None,
     preserve_hdr: bool = True,
+    target_height: int = 0,
 ) -> list[str]:
     """构建 ffmpeg 参数。
 
@@ -216,6 +217,9 @@ def _build_transcode_args(
     matrix = cm.get("color_space") or "bt709"
     preserve = bool(preserve_hdr and is_hdr)
 
+    # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
+    scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
+
     args = ["-i", str(input_path)]
     if watermark_path:
         margin = max(16, round(width * 0.022))
@@ -224,7 +228,7 @@ def _build_transcode_args(
         y = f"H-h-{margin}" if "bottom" in _wpos else f"{margin}"
         args.extend([
             "-i", str(watermark_path),
-            "-filter_complex", f"[0:v][1:v]overlay={x}:{y}:format=auto[v]",
+            "-filter_complex", f"[0:v][1:v]overlay={x}:{y}:format=auto{(',' + scale_filter) if scale_filter else ''}[v]",
             "-map", "[v]", "-map", "0:a?",
         ])
     else:
@@ -233,6 +237,8 @@ def _build_transcode_args(
     high_quality = not (target_mb and target_mb > 0 and duration > 0)
 
     if preserve:
+        if scale_filter:
+            args.extend(["-vf", scale_filter])
         args.extend([
             "-c:v", "libx265",
             "-preset", "medium" if high_quality else "veryfast",
@@ -251,8 +257,13 @@ def _build_transcode_args(
         else:
             args.extend(["-crf", "20"])
     else:
+        vf_parts = []
         if is_hdr:
-            args.extend(["-vf", _build_tonemap_filter(cm)])
+            vf_parts.append(_build_tonemap_filter(cm))
+        if scale_filter:
+            vf_parts.append(scale_filter)
+        if vf_parts:
+            args.extend(["-vf", ",".join(vf_parts)])
         args.extend([
             "-c:v", "libx264",
             "-preset", "medium" if high_quality else "veryfast",
@@ -476,6 +487,12 @@ def transcode(
             output_filename = f"{stem}{suffix}.mp4"
             output_path = tmp / "output" / output_filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
+            # 从计划参数提取目标分辨率，转为 target_height
+            _res_map = {"2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480}
+            _resolution = transcode_step.get("params", {}).get("resolution", "source") if transcode_step else "source"
+            target_height = _res_map.get(_resolution, 0)  # source → 0（不缩放）
+            if target_height:
+                print(f"[Transcode] target resolution: {_resolution} (scale to height {target_height})")
             args = _build_transcode_args(
                 source_path, output_path, target_mb, duration, source_size_mb,
                 watermark_path,
@@ -484,6 +501,7 @@ def transcode(
                 is_hdr=is_hdr,
                 color_meta=meta,
                 preserve_hdr=preserve_hdr,
+                target_height=target_height,
             )
             print(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
             ok, msg = _run_ffmpeg_progress(args, 1800, duration, lambda p: report(16 + p * 0.66, "转码中"))
