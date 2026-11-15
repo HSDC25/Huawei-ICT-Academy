@@ -24,7 +24,7 @@ def _extract_screenshot_config(prompt: str) -> dict:
       "interval" — 按秒数（"每5秒一帧"/"每N秒"）
       "count"    — 按数量（"截3帧"/"截N帧"）
     """
-    # 每 N 帧截一帧 / 每隔 N 帧（按帧间隔）
+    # 每 N 帧截一张 / 每隔 N 帧截一帧（按帧间隔）
     m = re.search(r"每\s*(\d+)\s*帧\s*截", prompt)
     if m:
         return {"mode": "fps", "count": 0, "fps_value": float(m.group(1))}
@@ -32,9 +32,12 @@ def _extract_screenshot_config(prompt: str) -> dict:
     if m:
         return {"mode": "fps", "count": 0, "fps_value": float(m.group(1))}
 
-    # 每 N 秒一帧
-    m = re.search(r"每\s*(\d+(?:\.\d+)?)\s*秒", prompt)
-    if m and ("截" in prompt or "帧" in prompt or "图" in prompt):
+    # 每 N 秒截一张 / 每 N 秒一帧（按秒数）
+    m = re.search(r"每\s*(\d+(?:\.\d+)?)\s*秒\s*截", prompt)
+    if m:
+        return {"mode": "interval", "count": 0, "fps_value": float(m.group(1))}
+    m = re.search(r"每\s*(\d+(?:\.\d+)?)\s*秒.*(?:一|1)\s*帧", prompt)
+    if m:
         return {"mode": "interval", "count": 0, "fps_value": float(m.group(1))}
 
     # 完整截取
@@ -217,7 +220,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         mode_label = {
             "complete": "完整逐帧截取",
             "fps": f"每 {int(shot_cfg['fps_value'])} 帧截一帧",
-            "interval": f"每 {shot_cfg['fps_value']} 秒截一帧",
+            "interval": f"每 {shot_cfg['fps_value']} 秒截一张",
             "count": f"抽取 {shot_count} 帧封面",
         }.get(shot_cfg["mode"], "截取封面")
         actions.append(
