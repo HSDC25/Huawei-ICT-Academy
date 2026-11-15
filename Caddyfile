@@ -25,6 +25,13 @@
 			@noCache path *.js *.html
 			header @noCache Cache-Control "no-cache, must-revalidate"
 
+			# woff2 字体需要显式 Content-Type，否则浏览器配 nosniff 拒绝加载
+			@woff2 path *.woff2
+			header @woff2 Content-Type "font/woff2"
+
+			@woff path *.woff
+			header @woff Content-Type "font/woff"
+
 			file_server {
 				hide .*
 			}

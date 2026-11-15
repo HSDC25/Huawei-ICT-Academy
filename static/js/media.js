@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115a";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115b";
 
 export function applyMedia(media) {
   if (!media) return;
@@ -6,6 +6,7 @@ export function applyMedia(media) {
   dom.sourceVideo.src = preview;
   dom.sourceVideo.load();
   dom.resultVideo.src = preview;
+  dom.resultVideo.load();
   dom.sourceKind.textContent = media.kind === "sample" ? "示例素材" : "已上传素材";
   dom.sourceName.textContent = media.filename || "—";
   dom.sourceSize.textContent = media.size_mb ? `${formatSize(media.size_mb)} MB` : "—";
@@ -222,7 +223,11 @@ export async function captureFrames(media, count, watermarked = false) {
     return placeholder;
   });
 
-  const video = dom.resultVideo;
+  // fix-8: 用独立隐藏 video 元素截帧，避免在可见视频上 seek 导致画面抽动
+  const video = document.createElement("video");
+  video.src = dom.resultVideo.src;
+  video.muted = true;
+  video.crossOrigin = "anonymous";
   const ready = await waitForMetadata(video);
   if (!ready || !video.videoWidth) return;
 
@@ -234,7 +239,7 @@ export async function captureFrames(media, count, watermarked = false) {
   const context = canvas.getContext("2d");
   if (!context) return;
 
-  const originalTime = video.currentTime;
+  // 独立隐藏 video 元素，无需保存/恢复可见视频时间点
   for (let index = 0; index < frameCount; index += 1) {
     const point = duration * ((index + 1) / (frameCount + 1));
     const seeked = await seekVideo(video, point);
@@ -250,11 +255,7 @@ export async function captureFrames(media, count, watermarked = false) {
     image.alt = `第 ${index + 1} 帧预览`;
     placeholders[index].replaceWith(image);
   }
-  try {
-    video.currentTime = originalTime || 0;
-  } catch {
-    // 浏览器可能拒绝恢复时间点，不影响展示
-  }
+  // 独立 video 元素用完即弃，无需恢复时间点
 
   if (state.frames.length && watermarked) {
     dom.shotKind.textContent = "带水印产物截帧";

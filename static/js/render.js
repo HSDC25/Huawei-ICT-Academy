@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261115a";
-import { applyMedia, captureFrames } from "./media.js?v=20261115a";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261115a";
+import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261115b";
+import { applyMedia, captureFrames } from "./media.js?v=20261115b";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261115b";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -158,8 +158,6 @@ async function renderResult(job) {
   dom.simulationChip.textContent = "服务端计划";
   dom.downloadPlan.href = job.plan_download_url || `/api/plans/${planId}/plan`;
   dom.downloadPlan.setAttribute("download", `yanlian-plan-${planId}.json`);
-  dom.resultVideo.src = state.uploadedMedia?.preview_url || state.sample?.preview_url || state.objectUrl || "/static/demo.mp4";
-  dom.resultVideo.load();
 
   configureTranscode(plan, media);
 
