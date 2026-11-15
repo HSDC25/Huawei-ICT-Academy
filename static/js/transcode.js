@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261114i";
-import { fetchJson } from "./api.js?v=20261114i";
+import { dom, formatSize, state, toast } from "./core.js?v=20261115a";
+import { fetchJson } from "./api.js?v=20261115a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -81,13 +81,22 @@ export function configureTranscode(plan, media) {
     return;
   }
 
-  const targetMb = Number(step.params?.max_size_mb || 0);
-  dom.transcodeTitle.textContent = targetMb
-    ? `服务端压到 ≤ ${formatSize(targetMb)} MB`
-    : "服务端重新编码为 MP4";
-  dom.transcodeNote.textContent = targetMb
-    ? `目标 ${formatSize(targetMb)} MB；服务端 FFmpeg 从 OBS 拉取源文件，转码后传回 OBS。`
-    : `保持源分辨率重新编码；服务端 FFmpeg 处理，结果传回 OBS。`;
+  // fix-3: 从计划参数中提取完整目标，重点在「本次目标」而非「压缩」
+  const params = step.params || {};
+  const targetMb = Number(params.max_size_mb || 0);
+  const resolution = params.resolution && params.resolution !== "source" ? params.resolution : null;
+  const preset = params.preset || null;
+
+  // 拼接目标摘要：本次目标 · 1080p · ≤ 50 MB（仅当用户明确提了体积才显示 MB）
+  const targetParts = ["本次目标"];
+  if (resolution) targetParts.push(resolution);
+  if (preset && preset !== "custom") targetParts.push(preset);
+  if (targetMb > 0) targetParts.push(`≤ ${formatSize(targetMb)} MB`);
+  const targetLabel = targetParts.join(" · ");
+
+  dom.transcodeTitle.textContent = targetLabel;
+  dom.transcodeNote.textContent = `服务端 FFmpeg 从 OBS 拉取源文件，按上述目标转码后传回 OBS。`;
+
   syncTranscodeButton();
 }
 
@@ -209,7 +218,9 @@ export async function runTranscode() {
       : frameUrls.map((url, i) => ({ name: `frame-${i + 1}.jpg`, url }));
     if (frameItems.length) {
       dom.shotGrid.replaceChildren();
-      frameItems.forEach((fr, i) => {
+      // fix-4: 只渲染前 6 张预览图，其余通过 ZIP 下载获取，避免页面爆炸
+      const previewCount = Math.min(6, frameItems.length);
+      frameItems.slice(0, previewCount).forEach((fr, i) => {
         const link = document.createElement("a");
         link.className = "shot-item";
         link.href = fr.url;
@@ -230,7 +241,10 @@ export async function runTranscode() {
         dom.downloadFrames.textContent = "下载全部封面 (ZIP)";
         dom.downloadFrames.classList.remove("is-hidden");
       }
-      dom.shotNote.textContent = `已截取 ${frameItems.length} 帧 JPG，均已上传至 OBS，可单帧或打包下载。`;
+      // fix-4: 超过 6 张时提示完整集在 ZIP 中
+      dom.shotNote.textContent = frameItems.length > previewCount
+        ? `已截取 ${frameItems.length} 帧，此处展示前 ${previewCount} 张预览，完整集请下载 ZIP。`
+        : `已截取 ${frameItems.length} 帧 JPG，均已上传至 OBS，可单帧或打包下载。`;
     }
 
     dom.outputName.textContent = outputFilename;

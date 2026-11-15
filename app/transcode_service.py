@@ -182,9 +182,10 @@ def _build_tonemap_filter(color_meta: dict | None = None) -> str:
     pin = _zscale_prim(cm.get("color_primaries") or "bt2020")
     min_ = _zscale_matrix(cm.get("color_space") or "bt2020nc")
     return (
-        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=100,"
+    # fix-6: npl=200（原100过低）、hable（原mobius:param=0.3过激进）、desat=0（原2去饱和过高）
+        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=200,"
         "format=gbrpf32le,"
-        "tonemap=tonemap=mobius:param=0.3:desat=2,"
+        "tonemap=tonemap=hable:desat=0,"
         "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
         "format=yuv420p"
     )

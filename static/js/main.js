@@ -7,13 +7,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261114i";
-import { fetchJson } from "./api.js?v=20261114i";
-import { detectHdr } from "./hdr.js?v=20261114i";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261114i";
-import { setupVideoPlayers } from "./player.js?v=20261114i";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261114i";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261114i";
+} from "./core.js?v=20261115a";
+import { fetchJson } from "./api.js?v=20261115a";
+import { detectHdr } from "./hdr.js?v=20261115a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261115a";
+import { setupVideoPlayers } from "./player.js?v=20261115a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261115a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261115a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -265,8 +265,11 @@ async function buildLocalMedia() {
       codec: state.uploadedMedia.codec ?? null,
       probe_status: state.uploadedMedia.probe_status || "unknown",
       upload_id: state.uploadId,
+      // fix-2: 双保险，发给 /api/plans 的 media 自带 preview_url，服务端回传后自然不丢
+      preview_url: state.objectUrl || state.uploadedMedia?.preview_url || null,
     };
   }
+
 
   // 回退到浏览器元数据
   await waitForMetadata(dom.sourceVideo);

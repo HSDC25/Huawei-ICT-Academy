@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261114i";
-import { applyMedia, captureFrames } from "./media.js?v=20261114i";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261114i";
+import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261115a";
+import { applyMedia, captureFrames } from "./media.js?v=20261115a";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261115a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -30,7 +30,12 @@ export async function renderRun(job) {
   const plan = job.plan;
   const planner = job.planner;
   const planId = job.plan_id || job.job_id;
-  resetTranscode();
+  // fix-1: 确保计划渲染后源视频仍显示用户上传的视频，不回退到 demo.mp4
+  if (state.uploadedMedia?.preview_url) {
+    job.media.preview_url = state.uploadedMedia.preview_url;
+  } else if (state.objectUrl) {
+    job.media.preview_url = state.objectUrl;
+  }
   applyMedia(job.media);
 
   dom.planBrief.classList.remove("is-hidden");
@@ -133,7 +138,20 @@ async function renderResult(job) {
   dom.reportTitle.textContent = plan.title;
   dom.reportSummary.textContent = plan.summary;
   dom.outputName.textContent = transcodeStep ? "待服务端转码" : "原视频（仅水印/截帧）";
-  dom.targetSize.textContent = transcodeStep ? (targetMb ? `≤ ${formatSize(targetMb)} MB（目标）` : "—") : "保持原体积";
+  // fix-3: 统一措辞，展示完整目标摘要，不默认带 MB
+  {
+    const _params = transcodeStep?.params || {};
+    const _res = _params.resolution && _params.resolution !== "source" ? _params.resolution : null;
+    const _mb = Number(_params.max_size_mb || 0);
+    if (transcodeStep) {
+      const _parts = [];
+      if (_res) _parts.push(_res);
+      if (_mb > 0) _parts.push(`≤ ${formatSize(_mb)} MB`);
+      dom.targetSize.textContent = _parts.length ? _parts.join(" · ") : "保持原体积";
+    } else {
+      dom.targetSize.textContent = "保持原体积";
+    }
+  }
   dom.reportEngine.textContent = job.planner.mode === "llm" ? `${job.planner.model} · LLM` : "规则计划 v1";
   dom.requestCount.textContent = transcodeStep ? "0 · 待转码" : "未安排转码";
   dom.disclaimer.textContent = job.note || "视频已上传至 OBS，点击转码后服务端 FFmpeg 处理。";

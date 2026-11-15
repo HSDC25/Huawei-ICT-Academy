@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261114i";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261115a";
 
 export function applyMedia(media) {
   if (!media) return;
@@ -206,6 +206,16 @@ export async function captureFrames(media, count, watermarked = false) {
     dom.shotGrid.append(empty);
     return;
   }
+  // fix-5: HDR 源片浏览器端 canvas 不做 tone mapping，截帧会过曝泛白
+  if (media.is_hdr) {
+    const hdrNote = element("div", "shot-placeholder", "HDR 源片 · 截帧将在转码后由服务端 FFmpeg 生成");
+    hdrNote.classList.add("is-wide");
+    dom.shotGrid.append(hdrNote);
+    dom.shotKind.textContent = "HDR 源片";
+    dom.shotNote.textContent = "浏览器端 Canvas 不支持 HDR tone mapping，截帧将在转码后由服务端 FFmpeg 生成。";
+    return;
+  }
+
   const placeholders = Array.from({ length: frameCount }, (_, index) => {
     const placeholder = element("div", "shot-placeholder", `FRAME ${String(index + 1).padStart(2, "0")}`);
     dom.shotGrid.append(placeholder);
