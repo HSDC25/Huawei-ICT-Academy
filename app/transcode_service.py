@@ -290,6 +290,8 @@ def _build_transcode_args(
 
 
 _CJK_FONT_CANDIDATES = [
+    "/usr/share/fonts/harmonyos/HarmonyOS_Sans_SC_Regular.ttf",
+    "/usr/share/fonts/harmonyos/HarmonyOS_Sans_SC_Bold.ttf",
     "/workspace/persist/fonts/ukai.ttc",
     "/usr/share/fonts/cjkuni-ukai/ukai.ttc",
     "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
@@ -304,6 +306,7 @@ def _resolve_cjk_font() -> str | None:
         if Path(candidate).exists():
             return candidate
     for pattern in (
+        "/usr/share/fonts/**/*HarmonyOS*SC*Regular*.ttf",
         "/usr/share/fonts/**/*CJK*.ttc",
         "/usr/share/fonts/**/*CJK*.otf",
         "/usr/share/fonts/**/ukai.ttc",

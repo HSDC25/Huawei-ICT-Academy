@@ -32,6 +32,9 @@
 			@woff path *.woff
 			header @woff Content-Type "font/woff"
 
+			@ttf path *.ttf
+			header @ttf Content-Type "font/ttf"
+
 			file_server {
 				hide .*
 			}
