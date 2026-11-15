@@ -20,7 +20,7 @@
 |---|---|
 | ffmpeg.wasm 在浏览器转码 | FFmpeg n9.0.2 在服务端转码 |
 | 文件不离开浏览器 | 文件上传到 OBS → 服务端处理 → 回传 OBS |
-| 无法处理大文件（浏览器内存限制） | 流式上传（默认上限 200MB，`MAX_UPLOAD_MB` 可调） |
+| 无法处理大文件（浏览器内存限制） | 流式上传（默认上限 2GB / 2048MB，`MAX_UPLOAD_MB` 可调） |
 | 无 HDR 支持 | 自动检测 HDR 并做 tone mapping |
 | 无水印/截图能力 | 服务端加水印 + 截取封面帧 |
 
@@ -293,7 +293,7 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 | 机制 | 说明 |
 |------|------|
 | 访问令牌 | `X-Access-Token` 请求头验证（上传/转码/计划需要） |
-| 限流 | 滑动窗口；覆盖 `/api/uploads*` 全系 + `/api/session` + `/api/plans` + `/api/transcode` |
+| 限流 | 滑动窗口；覆盖 `/api/uploads*`（分块 `PUT .../chunks/*` 不限流）、`/api/plans`、`/api/jobs`、`/api/transcode`；`/api/session` 走票据校验、不参与限流 |
 | 结果下载 | OBS **短时预签名** URL（默认 600s），过期后源文件与产物**自动删除** |
 | 计划下载 | HMAC 签名链接（`DOWNLOAD_TTL_SECONDS`） |
 | 上传安全 | 文件名净化（防路径遍历）、流式写入（防内存 DoS）、上限 2GB（MAX_UPLOAD_MB=2048） |
@@ -321,7 +321,7 @@ LLM_TIMEOUT_SECONDS=35
 LLM_MAX_RETRIES=3
 
 # 上传限制
-MAX_UPLOAD_MB=200
+MAX_UPLOAD_MB=2048
 SIGNED_URL_TTL_SECONDS=600
 AUTO_DELETE_AFTER_EXPIRY=1
 
@@ -394,7 +394,7 @@ FFPROBE_PATH=/usr/local/bin/ffprobe
 
 关键配置点：
 - **no-cache**：所有 HTML 和 JS 文件都不缓存，避免浏览器使用旧版本
-- **read_timeout 300s**：支持大文件上传（100MB 测试通过，22 秒）
+- **read_timeout 300s**：支持大文件上传（100MB 实测 22s；上限 2GB）
 - 安全头：`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`
 
 ### 5.3 obsutil 配置（~/.obsutilconfig）
@@ -609,7 +609,7 @@ done
 
 - STS token 有有效期，过期后需重新同步 obsutil 配置
 - DevBridge API key 可能过期，需要定期检查
-- 上传限制默认 200MB（`MAX_UPLOAD_MB` 可调）
+- 上传限制默认 2GB（2048MB，`MAX_UPLOAD_MB` 可调）
 - 本 Demo **未接入内容审核**（如实声明）
 - `tests/` 中部分用例针对旧版，需重写
 - 部署脚本 `start_all.sh`/`Caddyfile` 中 `/opt|/workspace/yanlian` 路径需按实际环境修正
@@ -617,7 +617,7 @@ done
 
 ### 10.2 未来改进方向
 
-- [ ] 前端文件大小限制检查（当前后端 100MB，前端可能仍有 200MB 硬编码）
+- [x] 前后端上传上限已统一为 2GB（`MAX_UPLOAD_MB=2048`，前端 2GB 校验）
 - [ ] HDR 视频实际端到端测试（需真实 HDR 片源）
 - [ ] STS token 自动刷新机制
 - [ ] 转码进度实时推送（WebSocket 或 SSE）
@@ -633,7 +633,7 @@ done
 - **OBS 双桶隔离**：原始上传写入「上传桶」`video-transcode-upload`；转码/截图产物**仅在转码成功后**写入「成品桶」`video-transcode-done`。旧桶 `video-transcode` 保留历史与 `backup/`。
 - **短时签名 + 过期即删**：所有对外签名链接为短时（`SIGNED_URL_TTL_SECONDS`，默认 600s）；链接过期后后台调度线程**立即删除**对应 OBS 对象（源文件 + 产物），`AUTO_DELETE_AFTER_EXPIRY=1`。
 - **LLM 切换华为云 MaaS**：优先用独立 key `MAAS_BUKAOPU_KEY` 调用 `deepseek-v4.1-flash-1017`（便于分开统计）；未配置时回退演示用 LongCat-2.5。**提交前须配置该 key**，以与本文档 MaaS 口径一致。
-- **安全修复**：上传文件名净化（防路径遍历）、流式写入（防内存 DoS，上限 200MB）、限流覆盖 `uploads*`/`session`、水印位置大小写修复。
+- **安全修复**：上传文件名净化（防路径遍历）、流式写入（防内存 DoS，上限 2GB）、限流覆盖 `uploads*`（分块 PUT 不限流；`/api/session` 走票据、不限流）、水印位置大小写修复。
 - **无内容审核（如实声明）**：未接入云端内容审核或人工审核；「成品桶」门禁为「转码成功」，不含内容审核。
 - **OBS 图片处理调研**：私有桶 + 预签名 URL 下，追加 `x-image-process` 会 403（签名失效），加请求头则返回原图（不生效）；当前架构下不可直接使用，需公有读桶或自定义签名。暂不采用。
 - **部署与可迁移（Caddy 前端 + 自动 HTTPS）**：`scripts/start_all.sh` 已改为以脚本目录为项目根、自动选择解释器（venv/uv/python3），一键拉起 uvicorn + Caddy，不再硬编码旧路径。架构保留 Caddy 作为前端入口（反代 + 静态 + SPA）；生产设 `APP_ADDR=your.domain.com` 即由 Caddy 自动签发/续期 HTTPS 证书，沙箱内用 DevBridge 隧道暴露 `:8080`。实测经 Caddy `:8080` 的整链路通过。依赖环境用仓库 `runtime/python-3.14.10` + `uv sync` 准备。

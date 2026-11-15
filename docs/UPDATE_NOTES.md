@@ -23,8 +23,8 @@
 
 ## 4. 安全漏洞修复
 - **上传路径遍历**：单文件上传文件名改为 `Path(file.filename).name`，杜绝 `../` 越权写盘。
-- **整文件入内存 DoS**：单文件上传改为**流式写入**（1MB/块）并在超过上限时中止清理；`MAX_UPLOAD_MB` 由 2048 降为 200。
-- **限流覆盖**：中间件限流从仅 4 个精确路径，扩展到 `POST/PUT /api/uploads*` 全系 + `/api/session`。
+- **整文件入内存 DoS**：单文件上传改为**流式写入**（1MB/块）并在超过上限时中止清理；`MAX_UPLOAD_MB` 现为 2048（2GB，支持大文件；曾短暂降为 200 保护内存，已按需求恢复）。
+- **限流覆盖**：中间件限流扩展到 `POST/PUT /api/uploads*`（其中分块 `PUT .../chunks/N` 不参与限流，避免大文件误伤）。`/api/session` 走一次性票据校验（票据本身即凭证），不参与口令/限流集合。
 - **水印位置 Bug**：位置判断改为大小写无关（`bottom-right` 等也能正确落到右下角）。
 - 仍建议后续处理：认证 token 不绑用户/无吊销、`TRUST_PROXY_HEADERS` 下 `X-Real-IP` 可伪造、测试用例 `tests/` 过时（需重写）。
 
@@ -52,7 +52,7 @@
 | `MAAS_BUKAOPU_KEY` | 华为云 MaaS 独立 API Key（优先） | 空 |
 | `MAAS_BUKAOPU_BASE_URL` | MaaS 端点 | `https://api.modelarts-maas.com/openai/v1` |
 | `MAAS_BUKAOPU_MODEL` | MaaS 模型 | `deepseek-v4.1-flash-1017` |
-| `MAX_UPLOAD_MB` | 单文件上传上限 | 200 |
+| `MAX_UPLOAD_MB` | 单文件上传上限 | 2048 |
 
 ## 8. Caddy 前端 / 自动 HTTPS（可迁移）
 - 架构保留 **Caddy 作为前端入口**：`/api/*` 反向代理到 uvicorn(:8000)，静态资源与 SPA 回退由 Caddy 提供；这保证了后续迁移到任意主机/域名时行为一致。

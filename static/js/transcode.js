@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261115p";
-import { fetchJson } from "./api.js?v=20261115p";
+import { dom, formatSize, state, toast } from "./core.js?v=20261115q";
+import { fetchJson } from "./api.js?v=20261115q";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -224,38 +224,42 @@ export async function runTranscode() {
         link.target = "_blank";
         link.rel = "noopener";
 
-        // HDR: 有 jxl_url + avif_url → <picture> 自动选格式
-        // SDR: 只有 url → 普通 <img>
-        if (fr.jxl_url && fr.avif_url) {
-          link.href = fr.jxl_url;  // 优先下载 JXL
-          link.download = fr.jxl_name || `${fr.name}.jxl`;
+        // 通用 <picture>：按可用格式构建 source，img 用最兼容格式兜底。
+        //   count HDR  → jxl + avif      （AVIF 约 96.7% 支持）
+        //   批量 HDR   → jxl + jpg       （JXL 支持有限，SDR JPEG 全浏览器兜底）
+        //   SDR        → jpg / url
+        // 浏览器选第一个它支持的 <source>；都不支持时显示 <img>。
+        const sources = []; // [type, url]
+        if (fr.jxl_url) sources.push(["image/jxl", fr.jxl_url]);
+        if (fr.avif_url) sources.push(["image/avif", fr.avif_url]);
+        if (fr.jpg_url) sources.push(["image/jpeg", fr.jpg_url]);
+        const singleUrl = fr.url || fr.jpg_url || fr.avif_url || fr.jxl_url;
+        const downloadUrl = fr.jxl_url || fr.avif_url || fr.jpg_url || fr.url;
+        // 下载文件名：优先 HDR 原格式
+        const dlName = fr.jxl_name || fr.avif_name || fr.jpg_name || fr.name || `frame-${i + 1}`;
+
+        if (sources.length >= 1) {
+          link.href = downloadUrl;
+          link.download = dlName;
           const pic = document.createElement("picture");
-          const srcJxl = document.createElement("source");
-          srcJxl.srcset = fr.jxl_url;
-          srcJxl.type = "image/jxl";
-          const srcAvif = document.createElement("source");
-          srcAvif.srcset = fr.avif_url;
-          srcAvif.type = "image/avif";
+          for (const [type, url] of sources) {
+            const s = document.createElement("source");
+            s.srcset = url;
+            s.type = type;
+            pic.append(s);
+          }
           const img = document.createElement("img");
-          img.src = fr.avif_url;  // fallback
-          img.alt = `第 ${i + 1} 帧封面 (HDR)`;
+          // img 兜底取最兼容的：jpg > avif > jxl > 单帧 url
+          img.src = fr.jpg_url || fr.avif_url || fr.jxl_url || singleUrl;
+          img.alt = `第 ${i + 1} 帧封面`;
           img.loading = "lazy";
-          pic.append(srcJxl, srcAvif, img);
+          pic.append(img);
           link.append(pic);
-        } else if (fr.jxl_url) {
-          // 批量逐帧 HDR：只有 JXL（16-bit，保 HDR；现代浏览器原生支持）
-          link.href = fr.jxl_url;
-          link.download = fr.jxl_name || `${fr.name}.jxl`;
+        } else if (singleUrl) {
+          link.href = singleUrl;
+          link.download = dlName;
           const img = document.createElement("img");
-          img.src = fr.jxl_url;
-          img.alt = `第 ${i + 1} 帧封面 (HDR·JXL)`;
-          img.loading = "lazy";
-          link.append(img);
-        } else {
-          link.href = fr.url;
-          link.download = fr.name || `frame-${i + 1}`;
-          const img = document.createElement("img");
-          img.src = fr.url;
+          img.src = singleUrl;
           img.alt = `第 ${i + 1} 帧封面`;
           img.loading = "lazy";
           link.append(img);

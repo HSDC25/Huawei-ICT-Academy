@@ -15,7 +15,7 @@
 | 2 | **不降位深** | `libx265` + 显式 `-pix_fmt yuv420p10le`；禁止 `libx264`(默认 8bit) |
 | 3 | **不改色彩标签** | `-color_primaries/-color_trc/-colorspace` 从 ffprobe **原样复制**，绝不硬编码 bt709 |
 
-> 唯一例外：**截图（JPG/PNG 预览）** 是 8bit SDR 容器，必须 tone map（§7）。
+> 截图例外（见 §7）：**SDR JPEG 预览**才 tone map；**HDR 截图直出 10-bit AVIF/JXL**，不做 tone map，CICP 保留 BT.2020+HLG。
 
 ---
 
@@ -172,9 +172,9 @@ def build_video_args(meta, preserve_hdr=True, watermark_vf="", bitrate=None):
 
 ---
 
-## 7. 截图例外：预览图必须 tone map（正确链）
+## 7. 截图例外：SDR JPEG 才 tone map；HDR 截图直出 10-bit（不做 tone map）
 
-JPG/PNG 是 8bit SDR 容器，HLG 直接写入会发白。**主视频不转，截图才转**：
+若截图目标是 **8-bit SDR JPEG**，HLG 直写会发白，必须走下面的 tone map 链；若目标是 **HDR 静态图（10-bit AVIF/JXL）**，则直出、不做 tone map，CICP 原样保留 BT.2020 + HLG。**主视频不转；仅 SDR 截图才转**：
 
 ```bash
 ffmpeg -y -ss {t} -i input.mp4 -frames:v 1 \
@@ -215,8 +215,8 @@ zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p" \
 
 - 本构建**可解析**：`DYNAMIC_HDR_VIVID`、`HDR Dynamic Metadata CUVA 005.1 2021 (Vivid)`、`av_dynamic_hdr_vivid_*`；ffprobe 侧数据可判定。
 - **编码器不原生写回** Vivid SEI（libx265 无对应参数，FFmpeg bitstream filters 仅 `dovi_rpu/dovi_split`，无 vivid）。
-- 策略：① 保留＝`-c copy` 重封装；② 转 SDR＝按 PQ/HLG 基底层 tonemap（动态元数据丢失）；③ 重编码保 Vivid＝本机做不到，需 **华为云 MPC** / 广电级转码器 / 自研 HEVC SEI 注入（按 CUVA 005.1 T.35 序列化，参考实验项目 `vvMetaX`）。
-- 探测要点：Vivid 颜色标签常为 `bt2020 + smpte2084`，**必须靠 side_data(DYNAMIC_HDR_VIVID) 区分**，不能只看 transfer。
+- 策略：① 保留＝`-c copy` 重封装；② 转 SDR＝按 PQ/HLG 基底层 tonemap（动态元数据丢失）；③ 重编码保 Vivid＝本机 FFmpeg 做不到（x265 无 CUVA SEI 写入路径），需自研 HEVC SEI(T.35) 注入或广电级转码器；本项目的转码即**服务端 FFmpeg**，不依赖华为云 MPC。
+- 探测要点：Vivid 基础层颜色标签可为 **HLG（`bt2020 + arib-std-b67`，本项目真片源实测）** 或 PQ（`smpte2084`）；**必须靠帧级 side_data（`DYNAMIC_HDR_VIVID` / `CUVA 005.1`）区分**，不能只看 transfer，也不能看文件名。
 
 ---
 

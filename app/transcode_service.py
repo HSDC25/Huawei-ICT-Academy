@@ -85,6 +85,8 @@ def _run_ffprobe(path: Path) -> dict[str, Any]:
 HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 # HDR 相关的 color primaries
 HDR_PRIMARIES = {"bt2020", "bt2020nc"}
+# 逐帧截图：单页预览展示的最大帧数（也是批量 HDR 生成 SDR JPEG 兜底的帧数）
+FRAME_PREVIEW_LIMIT = 6
 
 
 def _probe_dynamic_metadata(path: Path, sample_frames: int = 10) -> dict[str, Any]:
@@ -528,33 +530,54 @@ def _extract_thumbnails(
     # 构建 vf 链
     vf = f"{fps_filter},{scale_vf}" if fps_filter else scale_vf
 
-    # 批量输出 pattern
-    # 注意（实测）：libaom-av1 的 image2 序列只有第 1 帧能可靠解码，第 2 帧起会出
-    # 退化/损坏帧 → 批量 HDR 用 JXL（16-bit libjxl，序列可靠）；AVIF 只在 count 模式
-    # 逐帧独立编码（少量预览）。SDR 用 JPG 序列，两皆最成熟。
-    if is_hdr:
-        exts = [("jxl", ["-c:v", "libjxl", "-distance", "7", "-pix_fmt", "yuv420p10le"])]
-    else:
-        exts = [("jpg", ["-q:v", "2"])]
+    # 批量输出（逐帧 / fps / interval）
+    # 实测：libaom-av1 的 image2 序列只有第 1 帧可靠，第 2 帧起会出退化帧，故：
+    #   - 批量 HDR：主产物用 JXL 序列（libjxl 序列可靠）；另生成前 N 帧 SDR JPEG 兜底，
+    #     供不支持 JXL 的浏览器（Edge 全系、旧 Chrome/FF、部分 Safari）在 <picture> 回退。
+    #   - 批量 SDR：JPG 序列（最成熟、全浏览器）。
+    # 均加 -fps_mode passthrough 对齐 VFR，避免默认 CFR 补帧/丢帧（文档 §10.3/§11.9）。
+    timeout = 600 if mode == "complete" else 300
 
-    for ext, enc_args in exts:
-        pattern = str(output_dir / f"frame_%05d.{ext}")
-        # -fps_mode passthrough：对齐 VFR 源，避免默认 CFR 补帧/丢帧（文档 §10.3/§11.9）
-        args = ["-i", str(video_path), "-fps_mode", "passthrough",
-                "-vf", vf, "-f", "image2"] + enc_args
-        if is_hdr:
-            args += ["-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
-                     "-color_range", "tv"]
-        args += ["-y", pattern]
-        # complete 模式可能帧数很多，给足超时
-        timeout = 600 if mode == "complete" else 300
-        ok, err = _run_ffmpeg(args, timeout=timeout)
+    if is_hdr:
+        # 1) JXL 序列（HDR 基础层，全片；CICP 由 -color_* 写入码流）
+        jxl_pattern = str(output_dir / "frame_%05d.jxl")
+        jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
+                    "-f", "image2", "-c:v", "libjxl", "-distance", "7",
+                    "-pix_fmt", "yuv420p10le",
+                    "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+                    "-color_range", "tv", "-y", jxl_pattern]
+        ok, err = _run_ffmpeg(jxl_args, timeout=timeout)
         if ok:
-            generated = sorted(output_dir.glob(f"frame_*.{ext}"))
-            frames.extend(generated)
-            print(f"[Frames]   {ext}: {len(generated)} files")
+            gen = sorted(output_dir.glob("frame_*.jxl"))
+            frames.extend(gen)
+            print(f"[Frames]   jxl: {len(gen)} files")
         else:
-            print(f"[Frames]   {ext} FAILED: {err[:120]}")
+            print(f"[Frames]   jxl FAILED: {err[:120]}")
+
+        # 2) SDR JPEG 兜底（一次 tone map；只生成前 N 帧，用于预览回退）
+        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",{scale_vf}"
+        jpg_pattern = str(output_dir / "frame_%05d.jpg")
+        jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
+                    "-f", "image2", "-frames:v", str(FRAME_PREVIEW_LIMIT),
+                    "-q:v", "2", "-y", jpg_pattern]
+        ok, err = _run_ffmpeg(jpg_args, timeout=180)
+        if ok:
+            gen = sorted(output_dir.glob("frame_*.jpg"))
+            frames.extend(gen)
+            print(f"[Frames]   jpg(fallback): {len(gen)} files")
+        else:
+            print(f"[Frames]   jpg fallback FAILED: {err[:120]}")
+    else:
+        jpg_pattern = str(output_dir / "frame_%05d.jpg")
+        jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
+                    "-f", "image2", "-q:v", "2", "-y", jpg_pattern]
+        ok, err = _run_ffmpeg(jpg_args, timeout=timeout)
+        if ok:
+            gen = sorted(output_dir.glob("frame_*.jpg"))
+            frames.extend(gen)
+            print(f"[Frames]   jpg: {len(gen)} files")
+        else:
+            print(f"[Frames]   jpg FAILED: {err[:120]}")
 
     frames.sort()
     print(f"[Frames] done: {len(frames)} files")
@@ -749,10 +772,18 @@ def transcode(
                         result["frames_zip_key"] = zip_key
 
             # 单帧 URL：帧数多时只给前 50 张做预览，其余在 ZIP 里
-            PREVIEW_LIMIT = 6
-            preview_frames = frames[:PREVIEW_LIMIT] if len(frames) > PREVIEW_LIMIT else frames
-            if len(frames) > PREVIEW_LIMIT:
-                print(f"[Frames] {len(frames)} files total, uploading first {PREVIEW_LIMIT} for preview + ZIP for all")
+            # 预览：按帧号（stem）取前 FRAME_PREVIEW_LIMIT 帧的「所有格式」一起上传
+            # （count: avif+jxl；批量 HDR: jxl+jpg；SDR: jpg），保证 <picture> 有回退源
+            stems_in_order = []
+            _seen = set()
+            for f in frames:
+                if f.stem not in _seen:
+                    _seen.add(f.stem)
+                    stems_in_order.append(f.stem)
+            preview_stems = set(stems_in_order[:FRAME_PREVIEW_LIMIT])
+            preview_frames = [f for f in frames if f.stem in preview_stems]
+            if len(stems_in_order) > FRAME_PREVIEW_LIMIT:
+                print(f"[Frames] {len(stems_in_order)} frames total, uploading first {FRAME_PREVIEW_LIMIT} for preview + ZIP for all")
 
             if is_hdr:
                 # 按帧号配对 avif + jxl
