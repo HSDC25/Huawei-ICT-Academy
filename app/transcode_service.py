@@ -456,8 +456,9 @@ def _extract_thumbnails(
       "interval" — 按秒数截取（每 fps_value 秒一帧）
       "complete" — 截完整个视频每一帧
 
-    HDR 源：同时直出 AVIF + JXL（CICP 9/18/9，不做 tone map）。
-    SDR 源：输出 JPG。
+    HDR 源：直出 AVIF + JXL（CICP 9/18/9，不做 tone map），并额外输出一份
+            tone map 后的 SDR JPEG 兜底；批量模式只给前 FRAME_PREVIEW_LIMIT 帧，
+            count 模式逐帧都给。SDR 源：输出 JPG。
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     frames: list[Path] = []
@@ -498,6 +499,20 @@ def _extract_thumbnails(
                         print(f"[Frames]   {tag} OK ({ext})")
                     else:
                         print(f"[Frames]   {tag} FAILED {ext}: {err[:80]}")
+                # count 模式的 SDR JPEG 兜底：与批量模式一致，一次 tone map。
+                # 同帧号同 stem → result.frames 自动带 jpg_url → 前端 <picture> 回退。
+                # 用户下载到本机双击时，Windows 照片 / macOS 预览 / 手机相册一定能打开。
+                sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
+                sdr_vf = _build_tonemap_filter(color_meta) + f",{scale_vf}"
+                sdr_args = ["-ss", f"{point:.2f}", "-i", str(video_path),
+                            "-frames:v", "1", "-vf", sdr_vf, "-q:v", "2",
+                            "-y", str(sdr_fp)]
+                ok, err = _run_ffmpeg(sdr_args, timeout=60)
+                if ok and sdr_fp.exists():
+                    frames.append(sdr_fp)
+                    print(f"[Frames]   {tag} OK (jpg fallback)")
+                else:
+                    print(f"[Frames]   {tag} FAILED jpg fallback: {err[:80]}")
             else:
                 fp = output_dir / f"frame-{i+1:04d}.jpg"
                 args = ["-ss", f"{point:.2f}", "-i", str(video_path),
