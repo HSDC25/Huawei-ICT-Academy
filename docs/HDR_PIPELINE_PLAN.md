@@ -174,7 +174,7 @@ def build_video_args(meta, preserve_hdr=True, watermark_vf="", bitrate=None):
 
 ## 7. 截图：默认只出 SDR JPEG（tone map 一次）；HDR 静态图按需直出 10-bit
 
-默认目标是 **8-bit SDR JPEG**：HLG 直写会发白，必须走下面的 tone map 链。只有用户明确要 HDR 图片时（计划层 `thumbnail.params.format = "hdr"`），才额外产出 **HDR 静态图（10-bit AVIF/JXL）**——直出、不做 tone map，CICP 原样保留 BT.2020 + HLG。**主视频不转；仅 SDR 截图才转**。默认单轨而不双轨的原因见 §7.1：双轨全片体积约是单轨的 7.7 倍。
+默认目标是 **8-bit SDR JPEG**：HLG 直写会发白，必须走下面的 tone map 链。只有用户明确要 HDR 图片时（计划层 `thumbnail.params.format = "hdr"`），才额外产出 **HDR 静态图（10-bit AVIF/JXL）**——直出、不做 tone map，CICP 原样保留 BT.2020 + HLG。**主视频不转；仅 SDR 截图才转**。默认单轨而不双轨的原因见 §7.1：双轨全片约 3.9GB，是「单轨 + 300 帧上限」的数十倍。
 
 ```bash
 ffmpeg -y -ss {t} -i input.mp4 -frames:v 1 \
@@ -189,15 +189,24 @@ hqdn3d=8:6:12:9,scale='min(1920,iw)':-2:flags=lanczos" \
 - 算法与参数：`npl=100` + `tonemap=mobius:param=0.3:desat=0`。`hable` 在 HLG 链上等于压两次（HLG 已被 zscale 按 OOTF 线性化），实测真 Vivid 片源下 luma 均值只有 34.1、83.6% 像素亮度 <40，已弃用；`desat=0` 保饱和（默认 2 会掉色）。换算法后同帧提亮 2.4~2.65 倍，p90 = 114.7 不炸白。
 - 需要“保留 HDR 的截图素材”：额外导出 **16bit PNG**（不 tonemap，保留 bt2020/PQ/HLG 标签）：
   `... -vf "scale='min(1920,iw)':-2:flags=lanczos" -pix_fmt rgb48be frame_hdr.png`
-- ZIP 内默认只给 `*.jpg`（SDR）；用户明确要 HDR 图片时再额外给 `*.jxl` / `*.avif`。双轨全片 8154 帧实测外推约 2811.6MB（单轨 363MB），且 JPEG/JXL 已是压缩格式，ZIP deflate 压缩率只有 100.0~100.3%，压不下来。
+- ZIP 内默认只给 `*.jpg`（SDR）；用户明确要 HDR 图片时再额外给 `*.jxl` / `*.avif`。双轨全片 8154 帧按 FFmpeg 9.0 实测外推约 3.9GB（单轨约 3.2GB、单轨加 300 帧上限约 116MB），且 JPEG/JXL 已是压缩格式，ZIP deflate 压缩率只有 100.0~100.3%，压不下来。
 - `max_length` 默认 1920（`scale='min(<N>,iw)':-2:flags=lanczos`）；默认 960 时 4K 片源缩到 540p 会明显发软。`complete` 模式另有 `FRAME_HARD_LIMIT = 300` 帧硬上限，防止 GB 级 ZIP 与超长编码。
 
 ### 7.1 为什么默认单轨（2026-11-15 实测）
 
-真 Vivid 片源（3840x2160 yuv420p10le，8154 帧）取 30 帧样本量三套产物：仅 JXL 30 文件 1364.4KB、
-现状（JXL + 前 6 帧 JPG 共 36 文件）3173.5KB、双轨全量（60 文件）10592.3KB；三种 ZIP 的 deflate
-压缩率分别 100.3% / 100.1% / 100.0%。按均值外推全片：仅 JXL 361.2MB、现状 363.0MB、双轨 2811.6MB。
-每帧 SDR JPG 比 JXL 大约 6.8 倍，所以默认只留 SDR；HDR 主文件改成按需开关。
+真 Vivid 片源（3840x2160 yuv420p10le，8154 帧），用 FFmpeg 9.0（含 libjxl）在 1920 长边下实测
+30 帧：JXL（`-distance 7`）均值 86.3KB/帧，同帧 SDR JPEG（`-q:v 2`）均值 396.3KB/帧。
+按 8154 帧外推：仅 JXL 约 700MB、仅 SDR JPG 约 3.2GB、双轨约 3.9GB；而新默认
+（单轨 SDR + `FRAME_HARD_LIMIT=300`）只有约 116MB。ZIP 对 JPEG/JXL 的 deflate 压缩率
+仍是 100.0~100.3%，压不动。每帧 SDR JPG 比 JXL 大约 4.6 倍，所以默认只留 SDR。
+
+> 早期版本这里写的是「双轨 2811.6MB、单轨 363MB、7.7 倍」，那组数字来自本地 Python 侧 libjxl，
+> 编码时把 Y/U/V 三平面拼成了单通道灰度图（见 cloud 文档 §11.11 四），单帧只有 45.4KB，偏低约一半，
+> 已作废。
+
+编码耗时（同机实测，4K 源 → 1920 输出）：JXL 294ms/帧、SDR JPEG 82ms/帧、AVIF（`-cpu-used 4 -crf 30`）
+单帧 2.97 秒。AVIF 比 JXL 慢约 10 倍且体积更大（112KB vs 86KB），但 Safari 与旧版 Chrome 不认 JXL，
+所以 HDR 主文件两条都保留，前端按 JXL → AVIF → JPEG 回退。
 
 降噪参数：暗区高频能量在 tone map 提亮后从 6.65 升到 21.20；`hqdn3d=8:6:12:9` 降到 16.08
 （-6.7%）同时细节只掉 5.0%（15.73 -> 14.94），是实测最平衡的一档。`nlmeans` 更干净但吃细节，
