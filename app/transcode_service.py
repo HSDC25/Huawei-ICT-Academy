@@ -251,11 +251,14 @@ def _build_tonemap_filter(color_meta: dict | None = None) -> str:
     # fix-7: 回退 fix-6 的 npl=600 / hable。实测真 HDR Vivid 片源
     # (VID_20250802_220421) 下 Y 均值仅 34.1、83.6% 像素亮度 <40，明显偏暗：
     # HLG 已被 zscale 线性化，再套 filmic(hable) 等于压两次，npl=600 又进一步压暗。
-    # 改为 npl=100 + mobius:param=0.3 + desat=0。实测三个时间点同帧对比均稳定提亮
-    # 2.4~2.65 倍（84.95s: 27.4->66.1、169.9s: 12.5->33.3、254.9s: 21.0->54.8），
-    # 高光 p90=114.7 不炸白、饱和度 0.703。验收按「同帧新旧对比 >=2x」，不用绝对阈值
-    # （绝对亮度随内容变化，暗场帧本身就只有十几）。
-        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=100,"
+    # 改为 mobius:param=0.3 + desat=0 后稳定提亮 2.4~2.65 倍（84.95s: 27.4->66.1、
+    # 169.9s: 12.5->33.3、254.9s: 21.0->54.8），验收按「同帧新旧对比 >=2x」的相对断言，
+    # 不用绝对亮度阈值（绝对亮度随内容变化，暗场帧本身就只有十几）。
+    # fix-8: npl 100 -> 150。舞台大屏是高饱和蓝，desat=0 保饱和会让蓝通道先顶到 255：
+    # 实测「任一通道 >=254」占比在 84.95s 帧达 9.20%、320s 全亮帧达 11.12%，屏上渐变糊成一片。
+    # npl=150 后降到 3.79% / 5.23%（约减半），代价是整体亮度降 9~12%（Yavg 66.2->59.0），
+    # 仍比旧 hable/npl=600（Yavg 34.1）亮 1.7 倍。npl 再往上（160 / 200）边际递减，故取 150。
+        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=150,"
         "format=gbrpf32le,"
         "tonemap=tonemap=mobius:param=0.3:desat=0,"
         "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
