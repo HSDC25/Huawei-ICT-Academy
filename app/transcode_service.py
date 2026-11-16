@@ -21,6 +21,61 @@ from .config import settings
 from .obs import download_from_obs, sign_url, sign_url_autodelete, schedule_delete, upload_to_obs, obs_key
 
 
+def resize_image(
+    src: Path,
+    out: Path,
+    width: int = 0,
+    height: int = 0,
+    max_length: int = 0,
+    percent: int = 0,
+    fmt: str = "",
+) -> dict[str, Any]:
+    """独立图片缩放：按宽度/高度/最大边/百分比缩放一张图片。
+
+    优先级：max_length > percent > width/height。保持宽高比（-2 保证偶数）。
+    fmt 为空时保持原格式；指定时按扩展名选编码器（png→png, jpg/jpeg→mjpeg, webp→libwebp）。
+    返回 {"width","height","pix_fmt"} 或 {"error":...}。
+    """
+    # 构建 scale 表达式
+    if max_length > 0:
+        # 限定最大边，另一边按比例（用 min 防放大超过原尺寸由 ffmpeg 自行按表达式算）
+        vf = f"scale='if(gt(iw,ih),min({max_length},iw),-2)':'if(gt(iw,ih),-2,min({max_length},ih))':flags=lanczos"
+    elif percent > 0:
+        p = max(1, min(1000, percent)) / 100.0
+        vf = f"scale='trunc(iw*{p}/2)*2':'trunc(ih*{p}/2)*2':flags=lanczos"
+    elif width > 0 and height > 0:
+        vf = f"scale={width}:{height}:flags=lanczos"
+    elif width > 0:
+        vf = f"scale={width}:-2:flags=lanczos"
+    elif height > 0:
+        vf = f"scale=-2:{height}:flags=lanczos"
+    else:
+        return {"error": "未指定缩放尺寸（width/height/max_length/percent）。"}
+
+    args = ["-i", str(src), "-vf", vf]
+    ext = out.suffix.lower()
+    if fmt:
+        ext = "." + fmt.lstrip(".")
+    codec_args = {
+        ".png": ["-c:v", "png"],
+        ".jpg": ["-c:v", "mjpeg", "-q:v", "2"],
+        ".jpeg": ["-c:v", "mjpeg", "-q:v", "2"],
+        ".webp": ["-c:v", "libwebp", "-quality", "90"],
+    }.get(ext, [])
+    args += codec_args + ["-frames:v", "1", "-y", str(out)]
+    ok, msg = _run_ffmpeg(args, timeout=60)
+    if not ok or not out.exists():
+        return {"error": f"缩放失败: {msg[-200:]}"}
+
+    info = probe_metadata(out)
+    return {
+        "width": info.get("width"),
+        "height": info.get("height"),
+        "pix_fmt": info.get("pix_fmt"),
+        "bytes": out.stat().st_size,
+    }
+
+
 def _run_ffmpeg_progress(
     args: list[str], timeout: int, duration: float, on_pct
 ) -> tuple[bool, str]:

@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import shutil
+import tempfile
 import threading
 import uuid
 from collections import OrderedDict
@@ -23,6 +24,7 @@ from .llm import planner_label, request_llm_plan
 from .models import (
     AgentPlan,
     HealthResponse,
+    ImageResizeRequest,
     JobResponse,
     LocalPlanRequest,
     LocalPlanResponse,
@@ -32,7 +34,7 @@ from .models import (
     SessionRequest,
     SessionResponse,
 )
-from .obs import obs_key, sign_url, sign_url_autodelete, upload_to_obs
+from .obs import download_from_obs, obs_key, sign_url, sign_url_autodelete, upload_to_obs
 from .security import (
     SlidingWindowLimiter,
     issue_scoped_token,
@@ -41,7 +43,7 @@ from .security import (
     verify_scoped_token,
 )
 from .store import UploadStore, probe_video
-from .transcode_service import probe_metadata, transcode
+from .transcode_service import probe_metadata, resize_image, transcode
 
 app = FastAPI(
     title="靠谱的不靠谱工坊 Demo",
@@ -504,6 +506,47 @@ async def upload_video(
     _remember(upload_records, upload_id, media_info)
 
     return JSONResponse(content=media_info)
+
+
+@app.post("/api/image/resize")
+async def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
+    """独立图片缩放：从 OBS 下载已上传图片，按尺寸缩放后写回 OBS，返回短时签名下载链接。"""
+    _require_access(request)
+    if not (payload.width or payload.height or payload.max_length or payload.percent):
+        raise HTTPException(status_code=400, detail="请指定缩放尺寸（width/height/max_length/percent）。")
+
+    src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
+    with tempfile.TemporaryDirectory(prefix="img_resize_") as td:
+        tmp = Path(td)
+        src = download_from_obs(src_key, tmp / "src", bucket=settings.obs_bucket_upload)
+        if not src:
+            raise HTTPException(status_code=404, detail="源图片不存在或已过期。")
+        ext = (payload.fmt or src.suffix.lstrip(".") or "png").lower().lstrip(".")
+        if ext not in ("png", "jpg", "jpeg", "webp"):
+            ext = "png"
+        out_name = f"{Path(payload.filename).stem}_resized.{ext}"
+        out = tmp / out_name
+        info = resize_image(src, out, payload.width, payload.height,
+                            payload.max_length, payload.percent, fmt=ext)
+        if "error" in info:
+            raise HTTPException(status_code=422, detail=info["error"])
+
+        out_key = obs_key(payload.upload_id, out_name, "done")
+        if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
+            raise HTTPException(status_code=502, detail="缩放结果上传 OBS 失败。")
+
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    return JSONResponse(content={
+        "upload_id": payload.upload_id,
+        "filename": out_name,
+        "width": info.get("width"),
+        "height": info.get("height"),
+        "pix_fmt": info.get("pix_fmt"),
+        "bytes": info.get("bytes"),
+        "format": ext,
+        "download_url": url,
+        "obs_key": out_key,
+    })
 
 
 @app.get("/api/uploads/{upload_id}/content")

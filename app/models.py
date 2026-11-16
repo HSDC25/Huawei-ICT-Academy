@@ -42,6 +42,16 @@ class MediaInfo(BaseModel):
         return self
 
 
+class ImageResizeRequest(BaseModel):
+    upload_id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(default="image.png", max_length=255)
+    width: int = Field(default=0, ge=0, le=8192)
+    height: int = Field(default=0, ge=0, le=8192)
+    max_length: int = Field(default=0, ge=0, le=8192)
+    percent: int = Field(default=0, ge=0, le=1000)
+    fmt: str = Field(default="", max_length=8)
+
+
 class PlanRequest(BaseModel):
     prompt: str = Field(min_length=2, max_length=1200)
 
