@@ -10,6 +10,11 @@ from .models import ActionStep, AgentPlan, MediaInfo
 
 MPC_TOOLS = {
     "video.inspect",
+    "media.clip",
+    "media.highlight",
+    "media.gif",
+    "media.frames",
+    "media.resize",
     "mpc.transcode",
     "mpc.watermark",
     "mpc.thumbnail",
@@ -17,6 +22,11 @@ MPC_TOOLS = {
 }
 LOCAL_TOOLS = {
     "video.inspect",
+    "media.clip",
+    "media.highlight",
+    "media.gif",
+    "media.frames",
+    "media.resize",
     "local.transcode",
     "local.watermark",
     "local.thumbnail",
@@ -81,6 +91,27 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
     base_tool = tool.rsplit(".", 1)[-1]
     if base_tool == "inspect":
         return {}
+    if base_tool == "gif":
+        return {"fps": _number(source.get("fps", defaults.get("fps", 2)), 2, 0.1, 30),
+                "max_length": int(_number(source.get("max_length", defaults.get("max_length", 480)), 480, 64, 1920)),
+                "frames": int(_number(source.get("frames", defaults.get("frames", 12)), 12, 2, 60))}
+    if base_tool == "frames":
+        return {"count": int(_number(source.get("count", defaults.get("count", 12)), 12, 2, 120)),
+                "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg") else "png"}
+    if base_tool == "resize":
+        return {"width": int(_number(source.get("width", defaults.get("width", 640)), 640, 64, 8192)),
+                "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg","webp") else "png"}
+    if base_tool == "clip":
+        start = _number(source.get("start", defaults.get("start", 0)), 0, 0, 100000)
+        end = _number(source.get("end", defaults.get("end", 0)), 0, 0, 100000)
+        return {"start": start, "end": end,
+                "precise": bool(source.get("precise", defaults.get("precise", False)))}
+    if base_tool == "highlight":
+        return {
+            "interval": _number(source.get("interval", defaults.get("interval", 10)), 10, 1, 120),
+            "top_k": int(_number(source.get("top_k", defaults.get("top_k", 2)), 2, 1, 5)),
+            "instruction": str(source.get("instruction", defaults.get("instruction", "")))[:200],
+        }
     if base_tool == "transcode":
         resolution = source.get("resolution", defaults.get("resolution", "source"))
         raw_size = source.get("max_size_mb")

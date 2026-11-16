@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from .config import STATIC_DIR, settings
 from .executor import build_execution
-from .fallback import build_fallback_plan
+from .fallback import build_fallback_plan, _extract_clip_range
 from .llm import planner_label, request_llm_plan, request_vision_highlights
 from .models import (
     AgentPlan,
@@ -737,14 +737,26 @@ async def create_local_plan(
     media = payload.media
     plan: AgentPlan | None = None
     planner_reason: str | None = None
-    if settings.llm_configured:
+
+    # 片段操作（裁剪/高光）意图明确，优先用规则引擎生成 media.* 计划，
+    # 避免 LLM 忽略新工具而回退成普通截帧（核心卖点：一句话驱动片段操作）。
+    _pp = payload.prompt
+    _media_intent = bool(
+        _extract_clip_range(_pp, float(media.duration_seconds or 0))
+        or ("高光" in _pp or ("精彩" in _pp and "片段" in _pp) or "最精彩的" in _pp)
+        or any(kw in _pp for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图",
+                                    "逐帧截图", "逐帧导出", "拆成图片", "逐帧图片", "缩放图片", "图片缩放", "缩小图片", "放大图片"))
+    )
+    if _media_intent:
+        planner_reason = "检测到片段操作意图，使用规则引擎精确编排。"
+    elif settings.llm_configured:
         plan, planner_reason = await request_llm_plan(
             payload.prompt, media, mode="local"
         )
     else:
         planner_reason = "未配置 LLM_API_KEY；已使用本地规则计划。"
 
-    planner_mode = "llm" if plan is not None else "fallback"
+    planner_mode = "llm" if (plan is not None and not _media_intent) else "fallback"
     if plan is None:
         plan = build_fallback_plan(payload.prompt, media, mode="local")
 

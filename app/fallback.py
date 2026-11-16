@@ -196,6 +196,91 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         "未指定编码时默认使用 H.264 + MP4，优先保证微信与浏览器兼容性。",
     ]
 
+    # ── 视频片段操作（裁剪 / 高光）：作为独立主任务，优先于常规转码链 ──
+    clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
+    wants_highlight = ("高光" in compact or ("精彩" in compact and "片段" in compact) or "最精彩的" in compact)
+    if clip_range or wants_highlight:
+        if wants_highlight and not clip_range:
+            main_step = ActionStep(
+                id="highlight",
+                tool="media.highlight",
+                title="智能识别高光并裁剪",
+                description="抽取关键帧交由多模态模型识别高光时间窗，自动裁剪最精彩片段。",
+                params={"interval": 10, "top_k": 2,
+                        "instruction": "指出最精彩、最值得保留的片段。"},
+            )
+            title = "智能高光裁剪"
+        else:
+            s, e = clip_range
+            precise = "精确" in compact or "逐帧" in compact
+            main_step = ActionStep(
+                id="clip",
+                tool="media.clip",
+                title=f"裁剪片段 {s:g}-{e:g} 秒",
+                description=f"按用户指定的时间窗裁剪视频（{'精确重编码' if precise else '快速无损'}模式）。",
+                params={"start": s, "end": e, "precise": precise},
+            )
+            title = f"视频裁剪 {s:g}-{e:g} 秒"
+        return AgentPlan(
+            title=title,
+            summary=f"识别出片段操作意图，服务端 FFmpeg 将从 OBS 拉取源视频，{'识别高光' if wants_highlight and not clip_range else '按指定时间窗'}裁剪后传回 OBS。",
+            preset="clip",
+            confidence=0.86,
+            pipeline=[
+                ActionStep(id="inspect", tool="video.inspect", title="读取源视频",
+                           description="确认时长与 HDR 信息，用于裁剪范围校验。",
+                           params={"filename": media.filename,
+                                   "duration_seconds": media.duration_seconds}),
+                main_step,
+                ActionStep(id="report", tool=f"{tool_prefix}.report", title="生成处理报告",
+                           description="输出裁剪片段与时间窗信息。",
+                           params={"include": ["size", "duration", "screenshots"]}),
+            ],
+            warnings=[] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，裁剪需要已上传的视频。"],
+            assumptions=["裁剪基于已上传视频的时长范围，越界时间将自动收敛到视频末尾。"],
+        )
+
+    # ── 图片/动图生成（视频源 → GIF / 逐帧图集 / 首帧缩放图）──
+    _wants_gif = any(kw in compact for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图"))
+    _wants_frames = any(kw in compact for kw in ("逐帧截图", "逐帧导出", "拆成图片", "逐帧图片")) and "高光" not in compact
+    _wants_resize = any(kw in compact for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片")) or (
+        "缩放" in compact and "截图" not in compact and "转码" not in compact)
+    if _wants_gif or _wants_frames or _wants_resize:
+        if _wants_gif:
+            main_step = ActionStep(id="gif", tool="media.gif", title="视频转成 GIF 动图",
+                description="从视频均匀抽帧合成 GIF 动图。",
+                params={"fps": 2, "max_length": 480, "frames": 12})
+            title = "视频转 GIF 动图"
+        elif _wants_frames:
+            main_step = ActionStep(id="frames", tool="media.frames", title="视频逐帧导出图片",
+                description="将视频逐帧拆解为图片序列并打包。",
+                params={"count": 12, "fmt": "png"})
+            title = "视频逐帧图集"
+        else:
+            m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
+            w = int(m.group(1)) if m else 640
+            main_step = ActionStep(id="resize", tool="media.resize", title="提取并缩放图片",
+                description="提取视频代表帧并按需缩放输出图片。",
+                params={"width": w, "fmt": "png"})
+            title = "图片缩放"
+        return AgentPlan(
+            title=title,
+            summary=f"识别出图片/动图生成意图，服务端 FFmpeg 将从 OBS 拉取源视频，{title}后传回 OBS。",
+            preset="media",
+            confidence=0.82,
+            pipeline=[
+                ActionStep(id="inspect", tool="video.inspect", title="读取源视频",
+                           description="确认时长与尺寸，用于抽帧。",
+                           params={"filename": media.filename, "duration_seconds": media.duration_seconds}),
+                main_step,
+                ActionStep(id="report", tool=f"{tool_prefix}.report", title="生成处理报告",
+                           description="输出媒体文件与参数信息。",
+                           params={"include": ["size", "duration"]}),
+            ],
+            warnings=[] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"],
+            assumptions=["图片/动图基于已上传视频的代表帧生成。"],
+        )
+
     target_mb = _extract_target_mb(compact)
     shot_cfg = _extract_screenshot_config(compact)
     shot_count = shot_cfg["count"]

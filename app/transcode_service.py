@@ -922,6 +922,11 @@ def transcode(
     transcode_step = next((s for s in pipeline if s.get("tool", "").endswith(".transcode")), None)
     watermark_step = next((s for s in pipeline if s.get("tool", "").endswith(".watermark")), None)
     thumbnail_step = next((s for s in pipeline if s.get("tool", "").endswith(".thumbnail")), None)
+    clip_step = next((s for s in pipeline if s.get("tool", "") == "media.clip"), None)
+    highlight_step = next((s for s in pipeline if s.get("tool", "") == "media.highlight"), None)
+    gif_step = next((s for s in pipeline if s.get("tool", "") == "media.gif"), None)
+    frames_step = next((s for s in pipeline if s.get("tool", "") == "media.frames"), None)
+    resize_step = next((s for s in pipeline if s.get("tool", "") == "media.resize"), None)
 
     target_mb = float(transcode_step["params"]["max_size_mb"]) if (transcode_step and transcode_step.get("params", {}).get("max_size_mb")) else None
     duration = float(media.get("duration_seconds") or 0)
@@ -1023,10 +1028,133 @@ def transcode(
                     watermark_path = None
 
         report(16, "生成水印")
+        stem = Path(filename).stem or "video"
+
+        # ── 媒体片段操作（裁剪 / 高光）：作为主输出，跳过常规转码 ──
+        media_op = None
+        if clip_step:
+            cp = clip_step.get("params", {})
+            s = float(cp.get("start", 0) or 0)
+            e = float(cp.get("end", 0) or 0)
+            if e <= 0 and duration > 0:
+                e = duration
+            if total_duration_hint := (meta.get("duration_seconds") or 0):
+                e = min(e, float(total_duration_hint))
+            media_op = ("clip", {"start": s, "end": e,
+                                 "precise": bool(cp.get("precise", False))})
+            result["clip_range"] = {"start": s, "end": e}
+        elif highlight_step:
+            hp = highlight_step.get("params", {})
+            interval = float(hp.get("interval", 10) or 10)
+            top_k = int(hp.get("top_k", 2) or 2)
+            instruction = str(hp.get("instruction", "") or "")
+            # 抽帧 → 视觉模型选高光 → 取第一段裁剪
+            import base64 as _b64
+            frames_b64: list[tuple[float, str]] = []
+            total_d = float(meta.get("duration_seconds") or duration)
+            n = min(30, max(1, int(total_d / interval)))
+            samp_dir = tmp / "hl_samples"; samp_dir.mkdir(parents=True, exist_ok=True)
+            for i in range(n):
+                t = min(max(0.0, total_d - 0.1), i * interval)
+                fp = samp_dir / f"s_{i:03d}.jpg"
+                rr = subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                     "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", str(fp)],
+                                    capture_output=True, timeout=60)
+                if fp.exists():
+                    frames_b64.append((round(t, 2), _b64.b64encode(fp.read_bytes()).decode()))
+            if frames_b64:
+                from .llm import request_vision_highlights
+                hls, herr = request_vision_highlights(frames_b64, settings, instruction)
+                if hls:
+                    best = hls[0]
+                    bs = max(0.0, float(best["start"])); be = min(total_d, float(best["end"]))
+                    if be > bs:
+                        media_op = ("clip", {"start": bs, "end": be, "precise": False})
+                        result["highlight"] = best
+                        result["clip_range"] = {"start": bs, "end": be}
+                    else:
+                        result["warnings"] = result.get("warnings", []) + [f"高光时间窗无效: {herr}"]
+                else:
+                    result["warnings"] = result.get("warnings", []) + [f"高光识别失败: {herr}"]
+            else:
+                result["warnings"] = result.get("warnings", []) + ["高光抽帧失败。"]
+
         # 3. 仅在有转码或水印需求时才重编码；仅截帧/报告则直接复用源文件，绝不压缩
         needs_video_encode = bool(watermark_step) or bool(transcode_step)
-        stem = Path(filename).stem or "video"
-        if needs_video_encode:
+        if media_op:
+            needs_video_encode = True  # 让输出走编码/上传分支，但下方用 clip 替代常规 ffmpeg
+        # 图片/动图生成（视频源 → GIF / 逐帧 ZIP / 首帧缩放图）
+        media_artifact = None
+        if (gif_step or frames_step or resize_step) and not (watermark_step or transcode_step):
+            needs_video_encode = True
+            out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
+            if gif_step:
+                gp = gif_step.get("params", {})
+                n = int(gp.get("frames", 12) or 12)
+                fps = float(gp.get("fps", 2) or 2)
+                ml = int(gp.get("max_length", 480) or 480)
+                seq = out_dir / "gifseq"; seq.mkdir(parents=True, exist_ok=True)
+                for i in range(n):
+                    t = min(max(0.0, duration - 0.1), i * max(0.1, n and duration / n))
+                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                    "-frames:v", "1", str(seq / f"{i:05d}.png")], capture_output=True, timeout=60)
+                imgs = sorted(seq.glob("*.png"))
+                output_filename = f"{stem}.gif"
+                output_path = out_dir / output_filename
+                gi = build_gif(imgs, output_path, fps=fps, max_length=ml)
+                if "error" in gi:
+                    result["status"] = "failed"; result["error"] = gi["error"]; return result
+                media_artifact = "gif"
+            elif frames_step:
+                fp_ = frames_step.get("params", {})
+                cnt = int(fp_.get("count", 12) or 12)
+                fmt = str(fp_.get("fmt", "png") or "png")
+                seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
+                for i in range(cnt):
+                    t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
+                    ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
+                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                    "-frames:v", "1", str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
+                import zipfile as _zf
+                output_filename = f"{stem}_frames.zip"
+                output_path = out_dir / output_filename
+                with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
+                    for f in sorted(seq2.glob(f"frame_*.{fmt}")):
+                        z.write(f, f.name)
+                media_artifact = "frames"
+            else:  # resize
+                rp = resize_step.get("params", {})
+                rw = int(rp.get("width", 640) or 640)
+                rfmt = str(rp.get("fmt", "png") or "png")
+                frame = out_dir / f"source.{rfmt}"
+                subprocess.run([settings.ffmpeg_path, "-y", "-ss", "0", "-i", str(source_path),
+                                "-frames:v", "1", str(frame)], capture_output=True, timeout=60)
+                output_filename = f"{stem}_scaled.{rfmt}"
+                output_path = out_dir / output_filename
+                ri = resize_image(frame, output_path, width=rw, fmt=rfmt)
+                if "error" in ri:
+                    result["status"] = "failed"; result["error"] = ri["error"]; return result
+                media_artifact = "resize"
+            output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 3)
+            frames_source = source_path
+            result["media_artifact"] = media_artifact
+            report(70, f"{media_artifact} 生成完成")
+
+        if media_op and needs_video_encode and not (watermark_step or transcode_step) and not media_artifact:
+            # 无常规转码需求：直接裁剪生成主输出
+            output_filename = f"{stem}_clip.mp4"
+            output_path = tmp / "output" / output_filename
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            ci = clip_video(source_path, output_path, media_op[1]["start"], end=media_op[1]["end"],
+                            precise=media_op[1]["precise"], is_hdr=is_hdr, color_meta=meta)
+            if "error" in ci:
+                result["status"] = "failed"
+                result["error"] = ci["error"]
+                return result
+            output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
+            frames_source = output_path  # 从裁剪结果截帧
+            report(70, "片段裁剪完成")
+        elif needs_video_encode and not media_artifact:
             suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
             output_filename = f"{stem}{suffix}.mp4"
             output_path = tmp / "output" / output_filename
@@ -1069,7 +1197,7 @@ def transcode(
                 return result
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
-        else:
+        elif not media_artifact:
             output_filename = Path(filename).name
             output_path = source_path
             output_size_mb = round(source_size_mb, 2)

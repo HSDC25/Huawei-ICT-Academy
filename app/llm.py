@@ -24,6 +24,9 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 
 可用工具（只能使用以下工具）：
 1. video.inspect：读取源视频时长、尺寸、编码和体积。必须作为第一步。
+   media.clip：按时间裁剪片段，参数 start(秒)、end(秒)、precise(布尔，是否精确重编码)。用户说"裁剪第X到第Y秒"时用。
+   media.highlight：智能识别高光并裁剪，参数 interval(抽帧间隔秒)、top_k(段数)、instruction。用户说"剪出精彩片段/高光"时用。
+   片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
 2. mpc.transcode：转码。参数：max_size_mb(1-4096)、container 固定 mp4、codec 固定 h264、
    resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。可压缩视频。
 3. mpc.watermark：水印。参数：text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
@@ -76,6 +79,9 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 
 可用工具：
 1. video.inspect：确认视频元数据，必须第一步。
+   media.clip：按时间裁剪片段，参数 start(秒)、end(秒)、precise(布尔)。用户说"裁剪第X到第Y秒"时用。
+   media.highlight：智能识别高光并裁剪，参数 interval、top_k、instruction。用户说"剪出精彩片段/高光"时用。
+   片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
 2. local.transcode：服务端转码，参数 max_size_mb(1-4096)、container 固定 mp4、（仅当用户明确提出体积/压缩要求时才设置 max_size_mb；用户未提体积则省略此参数表示不压缩）
    codec 固定 h264、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
 3. local.watermark：水印，参数 text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、

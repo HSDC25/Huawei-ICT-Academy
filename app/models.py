@@ -6,6 +6,11 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 ToolName = Literal[
     "video.inspect",
+    "media.clip",
+    "media.highlight",
+    "media.gif",
+    "media.frames",
+    "media.resize",
     "mpc.transcode",
     "mpc.watermark",
     "mpc.thumbnail",
