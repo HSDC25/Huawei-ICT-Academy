@@ -518,7 +518,7 @@ def _extract_thumbnails(
                 # 同帧号同 stem → result.frames 自动带 jpg_url → 前端 <picture> 回退。
                 # 用户下载到本机双击时，Windows 照片 / macOS 预览 / 手机相册一定能打开。
                 sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
-                sdr_vf = _build_tonemap_filter(color_meta) + f",{scale_vf}"
+                sdr_vf = _build_tonemap_filter(color_meta) + f",hqdn3d=8:6:12:9,{scale_vf}"
                 sdr_args = ["-ss", f"{point:.2f}", "-i", str(video_path),
                             "-frames:v", "1", "-vf", sdr_vf, "-q:v", "2",
                             "-y", str(sdr_fp)]
@@ -531,7 +531,7 @@ def _extract_thumbnails(
             elif is_hdr:
                 # 默认路径：HDR 源只出 SDR JPEG（tone map 一次），不产出 HDR 主文件
                 sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
-                sdr_vf = _build_tonemap_filter(color_meta) + f",{scale_vf}"
+                sdr_vf = _build_tonemap_filter(color_meta) + f",hqdn3d=8:6:12:9,{scale_vf}"
                 sdr_args = ["-ss", f"{point:.2f}", "-i", str(video_path),
                             "-frames:v", "1", "-vf", sdr_vf, "-q:v", "2",
                             "-y", str(sdr_fp)]
@@ -574,7 +574,8 @@ def _extract_thumbnails(
     vf = f"{fps_filter},{scale_vf}" if fps_filter else scale_vf
 
     # 批量输出（逐帧 / fps / interval / complete）
-    # 默认（want_hdr=False）：只出 SDR JPEG 序列（一次 tone map），任何设备都能打开。
+    # 默认（want_hdr=False）：只出 SDR JPEG 序列（一次 tone map + hqdn3d 降噪），任何设备都能打开。
+    # 降噪只加在截图链：提亮会放大暗部噪点（实测噪点指标 6.65->21.20），主视频链路不加。
     # want_hdr=True：HDR 主文件 JXL 序列 + 前 N 帧 SDR JPEG 兜底（供 <picture> 回退）。
     # 硬编码上限：complete 模式最多 FRAME_HARD_LIMIT 帧，避免 GB 级 ZIP。
     # 均加 -fps_mode passthrough 对齐 VFR，避免默认 CFR 补帧/丢帧（文档 §10.3/§11.9）。
@@ -603,7 +604,7 @@ def _extract_thumbnails(
             print(f"[Frames]   jxl FAILED: {err[:120]}")
 
         # 2) SDR JPEG 兜底（一次 tone map；只生成前 N 帧，用于预览回退）
-        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",{scale_vf}"
+        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",hqdn3d=8:6:12:9,{scale_vf}"
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
                     "-f", "image2", "-frames:v", str(FRAME_PREVIEW_LIMIT),
@@ -617,7 +618,7 @@ def _extract_thumbnails(
             print(f"[Frames]   jpg fallback FAILED: {err[:120]}")
     elif is_hdr:
         # 默认路径：HDR 源只出 SDR JPEG 序列（tone map 一次），不产出 HDR 主文件
-        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",{scale_vf}"
+        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",hqdn3d=8:6:12:9,{scale_vf}"
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
                     "-f", "image2", "-q:v", "2"]

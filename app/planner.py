@@ -115,7 +115,7 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
             "mode": mode,
             "fps_value": float(fps_value),
             "format": fmt,
-            "max_length": int(_number(source.get("max_length"), float(defaults.get("max_length", 960)), 240, 4096)),
+            "max_length": int(_number(source.get("max_length"), float(defaults.get("max_length", 1920)), 240, 4096)),
         }
     if base_tool == "report":
         include = source.get("include", defaults.get("include", ["size", "compression", "duration"]))

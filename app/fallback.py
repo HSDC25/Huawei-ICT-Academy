@@ -234,7 +234,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                     "mode": shot_cfg["mode"],
                     "fps_value": shot_cfg["fps_value"],
                     "format": "jpg",
-                    "max_length": 960,
+                    "max_length": 1920,
                 },
             )
         )
