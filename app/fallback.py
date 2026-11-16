@@ -118,6 +118,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     local_mode = mode == "local"
     tool_prefix = "local" if local_mode else "mpc"
     compact = re.sub(r"\s+", " ", prompt).strip()
+    compact_lower = compact.lower()
     warnings: list[str] = []
 
     # 统一使用服务端 FFmpeg + OBS 的描述
@@ -243,7 +244,13 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                     "count": shot_count,
                     "mode": shot_cfg["mode"],
                     "fps_value": shot_cfg["fps_value"],
-                    "format": "jpg",
+                    "format": "hdr" if any(
+                        kw in compact_lower for kw in (
+                            "hdr 截图", "hdr截图", "hdr 截帧", "hdr截帧",
+                            "保留 hdr", "hdr 原样", "hdr原样",
+                            "avif", "jxl", "10bit 截", "10-bit 截",
+                        )
+                    ) else "jpg",
                     "max_length": 1920,
                 },
             )

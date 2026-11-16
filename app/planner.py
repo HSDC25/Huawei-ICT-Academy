@@ -227,6 +227,18 @@ def normalize_plan(
     preset = _safe_text(candidate.get("preset"), fallback.preset, 24)
     confidence = _number(candidate.get("confidence"), fallback.confidence, 0, 1)
 
+    # HDR 截图意图覆盖：prompt 含 HDR/AVIF/JXL 截图关键词时，
+    # 强制 thumbnail format=hdr（LLM 可能不知道 HDR 格式选项，返回了 jpg）
+    prompt_lower = prompt.lower()
+    if any(kw in prompt_lower for kw in (
+        "hdr 截图", "hdr截图", "hdr 截帧", "hdr截帧",
+        "保留 hdr", "hdr 原样", "hdr原样",
+        "avif 截", "jxl 截", "avif截", "jxl截",
+    )):
+        for step in middle:
+            if step.tool.endswith(".thumbnail"):
+                step.params["format"] = "hdr"
+
     return AgentPlan(
         title=title,
         summary=summary,
