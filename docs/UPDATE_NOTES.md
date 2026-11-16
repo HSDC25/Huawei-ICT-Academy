@@ -59,3 +59,17 @@
 - **自动 HTTPS**：`Caddyfile` 站点地址改为 `{$APP_ADDR::8080}`。生产部署设 `APP_ADDR=your.domain.com`，Caddy 自动申请并续期 Let's Encrypt 证书；沙箱内则用 DevBridge 隧道把 `:8080` 暴露为 HTTPS。
 - **可迁移启动**：`scripts/start_all.sh` 以脚本所在目录为项目根，自动选择解释器（venv/uv/python3），一键拉起 uvicorn + Caddy，不再硬编码 `/workspace/yanlian`、`python3.14` 等旧路径。
 - 已验证：经 Caddy `:8080` 的整链路（首页/静态/上传/规划/转码/下载）全部通过。
+
+## 9. 逐帧截图口径反转：默认只出 SDR JPEG
+- **默认输出改成 SDR JPEG**：HDR 源只做一次 tone map 到 BT.709，不再默认产出 HDR 主文件。
+  用户明确要 HDR 图片时，在计划里指定 `thumbnail.params.format = "hdr"` 才额外产出 10-bit AVIF/JXL
+  （保留 BT.2020 + HLG 基础层，显式丢弃逐帧 CUVA 005.1 动态元数据）。
+- **原因**：真 4K Vivid 片源实测，双轨（JXL + JPG）全片 8154 帧外推约 2811.6MB、单轨 363MB，
+  相差 7.7 倍；JPEG/JXL 本身已压缩，ZIP deflate 压缩率仅 100.0~100.3%，压不下来。
+- **tone map 修正**：旧链 `npl=600 + hable:desat=2` 会把画面压暗约 60%（luma 均值 34.1、
+  83.6% 像素亮度 <40）。改为 `npl=100 + mobius:param=0.3:desat=0`，同帧提亮 2.4~2.65 倍，
+  p90 = 114.7 不炸白。
+- **画质修正**：截图默认长边 960 -> 1920（4K 缩 540p 太软）；截图链加 `hqdn3d=8:6:12:9`
+  温和降噪（噪点 -6.7%，细节 -5.0%）。降噪只作用于截图，主视频不降噪。
+- **新增上限**：`complete` 逐帧最多 `FRAME_HARD_LIMIT = 300` 帧，避免 GB 级 ZIP 与超长编码。
+- 相关提交：`379db32b`（默认 SDR + tone map 修正）、`3b6229e3`（1920 + 降噪）。

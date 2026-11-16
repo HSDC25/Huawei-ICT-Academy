@@ -172,24 +172,37 @@ def build_video_args(meta, preserve_hdr=True, watermark_vf="", bitrate=None):
 
 ---
 
-## 7. 截图例外：SDR JPEG 才 tone map；HDR 截图直出 10-bit（不做 tone map）
+## 7. 截图：默认只出 SDR JPEG（tone map 一次）；HDR 静态图按需直出 10-bit
 
-若截图目标是 **8-bit SDR JPEG**，HLG 直写会发白，必须走下面的 tone map 链；若目标是 **HDR 静态图（10-bit AVIF/JXL）**，则直出、不做 tone map，CICP 原样保留 BT.2020 + HLG。**主视频不转；仅 SDR 截图才转**：
+默认目标是 **8-bit SDR JPEG**：HLG 直写会发白，必须走下面的 tone map 链。只有用户明确要 HDR 图片时（计划层 `thumbnail.params.format = "hdr"`），才额外产出 **HDR 静态图（10-bit AVIF/JXL）**——直出、不做 tone map，CICP 原样保留 BT.2020 + HLG。**主视频不转；仅 SDR 截图才转**。默认单轨而不双轨的原因见 §7.1：双轨全片体积约是单轨的 7.7 倍。
 
 ```bash
 ffmpeg -y -ss {t} -i input.mp4 -frames:v 1 \
   -vf "zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:t=linear:npl=100,\
-format=gbrpf32le,tonemap=tonemap=hable:desat=2,\
-zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p" \
+format=gbrpf32le,tonemap=tonemap=mobius:param=0.3:desat=0,\
+zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p,\
+hqdn3d=8:6:12:9,scale='min(1920,iw)':-2:flags=lanczos" \
   -q:v 2 frame.jpg
 ```
 
 - `tonemap` **只接受单精度浮点**（`gbrpf32le/gbrapf32le`），必须在 `zscale=t=linear` 后插 `format=gbrpf32le`——旧链缺这个是真 bug。
-- `hable` 偏暗保细节，`mobius` 更均衡，可按片源切换；`desat` 默认即 2。
+- 算法与参数：`npl=100` + `tonemap=mobius:param=0.3:desat=0`。`hable` 在 HLG 链上等于压两次（HLG 已被 zscale 按 OOTF 线性化），实测真 Vivid 片源下 luma 均值只有 34.1、83.6% 像素亮度 <40，已弃用；`desat=0` 保饱和（默认 2 会掉色）。换算法后同帧提亮 2.4~2.65 倍，p90 = 114.7 不炸白。
 - 需要“保留 HDR 的截图素材”：额外导出 **16bit PNG**（不 tonemap，保留 bt2020/PQ/HLG 标签）：
   `... -vf "scale='min(1920,iw)':-2:flags=lanczos" -pix_fmt rgb48be frame_hdr.png`
-- ZIP 内建议同时给 `*.jpg`（SDR 预览）+ `*_hdr.png`（16bit）。
-- `max_length` 用计划值：`scale='min(<N>,iw)':-2`。
+- ZIP 内默认只给 `*.jpg`（SDR）；用户明确要 HDR 图片时再额外给 `*.jxl` / `*.avif`。双轨全片 8154 帧实测外推约 2811.6MB（单轨 363MB），且 JPEG/JXL 已是压缩格式，ZIP deflate 压缩率只有 100.0~100.3%，压不下来。
+- `max_length` 默认 1920（`scale='min(<N>,iw)':-2:flags=lanczos`）；默认 960 时 4K 片源缩到 540p 会明显发软。`complete` 模式另有 `FRAME_HARD_LIMIT = 300` 帧硬上限，防止 GB 级 ZIP 与超长编码。
+
+### 7.1 为什么默认单轨（2026-11-15 实测）
+
+真 Vivid 片源（3840x2160 yuv420p10le，8154 帧）取 30 帧样本量三套产物：仅 JXL 30 文件 1364.4KB、
+现状（JXL + 前 6 帧 JPG 共 36 文件）3173.5KB、双轨全量（60 文件）10592.3KB；三种 ZIP 的 deflate
+压缩率分别 100.3% / 100.1% / 100.0%。按均值外推全片：仅 JXL 361.2MB、现状 363.0MB、双轨 2811.6MB。
+每帧 SDR JPG 比 JXL 大约 6.8 倍，所以默认只留 SDR；HDR 主文件改成按需开关。
+
+降噪参数：暗区高频能量在 tone map 提亮后从 6.65 升到 21.20；`hqdn3d=8:6:12:9` 降到 16.08
+（-6.7%）同时细节只掉 5.0%（15.73 -> 14.94），是实测最平衡的一档。`nlmeans` 更干净但吃细节，
+`hqdn3d=16` 细节掉得更多，均不采用。降噪只挂在截图链，主视频不降噪。
+
 
 ---
 
