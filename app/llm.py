@@ -253,3 +253,69 @@ def planner_label(mode: str, provider: str = "LongCat") -> str:
 
 # 兼容旧导入；新代码使用 request_llm_plan。
 request_maas_plan = request_llm_plan
+
+def request_vision_highlights(
+    frames: list[tuple[float, str]],
+    settings_obj,
+    instruction: str = "",
+) -> tuple[list[dict], str]:
+    """用多模态模型从抽帧中识别高光时间窗。
+
+    frames: [(时间戳秒, base64 图片), ...]
+    返回: ([{"start":秒,"end":秒,"reason":说明}, ...], 错误或空串)
+    实测注意：deepseek-v4.1-flash 默认开深度思考，reasoning 占输出额度，max_tokens 需给足。
+    """
+    if not settings_obj.llm_configured:
+        return [], "未配置 LLM_API_KEY。"
+    if not frames:
+        return [], "没有抽帧图片。"
+
+    instruction = instruction or "指出视频里最精彩、最值得保留的片段。"
+    content: list[dict] = [{
+        "type": "text",
+        "text": (
+            "以下是按固定时间间隔从一段视频中抽取的画面，每张图前标注了它对应的时间（秒）。"
+            f"请{instruction}\n"
+            "只输出 JSON：{\"highlights\":[{\"start\":开始秒,\"end\":结束秒,\"reason\":\"简短理由\"}]}。"
+            "start/end 必须是数字且在视频时长内，最多给 3 段。"
+        ),
+    }]
+    for t, b64 in frames:
+        content.append({"type": "text", "text": f"【时间 {t:g} 秒】"})
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+
+    payload = {
+        "model": settings_obj.llm_model,
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": 2000,  # 深度思考 reasoning 会占额度，实测 200 不够
+    }
+    headers = {
+        "Authorization": f"Bearer {settings_obj.llm_api_key}",
+        "Content-Type": "application/json",
+    }
+    url = f"{settings_obj.llm_base_url}/chat/completions"
+    try:
+        resp = httpx.post(url, headers=headers, json=payload,
+                          timeout=httpx.Timeout(settings_obj.llm_timeout_seconds + 30, connect=10.0))
+        if resp.status_code != 200:
+            return [], f"视觉模型返回 HTTP {resp.status_code}。"
+        msg = resp.json()["choices"][0]["message"]
+        content_text = msg.get("content") or ""
+        raw = extract_json_object(content_text)
+        if not raw:
+            return [], "视觉模型未返回有效 JSON。"
+        highlights = raw.get("highlights") if isinstance(raw, dict) else None
+        if not isinstance(highlights, list):
+            return [], "视觉模型返回格式不符合预期。"
+        out: list[dict] = []
+        for h in highlights[:3]:
+            try:
+                s = float(h.get("start")); e = float(h.get("end"))
+            except (TypeError, ValueError):
+                continue
+            if e <= s:
+                e = s + 5
+            out.append({"start": s, "end": e, "reason": str(h.get("reason", ""))[:120]})
+        return out, ""
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        return [], f"视觉模型调用失败: {type(exc).__name__}。"

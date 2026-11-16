@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import secrets
 import shutil
+import subprocess
 import tempfile
+import zipfile
 import threading
 import uuid
 from collections import OrderedDict
@@ -20,11 +23,15 @@ from pydantic import BaseModel
 from .config import STATIC_DIR, settings
 from .executor import build_execution
 from .fallback import build_fallback_plan
-from .llm import planner_label, request_llm_plan
+from .llm import planner_label, request_llm_plan, request_vision_highlights
 from .models import (
     AgentPlan,
     HealthResponse,
     ImageResizeRequest,
+    GifBuildRequest,
+    GifFramesRequest,
+    ClipRequest,
+    HighlightRequest,
     JobResponse,
     LocalPlanRequest,
     LocalPlanResponse,
@@ -43,7 +50,7 @@ from .security import (
     verify_scoped_token,
 )
 from .store import UploadStore, probe_video
-from .transcode_service import probe_metadata, resize_image, transcode
+from .transcode_service import build_gif, clip_video, extract_gif_frames, probe_metadata, resize_image, transcode
 
 app = FastAPI(
     title="靠谱的不靠谱工坊 Demo",
@@ -547,6 +554,153 @@ async def image_resize(payload: ImageResizeRequest, request: Request) -> Respons
         "download_url": url,
         "obs_key": out_key,
     })
+
+
+@app.post("/api/media/gif")
+async def media_build_gif(payload: GifBuildRequest, request: Request) -> Response:
+    """多张图片（按 upload_ids 顺序）合成 GIF。"""
+    _require_access(request)
+    with tempfile.TemporaryDirectory(prefix="gif_build_") as td:
+        tmp = Path(td)
+        imgs: list[Path] = []
+        for i, uid in enumerate(payload.upload_ids):
+            fn = payload.filenames[i] if i < len(payload.filenames) else payload.filename
+            src = download_from_obs(obs_key(uid, Path(fn).name, "input"), tmp / "src", bucket=settings.obs_bucket_upload)
+            if not src:
+                raise HTTPException(status_code=404, detail=f"第 {i+1} 张图片不存在或已过期。")
+            # 统一按序命名（build_gif 读 %05d.png）
+            dst = tmp / f"{i:05d}.png"
+            norm = resize_image(src, dst, max_length=payload.max_length, fmt="png")
+            if "error" in norm:
+                raise HTTPException(status_code=422, detail=f"第 {i+1} 张图片处理失败: {norm['error']}")
+            imgs.append(dst)
+        out = tmp / "animation.gif"
+        info = build_gif(imgs, out, fps=payload.fps, loop=payload.loop, max_length=payload.max_length)
+        if "error" in info:
+            raise HTTPException(status_code=422, detail=info["error"])
+        out_key = obs_key(payload.upload_ids[0], "animation.gif", "done")
+        if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
+            raise HTTPException(status_code=502, detail="GIF 上传 OBS 失败。")
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    return JSONResponse(content={"obs_key": out_key, "download_url": url,
+                                 "width": info.get("width"), "height": info.get("height"),
+                                 "bytes": info.get("bytes"), "frames": len(imgs)})
+
+
+@app.post("/api/media/gif/frames")
+async def media_gif_frames(payload: GifFramesRequest, request: Request) -> Response:
+    """GIF 逐帧拆解，打包 ZIP 返回。"""
+    _require_access(request)
+    with tempfile.TemporaryDirectory(prefix="gif_frames_") as td:
+        tmp = Path(td)
+        src = download_from_obs(obs_key(payload.upload_id, payload.filename, "input"), tmp / "src", bucket=settings.obs_bucket_upload)
+        if not src:
+            raise HTTPException(status_code=404, detail="GIF 不存在或已过期。")
+        fd = tmp / "frames"
+        info = extract_gif_frames(src, fd, fmt=payload.fmt)
+        if "error" in info:
+            raise HTTPException(status_code=422, detail=info["error"])
+        zip_path = tmp / "gif_frames.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for f in info["paths"]:
+                zf.write(f, f.name)
+        out_key = obs_key(payload.upload_id, "gif_frames.zip", "done")
+        if not upload_to_obs(zip_path, out_key, bucket=settings.obs_bucket_done):
+            raise HTTPException(status_code=502, detail="逐帧 ZIP 上传 OBS 失败。")
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    return JSONResponse(content={"obs_key": out_key, "download_url": url,
+                                 "frames": info["frames"], "format": info["format"]})
+
+
+@app.post("/api/media/clip")
+async def media_clip(payload: ClipRequest, request: Request) -> Response:
+    """按起止时间裁剪视频片段（方案A：用户直述时间）。"""
+    _require_access(request)
+    if not (payload.end > 0 or payload.duration > 0):
+        raise HTTPException(status_code=400, detail="请指定 end 或 duration。")
+    src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
+    with tempfile.TemporaryDirectory(prefix="clip_") as td:
+        tmp = Path(td)
+        src = download_from_obs(src_key, tmp / "src", bucket=settings.obs_bucket_upload)
+        if not src:
+            raise HTTPException(status_code=404, detail="源视频不存在或已过期。")
+        meta = probe_metadata(src)
+        end = payload.end
+        if end <= 0:
+            end = payload.start + payload.duration
+        # 越界 clamp
+        total = meta.get("duration_seconds") or end
+        if total > 0:
+            end = min(end, float(total))
+        if end <= payload.start:
+            raise HTTPException(status_code=400, detail="裁剪时间超出视频范围。")
+        out = tmp / "clip.mp4"
+        info = clip_video(src, out, payload.start, end=end, precise=payload.precise,
+                          is_hdr=bool(meta.get("is_hdr")), color_meta=meta)
+        if "error" in info:
+            raise HTTPException(status_code=422, detail=info["error"])
+        out_key = obs_key(payload.upload_id, "clip.mp4", "done")
+        if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
+            raise HTTPException(status_code=502, detail="裁剪结果上传 OBS 失败。")
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    return JSONResponse(content={"obs_key": out_key, "download_url": url,
+                                 "start": payload.start, "end": end, "precise": payload.precise,
+                                 "duration_seconds": info.get("duration_seconds"),
+                                 "is_hdr": info.get("is_hdr"), "bytes": info.get("bytes")})
+
+
+@app.post("/api/media/highlight")
+async def media_highlight(payload: HighlightRequest, request: Request) -> Response:
+    """LLM 识别高光片段并裁剪（方案B）。抽帧→多模态模型选时间窗→裁剪。"""
+    _require_access(request)
+    src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
+    with tempfile.TemporaryDirectory(prefix="highlight_") as td:
+        tmp = Path(td)
+        src = download_from_obs(src_key, tmp / "src", bucket=settings.obs_bucket_upload)
+        if not src:
+            raise HTTPException(status_code=404, detail="源视频不存在或已过期。")
+        meta = probe_metadata(src)
+        total = payload.duration or (meta.get("duration_seconds") or 0)
+        if total <= 0:
+            raise HTTPException(status_code=422, detail="无法确定视频时长，请传 duration。")
+        # 抽帧：最多 30 帧，间隔 interval
+        n = min(30, max(1, int(total / payload.interval)))
+        frames_b64: list[tuple[float, str]] = []
+        fd = tmp / "samples"; fd.mkdir(parents=True, exist_ok=True)
+        # 逐次 seek 抽帧（视频）
+        for i in range(n):
+            t = min(total - 0.1, i * payload.interval)
+            fp = fd / f"s_{i:03d}.jpg"
+            r = subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(src),
+                                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", str(fp)],
+                               capture_output=True, timeout=60)
+            if fp.exists():
+                frames_b64.append((round(t, 2), base64.b64encode(fp.read_bytes()).decode()))
+        if not frames_b64:
+            raise HTTPException(status_code=422, detail="抽帧失败。")
+        highlights, err = request_vision_highlights(frames_b64, settings, payload.instruction)
+        if err or not highlights:
+            raise HTTPException(status_code=502, detail=f"高光识别失败: {err or '无结果'}")
+
+        # 裁剪每段高光
+        results = []
+        for idx, h in enumerate(highlights):
+            s = max(0.0, h["start"]); e = min(total, h["end"])
+            if e <= s:
+                continue
+            out = tmp / f"highlight_{idx+1}.mp4"
+            ci = clip_video(src, out, s, end=e, precise=False,
+                            is_hdr=bool(meta.get("is_hdr")), color_meta=meta)
+            if "error" in ci:
+                continue
+            out_key = obs_key(payload.upload_id, f"highlight_{idx+1}.mp4", "done")
+            if upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
+                results.append({"start": s, "end": e, "reason": h.get("reason", ""),
+                                "download_url": sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or "",
+                                "obs_key": out_key, "bytes": ci.get("bytes")})
+        if not results:
+            raise HTTPException(status_code=422, detail="高光裁剪未产出文件。")
+    return JSONResponse(content={"highlights": results, "frames_sampled": len(frames_b64)})
 
 
 @app.get("/api/uploads/{upload_id}/content")

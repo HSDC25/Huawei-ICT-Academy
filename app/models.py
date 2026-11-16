@@ -52,6 +52,39 @@ class ImageResizeRequest(BaseModel):
     fmt: str = Field(default="", max_length=8)
 
 
+class GifBuildRequest(BaseModel):
+    upload_ids: list[str] = Field(min_length=1, max_length=60)
+    filenames: list[str] = Field(default_factory=list, max_length=60)
+    filename: str = Field(default="frame.png", max_length=255)
+    fps: float = Field(default=2.0, ge=0.1, le=30)
+    loop: int = Field(default=0, ge=0, le=1000)
+    max_length: int = Field(default=640, ge=64, le=1920)
+
+
+class GifFramesRequest(BaseModel):
+    upload_id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(default="anim.gif", max_length=255)
+    fmt: str = Field(default="png", max_length=4)
+
+
+class ClipRequest(BaseModel):
+    upload_id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(default="video.mp4", max_length=255)
+    start: float = Field(default=0, ge=0, le=100000)
+    end: float = Field(default=0, ge=0, le=100000)
+    duration: float = Field(default=0, ge=0, le=100000)
+    precise: bool = Field(default=False)
+
+
+class HighlightRequest(BaseModel):
+    upload_id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(default="video.mp4", max_length=255)
+    duration: float = Field(default=0, ge=0, le=100000)
+    interval: float = Field(default=10, ge=1, le=120)
+    top_k: int = Field(default=2, ge=1, le=5)
+    instruction: str = Field(default="", max_length=200)
+
+
 class PlanRequest(BaseModel):
     prompt: str = Field(min_length=2, max_length=1200)
 

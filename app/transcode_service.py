@@ -21,6 +21,79 @@ from .config import settings
 from .obs import download_from_obs, sign_url, sign_url_autodelete, schedule_delete, upload_to_obs, obs_key
 
 
+def build_gif(
+    image_paths: list[Path], out: Path, fps: float = 2.0,
+    loop: int = 0, max_length: int = 640,
+) -> dict[str, Any]:
+    """多张图片合成 GIF（palettegen + paletteuse 两遍法）。输入图需已按序命名为 %05d.png。"""
+    if not image_paths:
+        return {"error": "没有输入图片。"}
+    scale = f"scale='min({max_length},iw)':-2:flags=lanczos"
+    cmd = [
+        "-framerate", str(fps), "-i", str(image_paths[0].parent / "%05d.png"),
+        "-filter_complex",
+        f"[0:v]split[a][b];[a]{scale},palettegen=stats_mode=diff[p];"
+        f"[b]{scale}[s];[s][p]paletteuse=dither=bayer[v]",
+        "-map", "[v]", "-loop", str(loop), "-y", str(out),
+    ]
+    ok, msg = _run_ffmpeg(cmd, timeout=120)
+    if not ok or not out.exists():
+        return {"error": f"GIF 合成失败: {msg[-250:]}"}
+    info = probe_metadata(out)
+    return {"width": info.get("width"), "height": info.get("height"), "bytes": out.stat().st_size}
+
+
+def extract_gif_frames(gif: Path, out_dir: Path, fmt: str = "png") -> dict[str, Any]:
+    """GIF 逐帧拆解。必须用 -fps_mode passthrough（-vsync 0 在 n9.0 拆出 0 帧）。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
+    pattern = str(out_dir / f"frame_%04d.{ext}")
+    args = ["-i", str(gif), "-fps_mode", "passthrough"]
+    if ext in ("jpg", "jpeg"):
+        args += ["-c:v", "mjpeg", "-q:v", "2"]
+    args += ["-y", pattern]
+    ok, msg = _run_ffmpeg(args, timeout=120)
+    if not ok:
+        return {"error": f"GIF 拆帧失败: {msg[-250:]}"}
+    frames = sorted(out_dir.glob(f"frame_*.{ext}"))
+    return {"frames": len(frames), "format": ext, "paths": frames}
+
+
+def clip_video(
+    src: Path, out: Path, start: float, end: float = 0, duration: float = 0,
+    precise: bool = False, is_hdr: bool = False, color_meta: dict | None = None,
+) -> dict[str, Any]:
+    """视频裁剪。start/end 秒或 start+duration。precise=True 重编码帧级精确（HDR 走 preserve_hdr）。"""
+    if end > 0:
+        dur = max(0.1, end - start)
+    elif duration > 0:
+        dur = duration
+    else:
+        return {"error": "需指定 end 或 duration。"}
+    if start < 0 or dur <= 0:
+        return {"error": "时间范围非法。"}
+    if precise:
+        args = _build_transcode_args(
+            src, out, None, dur, 0, None, "BottomRight", "",
+            (color_meta or {}).get("width", 0) or 640,
+            is_hdr=is_hdr, color_meta=color_meta, preserve_hdr=True, target_height=0,
+        )
+        args = ["-ss", f"{start:.3f}"] + args
+        idx = args.index("-y")
+        args = args[:idx] + ["-t", f"{dur:.3f}"] + args[idx:]
+    else:
+        args = ["-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+                "-c", "copy", "-avoid_negative_ts", "make_zero", "-y", str(out)]
+    ok, msg = _run_ffmpeg(args, timeout=900)
+    if not ok or not out.exists():
+        return {"error": f"裁剪失败: {msg[-250:]}"}
+    info = probe_metadata(out)
+    return {"width": info.get("width"), "height": info.get("height"),
+            "duration_seconds": info.get("duration_seconds"),
+            "is_hdr": info.get("is_hdr"), "color_transfer": info.get("color_transfer"),
+            "bytes": out.stat().st_size}
+
+
 def resize_image(
     src: Path,
     out: Path,

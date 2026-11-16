@@ -76,6 +76,46 @@ def _extract_resolution(prompt: str) -> str | None:
     return None
 
 
+def _extract_clip_range(prompt: str, duration: float = 0) -> tuple[float, float] | None:
+    """从需求中解析裁剪时间窗，返回 (start, end) 秒；无裁剪意图返回 None。
+
+    支持：第X到第Y秒 / X-Y秒 / 00:10-00:25 / 开头N秒到结尾M秒 / 从X秒开始持续N秒。
+    """
+    import re as _re
+    lo = prompt.lower()
+    has_clip = any(kw in prompt for kw in ("裁剪", "剪出", "剪下", "截取", "截一段", "剪切"))
+    if not has_clip:
+        return None
+
+    def tc(s: str) -> float:
+        s = s.strip()
+        if ":" in s:
+            parts = [float(x) for x in s.split(":")]
+            v = 0.0
+            for p in parts:
+                v = v * 60 + p
+            return v
+        return float(s)
+
+    # 时间码范围 00:10-00:25 或 00:10 到 00:25
+    m = _re.search(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:-|~|到|至|—)\s*(\d{1,2}:\d{2}(?::\d{2})?)", prompt)
+    if m:
+        return tc(m.group(1)), tc(m.group(2))
+    # 第X到第Y秒 / X-Y秒 / X到Y秒
+    m = _re.search(r"(?:第)?(\d+(?:\.\d+)?)\s*秒?\s*(?:-|~|到|至|—)\s*(?:第)?(\d+(?:\.\d+)?)\s*秒", prompt)
+    if m:
+        return float(m.group(1)), float(m.group(2))
+    # 开头N秒到结尾M秒
+    m = _re.search(r"开头\s*(\d+(?:\.\d+)?)\s*秒.*?结尾\s*(\d+(?:\.\d+)?)\s*秒", prompt)
+    if m and duration > 0:
+        return float(m.group(1)), max(float(m.group(1)) + 1, duration - float(m.group(2)))
+    # 从第X秒开始持续N秒
+    m = _re.search(r"从\s*(?:第)?(\d+(?:\.\d+)?)\s*秒.*?(?:持续|时长|剪)\s*(\d+(?:\.\d+)?)\s*秒", prompt)
+    if m:
+        s = float(m.group(1)); return s, s + float(m.group(2))
+    return None
+
+
 def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     """从需求中提取水印意图。
 
