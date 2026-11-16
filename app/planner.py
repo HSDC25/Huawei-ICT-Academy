@@ -24,6 +24,8 @@ LOCAL_TOOLS = {
 ALLOWED_TOOLS = MPC_TOOLS | LOCAL_TOOLS
 POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scroll"}
 RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
+# 截图产出格式：jpg（默认，8bit SDR，任何设备可打开）/ hdr（额外产出 10bit HDR 主文件）
+THUMB_FORMATS = {"jpg", "hdr"}
 
 
 def extract_json_object(text: str) -> dict[str, Any] | None:
@@ -104,11 +106,15 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         if mode not in ("count", "fps", "interval", "complete"):
             mode = "count"
         fps_value = _number(source.get("fps_value"), float(defaults.get("fps_value", 0)), 0, 120)
+        # 默认 jpg（8bit SDR）；只有用户明确要 HDR 图片时才切到 hdr
+        fmt = str(source.get("format", defaults.get("format", "jpg"))).strip().lower()
+        if fmt not in THUMB_FORMATS:
+            fmt = "hdr" if fmt in ("avif", "jxl", "hdr10", "hdr-jxl", "hdr-avif") else "jpg"
         return {
             "count": int(count),
             "mode": mode,
             "fps_value": float(fps_value),
-            "format": "jpg",
+            "format": fmt,
             "max_length": int(_number(source.get("max_length"), float(defaults.get("max_length", 960)), 240, 4096)),
         }
     if base_tool == "report":

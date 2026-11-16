@@ -87,6 +87,9 @@ HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 # 逐帧截图：单页预览展示的最大帧数（也是批量 HDR 生成 SDR JPEG 兜底的帧数）
 FRAME_PREVIEW_LIMIT = 6
+# complete 逐帧模式的硬上限：4K 全片 8154 帧纯 SDR JPEG 约 1GB 量级，
+# 不加限制会造成 GB 级 ZIP 与超长编码耗时（8C12G ARM 无 GPU）。
+FRAME_HARD_LIMIT = 300
 
 
 def _probe_dynamic_metadata(path: Path, sample_frames: int = 10) -> dict[str, Any]:
@@ -245,10 +248,16 @@ def _build_tonemap_filter(color_meta: dict | None = None) -> str:
     pin = _zscale_prim(cm.get("color_primaries") or "bt2020")
     min_ = _zscale_matrix(cm.get("color_space") or "bt2020nc")
     return (
-    # fix-6: npl=600（原100过低）、hable（原mobius:param=0.3过激进）、desat=0（原2去饱和过高）
-        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=600,"
+    # fix-7: 回退 fix-6 的 npl=600 / hable。实测真 HDR Vivid 片源
+    # (VID_20250802_220421) 下 Y 均值仅 34.1、83.6% 像素亮度 <40，明显偏暗：
+    # HLG 已被 zscale 线性化，再套 filmic(hable) 等于压两次，npl=600 又进一步压暗。
+    # 改为 npl=100 + mobius:param=0.3 + desat=0。实测三个时间点同帧对比均稳定提亮
+    # 2.4~2.65 倍（84.95s: 27.4->66.1、169.9s: 12.5->33.3、254.9s: 21.0->54.8），
+    # 高光 p90=114.7 不炸白、饱和度 0.703。验收按「同帧新旧对比 >=2x」，不用绝对阈值
+    # （绝对亮度随内容变化，暗场帧本身就只有十几）。
+        f"zscale=tin={tin}:pin={pin}:min={min_}:t=linear:npl=100,"
         "format=gbrpf32le,"
-        "tonemap=tonemap=hable:desat=0,"
+        "tonemap=tonemap=mobius:param=0.3:desat=0,"
         "zscale=p=bt709:t=bt709:m=bt709:r=tv,"
         "format=yuv420p"
     )
@@ -443,6 +452,7 @@ def _extract_thumbnails(
     count: int,
     duration: float,
     is_hdr: bool = False,
+    want_hdr: bool = False,
     max_length: int = 1920,
     color_meta: dict | None = None,
     mode: str = "count",
@@ -456,9 +466,13 @@ def _extract_thumbnails(
       "interval" — 按秒数截取（每 fps_value 秒一帧）
       "complete" — 截完整个视频每一帧
 
-    HDR 源：直出 AVIF + JXL（CICP 9/18/9，不做 tone map），并额外输出一份
-            tone map 后的 SDR JPEG 兜底；批量模式只给前 FRAME_PREVIEW_LIMIT 帧，
-            count 模式逐帧都给。SDR 源：输出 JPG。
+    is_hdr   : 源片是否 HDR —— 决定 SDR 输出前是否必须 tone map。
+    want_hdr : 是否额外产出 HDR 主文件（AVIF/JXL）。默认 False，只出 SDR JPEG；
+               由计划层 mpc.thumbnail.params.format = "hdr" 打开。
+               HDR 源 + want_hdr：AVIF+JXL（CICP 9/18/9，不做 tone map）+
+               一份 tone map 后的 SDR JPEG 兜底；批量只给前 FRAME_PREVIEW_LIMIT 帧。
+               HDR 源 + 不要 HDR：只出 tone map 后的 SDR JPEG（任何设备都能打开）。
+    SDR 源：输出 JPG。
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     frames: list[Path] = []
@@ -470,7 +484,8 @@ def _extract_thumbnails(
         prim = cm.get("color_primaries") or "bt2020"
         trc = cm.get("color_transfer") or "arib-std-b67"
         matrix = cm.get("color_space") or "bt2020nc"
-        print(f"[Frames] HDR (CICP {prim}/{trc}/{matrix}), no tonemap; count=AVIF+JXL, bulk=JXL")
+        print(f"[Frames] HDR src (CICP {prim}/{trc}/{matrix}); want_hdr={want_hdr} -> "
+              f"{'AVIF+JXL + SDR JPEG' if want_hdr else 'SDR JPEG only (tone mapped)'}")
     else:
         prim = trc = matrix = None
 
@@ -481,7 +496,7 @@ def _extract_thumbnails(
         for i in range(count):
             point = duration * ((i + 1) / (count + 1))
             tag = f"frame-{i+1:04d} @ {point:.1f}s/{duration:.1f}s"
-            if is_hdr:
+            if is_hdr and want_hdr:
                 for ext, enc_args in [
                     ("avif", ["-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
                               "-pix_fmt", "yuv420p10le"]),
@@ -513,6 +528,19 @@ def _extract_thumbnails(
                     print(f"[Frames]   {tag} OK (jpg fallback)")
                 else:
                     print(f"[Frames]   {tag} FAILED jpg fallback: {err[:80]}")
+            elif is_hdr:
+                # 默认路径：HDR 源只出 SDR JPEG（tone map 一次），不产出 HDR 主文件
+                sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
+                sdr_vf = _build_tonemap_filter(color_meta) + f",{scale_vf}"
+                sdr_args = ["-ss", f"{point:.2f}", "-i", str(video_path),
+                            "-frames:v", "1", "-vf", sdr_vf, "-q:v", "2",
+                            "-y", str(sdr_fp)]
+                ok, err = _run_ffmpeg(sdr_args, timeout=60)
+                if ok and sdr_fp.exists():
+                    frames.append(sdr_fp)
+                    print(f"[Frames]   {tag} OK (jpg, SDR)")
+                else:
+                    print(f"[Frames]   {tag} FAILED jpg: {err[:80]}")
             else:
                 fp = output_dir / f"frame-{i+1:04d}.jpg"
                 args = ["-ss", f"{point:.2f}", "-i", str(video_path),
@@ -545,22 +573,27 @@ def _extract_thumbnails(
     # 构建 vf 链
     vf = f"{fps_filter},{scale_vf}" if fps_filter else scale_vf
 
-    # 批量输出（逐帧 / fps / interval）
-    # 实测：libaom-av1 的 image2 序列只有第 1 帧可靠，第 2 帧起会出退化帧，故：
-    #   - 批量 HDR：主产物用 JXL 序列（libjxl 序列可靠）；另生成前 N 帧 SDR JPEG 兜底，
-    #     供不支持 JXL 的浏览器（Edge 全系、旧 Chrome/FF、部分 Safari）在 <picture> 回退。
-    #   - 批量 SDR：JPG 序列（最成熟、全浏览器）。
+    # 批量输出（逐帧 / fps / interval / complete）
+    # 默认（want_hdr=False）：只出 SDR JPEG 序列（一次 tone map），任何设备都能打开。
+    # want_hdr=True：HDR 主文件 JXL 序列 + 前 N 帧 SDR JPEG 兜底（供 <picture> 回退）。
+    # 硬编码上限：complete 模式最多 FRAME_HARD_LIMIT 帧，避免 GB 级 ZIP。
     # 均加 -fps_mode passthrough 对齐 VFR，避免默认 CFR 补帧/丢帧（文档 §10.3/§11.9）。
     timeout = 600 if mode == "complete" else 300
+    cap = FRAME_HARD_LIMIT if mode == "complete" else 0
+    if cap:
+        print(f"[Frames] complete mode capped at {cap} frames (FRAME_HARD_LIMIT)")
 
-    if is_hdr:
-        # 1) JXL 序列（HDR 基础层，全片；CICP 由 -color_* 写入码流）
+    if is_hdr and want_hdr:
+        # 1) JXL 序列（HDR 基础层；CICP 由 -color_* 写入码流）
         jxl_pattern = str(output_dir / "frame_%05d.jxl")
         jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
                     "-f", "image2", "-c:v", "libjxl", "-distance", "7",
                     "-pix_fmt", "yuv420p10le",
                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
-                    "-color_range", "tv", "-y", jxl_pattern]
+                    "-color_range", "tv"]
+        if cap:
+            jxl_args += ["-frames:v", str(cap)]
+        jxl_args += ["-y", jxl_pattern]
         ok, err = _run_ffmpeg(jxl_args, timeout=timeout)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jxl"))
@@ -582,10 +615,29 @@ def _extract_thumbnails(
             print(f"[Frames]   jpg(fallback): {len(gen)} files")
         else:
             print(f"[Frames]   jpg fallback FAILED: {err[:120]}")
+    elif is_hdr:
+        # 默认路径：HDR 源只出 SDR JPEG 序列（tone map 一次），不产出 HDR 主文件
+        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",{scale_vf}"
+        jpg_pattern = str(output_dir / "frame_%05d.jpg")
+        jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
+                    "-f", "image2", "-q:v", "2"]
+        if cap:
+            jpg_args += ["-frames:v", str(cap)]
+        jpg_args += ["-y", jpg_pattern]
+        ok, err = _run_ffmpeg(jpg_args, timeout=timeout)
+        if ok:
+            gen = sorted(output_dir.glob("frame_*.jpg"))
+            frames.extend(gen)
+            print(f"[Frames]   jpg(SDR only): {len(gen)} files")
+        else:
+            print(f"[Frames]   jpg FAILED: {err[:120]}")
     else:
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
-                    "-f", "image2", "-q:v", "2", "-y", jpg_pattern]
+                    "-f", "image2", "-q:v", "2"]
+        if cap:
+            jpg_args += ["-frames:v", str(cap)]
+        jpg_args += ["-y", jpg_pattern]
         ok, err = _run_ffmpeg(jpg_args, timeout=timeout)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
@@ -761,11 +813,14 @@ def transcode(
             shot_count = int(thumbnail_step.get("params", {}).get("count", 3))
             shot_mode = thumbnail_step.get("params", {}).get("mode", "count")
             shot_fps = float(thumbnail_step.get("params", {}).get("fps_value", 0) or 0)
+            shot_fmt = str(thumbnail_step.get("params", {}).get("format", "jpg")).strip().lower()
+            want_hdr = shot_fmt in ("hdr", "avif", "jxl", "hdr10")
             frames_dir = tmp / "frames"
             max_len = int(thumbnail_step.get("params", {}).get("max_length") or 1920)
+            print(f"[Frames] format={shot_fmt} want_hdr={want_hdr} src_hdr={is_hdr}")
             frames = _extract_thumbnails(
                 frames_source, frames_dir, shot_count, duration,
-                is_hdr=is_hdr, max_length=max_len, color_meta=meta,
+                is_hdr=is_hdr, want_hdr=want_hdr, max_length=max_len, color_meta=meta,
                 mode=shot_mode, fps_value=shot_fps,
             )
             # 帧数 = 去重后的帧号数量（count 模式 HDR 有 avif+jxl 同 stem；bulk 模式仅一个后缀）
@@ -800,7 +855,7 @@ def transcode(
             if len(stems_in_order) > FRAME_PREVIEW_LIMIT:
                 print(f"[Frames] {len(stems_in_order)} frames total, uploading first {FRAME_PREVIEW_LIMIT} for preview + ZIP for all")
 
-            if is_hdr:
+            if is_hdr and want_hdr:
                 # 按帧号配对 avif + jxl
                 pair_map: dict[str, dict] = {}
                 for frame in preview_frames:

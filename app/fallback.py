@@ -228,7 +228,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 id="thumbnail",
                 tool=f"{tool_prefix}.thumbnail",  # type: ignore[arg-type]
                 title=mode_label,
-                description="服务端 FFmpeg 批量截帧，HDR 源直出 AVIF+JXL 保留 HDR 元数据。",
+                description="服务端 FFmpeg 批量截帧，默认输出 SDR JPEG；需要 HDR 图片时在计划里指定 format=hdr。",
                 params={
                     "count": shot_count,
                     "mode": shot_cfg["mode"],
