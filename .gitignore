@@ -54,3 +54,17 @@ patch*.py
 Thumbs.db
 .idea/
 .vscode/
+
+# 测试/验收素材与生成物（不入库，避免大文件）
+*.gif
+*.avif
+*.jxl
+*.mp4
+*.mov
+*.m4v
+*.webm
+*.mkv
+*.png
+*.jpg
+*.jpeg
+*.webp
