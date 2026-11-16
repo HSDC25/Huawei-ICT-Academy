@@ -21,16 +21,36 @@ from .config import settings
 from .obs import download_from_obs, sign_url, sign_url_autodelete, schedule_delete, upload_to_obs, obs_key
 
 
+def _image_pattern(first: Path) -> tuple[str, int]:
+    """从首张图片名推出 image2 序列 pattern 与起始序号。
+
+    例：00000.png -> ("%05d.png", 0)、frame_0001.jpg -> ("frame_%04d.jpg", 1)。
+    推不出数字时退回原文件名（序列退化为单文件）。
+    """
+    m = re.match(r"^(.*?)(\d+)(\.[^.]+)$", first.name)
+    if not m:
+        return first.name, 0
+    prefix, digits, suffix = m.groups()
+    return f"{prefix}%0{len(digits)}d{suffix}", int(digits)
+
+
 def build_gif(
     image_paths: list[Path], out: Path, fps: float = 2.0,
     loop: int = 0, max_length: int = 640,
 ) -> dict[str, Any]:
-    """多张图片合成 GIF（palettegen + paletteuse 两遍法）。输入图需已按序命名为 %05d.png。"""
+    """多张图片合成 GIF（palettegen + paletteuse 两遍法）。
+
+    序列 pattern 由首张文件名推导，并按真实起始序号传 -start_number：
+    旧实现硬编码 %05d.png，输入是 jpg 或序号不从 0 开始时会静默取错帧。
+    """
     if not image_paths:
         return {"error": "没有输入图片。"}
+    pattern, start_no = _image_pattern(image_paths[0])
     scale = f"scale='min({max_length},iw)':-2:flags=lanczos"
     cmd = [
-        "-framerate", str(fps), "-i", str(image_paths[0].parent / "%05d.png"),
+        "-framerate", str(fps),
+        "-start_number", str(start_no),
+        "-i", str(image_paths[0].parent / pattern),
         "-filter_complex",
         f"[0:v]split[a][b];[a]{scale},palettegen=stats_mode=diff[p];"
         f"[b]{scale}[s];[s][p]paletteuse=dither=bayer[v]",
@@ -394,6 +414,25 @@ def _build_tonemap_filter(color_meta: dict | None = None) -> str:
     )
 
 
+def _shot_vf(
+    color_meta: dict | None, is_hdr: bool, max_length: int = 1920,
+) -> str:
+    """抽帧统一滤镜：HDR 源先 tone map 再温和降噪，SDR 源只缩放。
+
+    mpc.thumbnail 与 media.gif / media.frames / media.resize 共用本函数。
+    这三条分支原来直接 `ffmpeg -ss -i -frames:v 1 x.png`，绕过 tone map：
+    HLG 源直出 GIF/PNG 会发闷偏暗，PQ 源更糟，且与截图链路形成两套色彩口径。
+    max_length<=0 时只做色彩处理、不缩放（供 media.resize 先取原尺寸帧）。
+    """
+    parts: list[str] = []
+    if is_hdr:
+        parts.append(_build_tonemap_filter(color_meta))
+        parts.append("hqdn3d=8:6:12:9")
+    if max_length and max_length > 0:
+        parts.append(f"scale='min({int(max_length)},iw)':-2:flags=lanczos")
+    return ",".join(parts) if parts else "null"
+
+
 
 def _build_transcode_args(
     input_path: Path,
@@ -740,7 +779,7 @@ def _extract_thumbnails(
                 # 同帧号同 stem → result.frames 自动带 jpg_url → 前端 <picture> 回退。
                 # 用户下载到本机双击时，Windows 照片 / macOS 预览 / 手机相册一定能打开。
                 sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
-                sdr_vf = _build_tonemap_filter(color_meta) + f",hqdn3d=8:6:12:9,{scale_vf}"
+                sdr_vf = _shot_vf(color_meta, True, ml)
                 sdr_args = ["-ss", f"{point:.2f}", "-i", str(video_path),
                             "-frames:v", "1", "-vf", sdr_vf, "-q:v", "2",
                             "-y", str(sdr_fp)]
@@ -753,7 +792,7 @@ def _extract_thumbnails(
             elif is_hdr:
                 # 默认路径：HDR 源只出 SDR JPEG（tone map 一次），不产出 HDR 主文件
                 sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
-                sdr_vf = _build_tonemap_filter(color_meta) + f",hqdn3d=8:6:12:9,{scale_vf}"
+                sdr_vf = _shot_vf(color_meta, True, ml)
                 sdr_args = ["-ss", f"{point:.2f}", "-i", str(video_path),
                             "-frames:v", "1", "-vf", sdr_vf, "-q:v", "2",
                             "-y", str(sdr_fp)]
@@ -826,7 +865,7 @@ def _extract_thumbnails(
             print(f"[Frames]   jxl FAILED: {err[:120]}")
 
         # 2) SDR JPEG 兜底（一次 tone map；只生成前 N 帧，用于预览回退）
-        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",hqdn3d=8:6:12:9,{scale_vf}"
+        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _shot_vf(cm, True, ml)
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
                     "-f", "image2", "-frames:v", str(FRAME_PREVIEW_LIMIT),
@@ -840,7 +879,7 @@ def _extract_thumbnails(
             print(f"[Frames]   jpg fallback FAILED: {err[:120]}")
     elif is_hdr:
         # 默认路径：HDR 源只出 SDR JPEG 序列（tone map 一次），不产出 HDR 主文件
-        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _build_tonemap_filter(cm) + f",hqdn3d=8:6:12:9,{scale_vf}"
+        jpg_vf = ((fps_filter + ",") if fps_filter else "") + _shot_vf(cm, True, ml)
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
                     "-f", "image2", "-q:v", "2"]
@@ -1057,12 +1096,18 @@ def transcode(
             for i in range(n):
                 t = min(max(0.0, total_d - 0.1), i * interval)
                 fp = samp_dir / f"s_{i:03d}.jpg"
+                # 送模型的样帧同样要走 tone map：HDR 源直出是发闷偏暗的图，
+                # 视觉模型看到的画面和用户最终拿到的 SDR 成品不是同一个样子，选高光会选偏。
                 rr = subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
-                                     "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", str(fp)],
+                                     "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 320), "-q:v", "5", str(fp)],
                                     capture_output=True, timeout=60)
                 if fp.exists():
                     frames_b64.append((round(t, 2), _b64.b64encode(fp.read_bytes()).decode()))
             if frames_b64:
+                # 注意：抽帧会以 base64 送到视觉模型（MaaS），画面离开本机。
+                # 材料口径必须如实写「高光识别会上传抽帧」，不能笼统宣称数据不外传。
+                print(f"[Highlight] sending {len(frames_b64)} frames to vision model "
+                      f"(画面帧会离开本机)")
                 from .llm import request_vision_highlights
                 hls, herr = request_vision_highlights(frames_b64, settings, instruction)
                 if hls:
@@ -1093,11 +1138,16 @@ def transcode(
                 n = int(gp.get("frames", 12) or 12)
                 fps = float(gp.get("fps", 2) or 2)
                 ml = int(gp.get("max_length", 480) or 480)
+                gif_start = max(0.0, float(gp.get("start", 0) or 0))
+                # 连续截取 n/fps 秒（真动图）。旧实现按 i*duration/n 全片均匀抽样，
+                # 出来是幻灯片不是动图。
+                gif_vf = _shot_vf(meta, is_hdr, ml)
                 seq = out_dir / "gifseq"; seq.mkdir(parents=True, exist_ok=True)
                 for i in range(n):
-                    t = min(max(0.0, duration - 0.1), i * max(0.1, n and duration / n))
-                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
-                                    "-frames:v", "1", str(seq / f"{i:05d}.png")], capture_output=True, timeout=60)
+                    t = min(max(0.0, duration - 0.05), gif_start + i / max(0.1, fps))
+                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.3f}", "-i", str(source_path),
+                                    "-frames:v", "1", "-vf", gif_vf,
+                                    str(seq / f"{i:05d}.png")], capture_output=True, timeout=60)
                 imgs = sorted(seq.glob("*.png"))
                 output_filename = f"{stem}.gif"
                 output_path = out_dir / output_filename
@@ -1109,29 +1159,50 @@ def transcode(
                 fp_ = frames_step.get("params", {})
                 cnt = int(fp_.get("count", 12) or 12)
                 fmt = str(fp_.get("fmt", "png") or "png")
+                ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
                 seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
-                for i in range(cnt):
-                    t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
-                    ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
-                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
-                                    "-frames:v", "1", str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
+                if source_path.suffix.lower() == ".gif":
+                    # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
+                    fr = extract_gif_frames(source_path, seq2, fmt=ext)
+                    if "error" in fr:
+                        result["status"] = "failed"; result["error"] = fr["error"]; return result
+                else:
+                    frame_vf = _shot_vf(meta, is_hdr, 1920)
+                    for i in range(cnt):
+                        t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
+                        subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                        "-frames:v", "1", "-vf", frame_vf,
+                                        str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
+                # FFmpeg 抽帧失败时上一行不会抛异常，旧实现会把 0 张图打成空 ZIP 上传、
+                # 前端拿到一个打不开的包也算成功。这里显式拦一下。
+                if not sorted(seq2.glob(f"frame_*.{ext}")):
+                    result["status"] = "failed"
+                    result["error"] = "逐帧抽取没有产出任何图片（源文件损坏或色彩标记异常）"
+                    return result
                 import zipfile as _zf
                 output_filename = f"{stem}_frames.zip"
                 output_path = out_dir / output_filename
                 with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
-                    for f in sorted(seq2.glob(f"frame_*.{fmt}")):
+                    for f in sorted(seq2.glob(f"frame_*.{ext}")):
                         z.write(f, f.name)
                 media_artifact = "frames"
             else:  # resize
                 rp = resize_step.get("params", {})
-                rw = int(rp.get("width", 640) or 640)
+                rw = int(rp.get("width", 0) or 0)
+                rml = int(rp.get("max_length", 0) or 0)
+                rpct = int(rp.get("percent", 0) or 0)
+                if not (rw or rml or rpct):
+                    rw = 640
                 rfmt = str(rp.get("fmt", "png") or "png")
                 frame = out_dir / f"source.{rfmt}"
+                # HDR 源先把首帧 tone map 到 SDR 再缩放，否则得到一张发闷的图
                 subprocess.run([settings.ffmpeg_path, "-y", "-ss", "0", "-i", str(source_path),
-                                "-frames:v", "1", str(frame)], capture_output=True, timeout=60)
+                                "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 0), str(frame)],
+                               capture_output=True, timeout=60)
                 output_filename = f"{stem}_scaled.{rfmt}"
                 output_path = out_dir / output_filename
-                ri = resize_image(frame, output_path, width=rw, fmt=rfmt)
+                ri = resize_image(frame, output_path, width=rw, max_length=rml,
+                                  percent=rpct, fmt=rfmt)
                 if "error" in ri:
                     result["status"] = "failed"; result["error"] = ri["error"]; return result
                 media_artifact = "resize"

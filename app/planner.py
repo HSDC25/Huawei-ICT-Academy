@@ -94,12 +94,15 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
     if base_tool == "gif":
         return {"fps": _number(source.get("fps", defaults.get("fps", 2)), 2, 0.1, 30),
                 "max_length": int(_number(source.get("max_length", defaults.get("max_length", 480)), 480, 64, 1920)),
-                "frames": int(_number(source.get("frames", defaults.get("frames", 12)), 12, 2, 60))}
+                "frames": int(_number(source.get("frames", defaults.get("frames", 12)), 12, 2, 60)),
+                "start": _number(source.get("start", defaults.get("start", 0)), 0, 0, 100000)}
     if base_tool == "frames":
         return {"count": int(_number(source.get("count", defaults.get("count", 12)), 12, 2, 120)),
                 "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg") else "png"}
     if base_tool == "resize":
-        return {"width": int(_number(source.get("width", defaults.get("width", 640)), 640, 64, 8192)),
+        return {"width": int(_number(source.get("width", defaults.get("width", 0)), 0, 0, 8192)),
+                "max_length": int(_number(source.get("max_length", defaults.get("max_length", 0)), 0, 0, 8192)),
+                "percent": int(_number(source.get("percent", defaults.get("percent", 0)), 0, 0, 1000)),
                 "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg","webp") else "png"}
     if base_tool == "clip":
         start = _number(source.get("start", defaults.get("start", 0)), 0, 0, 100000)
@@ -215,9 +218,18 @@ def normalize_plan(
             f"{tool_prefix}.watermark": ("叠加文字水印", "展示水印位置。"),
             f"{tool_prefix}.thumbnail": ("截取视频封面", "按时间点生成截图。"),
             f"{tool_prefix}.report": ("生成处理报告", "汇总处理指标。"),
+            # media.* 也要有兜底标题：模型给出 media.gif 这类步骤、而兜底计划里
+            # 没有同名步骤时（兜底是按关键词推的，本来就常常对不上），
+            # 旧代码 defaults[tool] 会直接 KeyError，把整个请求打成 500。
+            "media.clip": ("裁剪视频片段", "按时间范围截取片段。"),
+            "media.highlight": ("截取高光片段", "识别并截出最值得看的一段。"),
+            "media.gif": ("生成 GIF 动图", "截取一段连续画面合成动图。"),
+            "media.frames": ("逐帧导出图片", "把视频按时点抽成图片序列。"),
+            "media.resize": ("缩放图片尺寸", "按宽度、最大边或百分比缩放一张图片。"),
         }
         default_title, default_description = (
-            (fallback_step.title, fallback_step.description) if fallback_step else defaults[tool]
+            (fallback_step.title, fallback_step.description) if fallback_step
+            else defaults.get(tool, (tool, ""))
         )
         if tool == "video.inspect":
             params = {

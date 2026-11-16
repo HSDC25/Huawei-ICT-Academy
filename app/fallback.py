@@ -241,15 +241,18 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         )
 
     # ── 图片/动图生成（视频源 → GIF / 逐帧图集 / 首帧缩放图）──
-    _wants_gif = any(kw in compact for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图"))
-    _wants_frames = any(kw in compact for kw in ("逐帧截图", "逐帧导出", "拆成图片", "逐帧图片")) and "高光" not in compact
-    _wants_resize = any(kw in compact for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片")) or (
-        "缩放" in compact and "截图" not in compact and "转码" not in compact)
+    # 关键词匹配用"去掉全部空白"的版本：中文里常写成「做成 GIF 动图」，
+    # compact 只把连续空白压成一个空格，直接匹配 "做成gif" 会漏掉。
+    tight = re.sub(r"\s+", "", prompt.lower())
+    _wants_gif = any(kw in tight for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图"))
+    _wants_frames = any(kw in tight for kw in ("逐帧截图", "逐帧导出", "拆成图片", "逐帧图片")) and "高光" not in tight
+    _wants_resize = any(kw in tight for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片")) or (
+        "缩放" in tight and "截图" not in tight and "转码" not in tight)
     if _wants_gif or _wants_frames or _wants_resize:
         if _wants_gif:
             main_step = ActionStep(id="gif", tool="media.gif", title="视频转成 GIF 动图",
-                description="从视频均匀抽帧合成 GIF 动图。",
-                params={"fps": 2, "max_length": 480, "frames": 12})
+                description="从视频指定位置连续截取一段，合成 GIF 动图。",
+                params={"fps": 2, "max_length": 480, "frames": 12, "start": 0})
             title = "视频转 GIF 动图"
         elif _wants_frames:
             main_step = ActionStep(id="frames", tool="media.frames", title="视频逐帧导出图片",
@@ -261,7 +264,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             w = int(m.group(1)) if m else 640
             main_step = ActionStep(id="resize", tool="media.resize", title="提取并缩放图片",
                 description="提取视频代表帧并按需缩放输出图片。",
-                params={"width": w, "fmt": "png"})
+                params={"width": w, "max_length": 0, "percent": 0, "fmt": "png"})
             title = "图片缩放"
         return AgentPlan(
             title=title,
