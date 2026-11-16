@@ -178,7 +178,7 @@ def build_video_args(meta, preserve_hdr=True, watermark_vf="", bitrate=None):
 
 ```bash
 ffmpeg -y -ss {t} -i input.mp4 -frames:v 1 \
-  -vf "zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:t=linear:npl=100,\
+  -vf "zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:t=linear:npl=150,\
 format=gbrpf32le,tonemap=tonemap=mobius:param=0.3:desat=0,\
 zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p,\
 hqdn3d=8:6:12:9,scale='min(1920,iw)':-2:flags=lanczos" \
@@ -186,7 +186,8 @@ hqdn3d=8:6:12:9,scale='min(1920,iw)':-2:flags=lanczos" \
 ```
 
 - `tonemap` **只接受单精度浮点**（`gbrpf32le/gbrapf32le`），必须在 `zscale=t=linear` 后插 `format=gbrpf32le`——旧链缺这个是真 bug。
-- 算法与参数：`npl=100` + `tonemap=mobius:param=0.3:desat=0`。`hable` 在 HLG 链上等于压两次（HLG 已被 zscale 按 OOTF 线性化），实测真 Vivid 片源下 luma 均值只有 34.1、83.6% 像素亮度 <40，已弃用；`desat=0` 保饱和（默认 2 会掉色）。换算法后同帧提亮 2.4~2.65 倍，p90 = 114.7 不炸白。
+- 算法与参数：`npl=150` + `tonemap=mobius:param=0.3:desat=0`。`hable` 在 HLG 链上等于压两次（HLG 已被 zscale 按 OOTF 线性化），实测真 Vivid 片源下 luma 均值只有 34.1、83.6% 像素亮度 <40，已弃用；`desat=0` 保饱和（默认 2 会掉色）。
+- `npl` 为什么是 150：舞台大屏是高饱和蓝，`desat=0` 保饱和会让蓝通道先顶到 255。实测「任一通道 >=254」的像素占比在 84.95s 帧 9.20%、320s 全亮帧 11.12%（近白像素 Y>=250 只有 0.34%，所以不是整体过曝，是单通道削顶把屏上渐变糊平）。`npl=100` 改为 150 后降到 3.79% / 5.23%（约减半），亮度降 9~12%（Yavg 66.2->59.0），仍比旧 `hable/npl=600`（34.1）亮 1.7 倍；取 160 / 200 则边际递减（320s 帧 5.23%->4.49% / 1.81%，亮度再掉 2% / 12%）。
 - 需要“保留 HDR 的截图素材”：额外导出 **16bit PNG**（不 tonemap，保留 bt2020/PQ/HLG 标签）：
   `... -vf "scale='min(1920,iw)':-2:flags=lanczos" -pix_fmt rgb48be frame_hdr.png`
 - ZIP 内默认只给 `*.jpg`（SDR）；用户明确要 HDR 图片时再额外给 `*.jxl` / `*.avif`。双轨全片 8154 帧按 FFmpeg 9.0 实测外推约 3.9GB（单轨约 3.2GB、单轨加 300 帧上限约 116MB），且 JPEG/JXL 已是压缩格式，ZIP deflate 压缩率只有 100.0~100.3%，压不下来。
