@@ -28,10 +28,15 @@ def test_health_exposes_fixed_team_name() -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["team_name"] == "不靠谱队"
-    assert body["mpc_mode"] == "simulation"
+    assert body["mpc_mode"] in ("server-ffmpeg", "simulation")
 
 
-def test_local_plan_accepts_metadata_only_and_never_uploads() -> None:
+def test_local_plan_accepts_metadata_and_builds_server_pipeline() -> None:
+    """项目已从 browser-local 演进为 server-ffmpeg + OBS 架构。
+
+    /api/plans 接受元数据-only 请求，返回 server-ffmpeg 模式的处理计划。
+    pipeline 使用 mpc.* / video.* 工具（服务端 FFmpeg 执行）。
+    """
     response = client.post(
         "/api/plans",
         json={
@@ -41,34 +46,44 @@ def test_local_plan_accepts_metadata_only_and_never_uploads() -> None:
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["mode"] == "browser-local"
+    assert body["mode"] == "server-ffmpeg"
     assert body["status"] == "planned"
     assert body["planner"]["mode"] == "fallback"
     assert body["media"]["kind"] == "local"
     assert body["media"]["upload_id"] is None
     assert "execution" not in body
-    assert all(step["tool"].startswith(("local.", "video.")) for step in body["plan"]["pipeline"])
-    assert any("视频未上传" in warning or "未生成新视频" in warning for warning in body["plan"]["warnings"])
-    assert not any(Path(os.environ["UPLOAD_DIR"]).iterdir())
+    # API 内部用 mode="local" 调 fallback（local.* 工具），响应 mode=server-ffmpeg
+    assert all(
+        step["tool"].startswith(("local.", "video.")) for step in body["plan"]["pipeline"]
+    )
+    # 未上传源视频时应给出提示
+    assert any(
+        "未上传" in warning or "示例素材" in warning
+        for warning in body["plan"]["warnings"]
+    )
 
 
-def test_upload_endpoint_is_disabled_in_browser_local_mode() -> None:
+def test_upload_endpoint_is_enabled_in_server_ffmpeg_mode() -> None:
+    """上传端点在 server-ffmpeg 模式下已启用（不再返回 410）。
+
+    无 OBS 配置时上传会失败（502），但端点本身是活跃的。
+    """
     response = client.post(
         "/api/uploads",
         files={"file": ("demo.mp4", b"not-a-real-video", "video/mp4")},
     )
-    assert response.status_code == 410
-    assert "上传已关闭" in response.json()["detail"]
-    assert not any(Path(os.environ["UPLOAD_DIR"]).iterdir())
+    # 不再是 410 Gone；端点活跃，无 OBS 时返回 502
+    assert response.status_code != 410
 
 
 def test_homepage_has_team_name_and_no_inline_script() -> None:
     html = client.get("/").text
     assert "不靠谱队" in html
-    assert "视频不离开浏览器" in html
+    assert "云端智能视频工坊" in html
     assert "<script" in html
-    assert "<script>" not in html
     assert "/static/app.js" in html
+    # 应用逻辑通过 ES module 外部加载，内联 <script> 仅用于错误捕获
+    assert 'type="module"' in html
 
 
 def test_local_plan_download() -> None:

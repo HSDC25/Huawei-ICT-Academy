@@ -44,10 +44,14 @@ def _extract_screenshot_config(prompt: str) -> dict:
     if ("完整" in prompt and ("截" in prompt or "帧" in prompt)) or "逐帧" in prompt or "截完" in prompt:
         return {"mode": "complete", "count": 0, "fps_value": 0}
 
-    # 截 N 帧
+    # 截 N 帧（支持阿拉伯数字和中文数字）
+    _cn = {"一":1,"二":2,"两":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10}
     m = re.search(r"截\s*(\d+)\s*帧", prompt)
     if m:
         return {"mode": "count", "count": min(int(m.group(1)), 120), "fps_value": 0}
+    m = re.search(r"截\s*([一二两三四五六七八九十])\s*帧", prompt)
+    if m:
+        return {"mode": "count", "count": min(_cn.get(m.group(1), 3), 120), "fps_value": 0}
 
     # 默认截帧
     if "截帧" in prompt or "封面" in prompt or "截图" in prompt:
@@ -74,23 +78,29 @@ def _extract_resolution(prompt: str) -> str | None:
 
 def _extract_watermark(prompt: str) -> tuple[str, str, str | None]:
     text = ""
-    position = "bottom-right"
+    position = "BottomRight"
     warning = None
 
-    match = re.search(r"水印[「『\"']?(.+?)[」』\"']?", prompt)
+    # 先匹配「加 XXX 水印」（文字在水印前面）
+    match = re.search(r"加\s*[「『\"']?(.+?)[」』\"']?\s*水印", prompt)
     if match:
         text = match.group(1).strip()
-    elif "水印" in prompt:
+    else:
+        # 再匹配「水印: XXX」或「水印XXX」（文字在水印后面）
+        match = re.search(r"水印[：:\s]*[「『\"']?(.+?)[」』\"']?", prompt)
+        if match:
+            text = match.group(1).strip()
+    if not text and "水印" in prompt:
         text = "靠谱的不靠谱工坊"
 
     if "左上" in prompt:
-        position = "top-left"
+        position = "TopLeft"
     elif "右上" in prompt:
-        position = "top-right"
+        position = "TopRight"
     elif "左下" in prompt:
-        position = "bottom-left"
+        position = "BottomLeft"
     elif "右下" in prompt:
-        position = "bottom-right"
+        position = "BottomRight"
     elif "滚动" in prompt or "跑马灯" in prompt:
         position = "Scroll"
     elif "居中" in prompt or "中间" in prompt:
@@ -192,7 +202,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 tool=f"{tool_prefix}.transcode",  # type: ignore[arg-type]
                 title=f"服务端转码 {res_label}",
                 description=(
-                    f"按 H.264 / MP4 转码，控制在 {params['max_size_mb']:g} MB 以内；"
+                    f"按 H.264 / MP4 转码，{f'控制在 {target_mb:g} MB 以内' if target_mb else '保持原体积'}；"
                     "服务端 FFmpeg 从 OBS 拉取源文件，转码后传回 OBS。"
                 ),
                 params=params,

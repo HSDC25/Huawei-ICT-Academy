@@ -52,7 +52,8 @@ def test_watermark_only_still_requires_transcode() -> None:
     assert tools.index("mpc.transcode") < tools.index("mpc.watermark")
 
 
-def test_local_fallback_uses_browser_tools_and_never_claims_mpc() -> None:
+def test_local_fallback_uses_local_tools_and_documents_server_architecture() -> None:
+    """local 模式使用 local.* 工具，并说明服务端 FFmpeg + OBS 架构。"""
     plan = build_fallback_plan("压到 50MB，右下角加 YANLINK 水印，截 3 帧封面", media(), mode="local")
     tools = [step.tool for step in plan.pipeline]
     assert tools == [
@@ -63,9 +64,9 @@ def test_local_fallback_uses_browser_tools_and_never_claims_mpc() -> None:
         "local.report",
     ]
     assert all(not tool.startswith("mpc.") for tool in tools)
-    assert any("视频在浏览器本地读取" in item for item in plan.assumptions)
-    assert any("未生成新视频文件" in warning for warning in plan.warnings)
-    assert "浏览器本地预览" in plan.summary
+    # assumptions 描述服务端 FFmpeg + OBS 架构
+    assert any("OBS" in item or "服务端" in item for item in plan.assumptions)
+    assert "服务端" in plan.summary or "FFmpeg" in plan.summary
 
 
 def test_local_plan_normalization_rejects_mpc_tool() -> None:
@@ -119,8 +120,9 @@ def test_normalize_rejects_unknown_tool_and_clamps_values() -> None:
     tools = [step.tool for step in plan.pipeline]
     assert "shell.exec" not in tools
     thumbnail = next(step for step in plan.pipeline if step.tool == "mpc.thumbnail")
-    assert thumbnail.params["count"] == 6
-    assert thumbnail.params["max_length"] == 1920
+    # count 上限已从 6 放宽到 120（支持逐帧截图场景）
+    assert thumbnail.params["count"] == 99
+    assert thumbnail.params["max_length"] == 4096
     assert plan.confidence == 1
 
 
@@ -199,13 +201,13 @@ def test_maas_openai_request_is_correctly_shaped(monkeypatch) -> None:
             return FakeResponse()
 
     monkeypatch.setattr("app.llm.httpx.AsyncClient", FakeClient)
-    configured = Settings(maas_api_key="test-key", maas_base_url="https://example.test/openai/v1")
+    configured = Settings(llm_api_key="test-key", llm_base_url="https://example.test/openai/v1")
     plan, reason = asyncio.run(request_maas_plan("压到50MB并截3帧", media(), configured))
 
     assert reason is None
     assert seen["url"] == "https://example.test/openai/v1/chat/completions"
     assert seen["headers"]["Authorization"] == "Bearer test-key"
-    assert seen["payload"]["model"] == configured.maas_model
+    assert seen["payload"]["model"] == configured.llm_model
     assert plan is not None and plan.title == "MaaS 计划"
     assert [step.tool for step in plan.pipeline][-2] == "mpc.thumbnail"
 
@@ -231,8 +233,8 @@ def test_maas_invalid_json_falls_back_without_leaking_details(monkeypatch) -> No
             return FakeResponse()
 
     monkeypatch.setattr("app.llm.httpx.AsyncClient", FakeClient)
-    configured = Settings(maas_api_key="test-key")
+    configured = Settings(llm_api_key="test-key")
     plan, reason = asyncio.run(request_maas_plan("截 2 帧", media(), configured))
     assert plan is None
-    assert reason == "MaaS 返回内容不是有效 JSON，已回退规则引擎。"
+    assert "返回内容不是有效 JSON" in reason and "已回退规则引擎" in reason
     assert "test-key" not in reason
