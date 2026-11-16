@@ -11,9 +11,9 @@
 ## 当前已实现
 
 - **MaaS 意图规划**：兼容华为云 MaaS OpenAI 接口，可配置 API Key 直接调用；调用失败自动降级到规则引擎，演示不会中断。
-- **规则兜底**：无 API Key 时仍能识别中文目标体积、水印文字/位置、截图数量、分辨率等参数。
+- **规则兜底**：无 API Key 时仍能识别中文目标体积、水印文字/位置/类型、截图数量、分辨率等参数。
 - **受约束计划层**：工具白名单、参数范围、枚举值和步骤顺序全部由后端二次校验，大模型不能直接操作云资源。
-- **服务端 FFmpeg 处理请求编排**：生成转码、文字水印、DOTS 截图请求预览；文字水印合并进转码任务，截图独立下发。
+- **服务端 FFmpeg 处理请求编排**：生成转码、水印（文字/图片/全屏斜纹/隐形弱可见）、DOTS 截图请求预览；水印合并进转码任务，截图独立下发。
 - **端到端前端**：自然语言输入、视频上传/预览、Agent 时间线、参数检查器、置信度、边界提示、服务端 FFmpeg JSON、结果指标和源片截帧。
 - **演示可复现**：内置 20 秒示例视频；无云凭证也能完整跑通产品链路。
 - **安全边界**：API Key 仅服务端读取；CSP、无内联脚本、上传类型与大小限制、密钥不进入日志或前端。
@@ -27,7 +27,7 @@
 - 视频上传到同区域 OBS。
 - 服务端 FFmpeg 任务的真实创建、轮询、失败重试和产物下载。
 - IAM Token 自动刷新、RDS/Redis 持久化和多用户隔离。
-- 图片水印、GIF 转动图、视频指纹。
+- GIF 转动图、视频指纹；图片水印已支持（见下）。
 - 真实 MaaS 联调产生的模型费用控制。
 
 因此页面会持续标注“模拟执行 · 未计费”，不把计划当成真实处理结果。
@@ -160,7 +160,7 @@ FastAPI /api/jobs
   "pipeline": [
     { "tool": "video.inspect", "title": "读取素材", "description": "...", "params": {} },
     { "tool": "mpc.transcode", "title": "生成适配版视频", "description": "...", "params": { "max_size_mb": 50, "resolution": "source" } },
-    { "tool": "mpc.watermark", "title": "叠加文字水印", "description": "...", "params": { "text": "YANLINK", "position": "BottomRight" } },
+    { "tool": "mpc.watermark", "title": "叠加文字水印", "description": "...", "params": { "text": "YANLINK", "position": "BottomRight", "style": "text" } },
     { "tool": "mpc.thumbnail", "title": "抽取封面", "description": "...", "params": { "count": 3, "format": "jpg" } },
     { "tool": "mpc.report", "title": "生成报告", "description": "...", "params": {} }
   ],
@@ -229,7 +229,7 @@ yanlian/
 2. 接入 OBS 上传、桶授权、IAM Token 与 服务端 FFmpeg 任务轮询。
 3. 用真实任务结果替换估算指标，记录任务 ID、耗时和账单。
 4. 通过智能体和 Skills 开通 RDS/Redis，持久化任务和预设。
-5. 再扩展图片水印、GIF 与版权指纹，不让扩展功能阻塞主链路。
+5. 图片水印已上线；后续扩展 GIF 与版权指纹，不让扩展功能阻塞主链路。
 
 腾讯云 129 服务器、无域名 IP + SSL 直连、Caddy 与浏览器本地转码的具体方案见 [docs/129-IP直连-Caddy-浏览器本地转码方案.md](docs/129-IP直连-Caddy-浏览器本地转码方案.md)。
 
@@ -248,6 +248,19 @@ yanlian/
 - **OBS 双桶隔离**：原始上传 → `video-transcode-upload`；转码成功后的产物 → `video-transcode-done`（旧桶保留）。
 - **短时签名过期即删**：签名链接默认 600s，过期后自动删除源文件与产物（`SIGNED_URL_TTL_SECONDS` / `AUTO_DELETE_AFTER_EXPIRY`）。
 - **LLM 切换华为云 MaaS**：优先读取独立 key `MAAS_BUKAOPU_KEY`（模型 `deepseek-v4.1-flash-1017`）；未配置时回退演示用 LongCat。
+## 水印能力
+
+支持 4 类水印，均通过自然语言需求触发（或用界面快捷按钮）：
+
+| 类型 | 说法示例 | 说明 |
+|---|---|---|
+| 文字水印 | “右下角加 YANLINK 文字水印” | 中文 TTF 渲染，位置：四角/居中/滚动 |
+| 图片水印 | “加图片水印，放右下角” | 先上传 PNG/JPG/WEBP 素材，服务端从 OBS 拉取后 overlay；位置复用文字水印 |
+| 全屏斜纹 | “叠加全屏斜纹水印” | 45° 斜纹 tile 平铺全屏，可调角度/间距/透明度/颜色 |
+| 隐形水印 | “加隐形水印” | 极低 alpha 弱可见水印 |
+
+> **隐形水印局限（重要）**：本期“隐形水印”是**弱可见水印**——图案透明度压到极低，肉眼几乎不可见，但**不具备密码学意义上的隐藏，也无法用算法提取验证**，且经有损压缩（H.264 crf18）后会失真（实测 PSNR ≈ 23.86）。如需可提取的盲水印（DCT/扩频域嵌入 + 密钥提取），需单独立项引入隐写算法库。
+
 - **安全修复**：上传文件名净化（防路径遍历）、流式上传（防内存 DoS，`MAX_UPLOAD_MB=2048`/2GB）、限流覆盖 `uploads*`（分块 `PUT .../chunks/*` 不限流；`/api/session` 走票据校验、不限流）、水印位置大小写修复。
 - **OBS 图片处理**：调研结论——当前私有桶+预签名下不可直接用（详见 `docs/UPDATE_NOTES.md`）。
 - 详细说明见 [`docs/UPDATE_NOTES.md`](docs/UPDATE_NOTES.md)。

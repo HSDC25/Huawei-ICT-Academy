@@ -26,14 +26,17 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 1. video.inspect：读取源视频时长、尺寸、编码和体积。必须作为第一步。
 2. mpc.transcode：转码。参数：max_size_mb(1-4096)、container 固定 mp4、codec 固定 h264、
    resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。可压缩视频。
-3. mpc.watermark：文字水印。参数：text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft)、
+3. mpc.watermark：水印。参数：text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
+   style(text 文字/image 图片/tiled 全屏斜纹/invisible 隐形弱可见，默认 text)、
+   图片水印需 image_upload_id(已上传图片素材的 upload_id)与 image_filename；
+   tiled/invisible 可用 opacity(0-1)、angle(0-180)、spacing(4-200)、color(0xRRGGBB)。
    text_context_base64 固定 null。后端会将它合并进转码请求，不要单独声称执行了第二次转码。
 4. mpc.thumbnail：截图。参数：count(1-120)、format 固定 jpg、max_length(240-4096)。
 5. mpc.report：生成处理报告。必须作为最后一步。
 
 业务约束：
 - 服务端 FFmpeg 通过 OBS 读取源对象并写回结果；未上传文件时，计划仍可生成，但必须提示源文件尚未进入 OBS。
-- 首版只支持 MP4/H.264、文字水印和 JPG 截图；不支持图片水印、WebM、GIF、视频指纹或删除文件。
+- 支持 MP4/H.264、文字/图片/全屏斜纹/隐形弱可见水印和 JPG/HDR 截图；不支持 WebM、GIF、视频指纹或删除文件。
 - 不得编造已经完成的上传、转码、耗时或画质数据；你只在做计划。
 - 未指定目标体积但提到“发微信”时，默认 50 MB。
 - 未指定截图数量但明确要封面时，默认 3 帧。
@@ -75,7 +78,9 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 1. video.inspect：确认视频元数据，必须第一步。
 2. local.transcode：服务端转码，参数 max_size_mb(1-4096)、container 固定 mp4、（仅当用户明确提出体积/压缩要求时才设置 max_size_mb；用户未提体积则省略此参数表示不压缩）
    codec 固定 h264、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
-3. local.watermark：文字水印，参数 text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft)。
+3. local.watermark：水印，参数 text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
+   style(text/image/tiled/invisible，默认 text)；图片水印需 image_upload_id 与 image_filename；
+   tiled/invisible 可用 opacity、angle、spacing、color。
 4. local.thumbnail：服务端截帧，参数 count(1-120，支持最高 120fps 逐帧)、format 固定 jpg、max_length(240-4096)。
 5. local.report：生成处理报告，必须最后一步。
 

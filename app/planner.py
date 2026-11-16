@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from .fallback import build_fallback_plan
@@ -26,6 +27,7 @@ POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scro
 RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
 # 截图产出格式：jpg（默认，8bit SDR，任何设备可打开）/ hdr（额外产出 10bit HDR 主文件）
 THUMB_FORMATS = {"jpg", "hdr"}
+WM_STYLES = {"text", "image", "tiled", "invisible"}
 
 
 def extract_json_object(text: str) -> dict[str, Any] | None:
@@ -95,11 +97,30 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
     if base_tool == "watermark":
         position = source.get("position", defaults.get("position", "BottomRight"))
         text = _safe_text(source.get("text"), str(defaults.get("text", "靠谱的不靠谱工坊")), 48)
-        return {
+        style = str(source.get("style", defaults.get("style", "text")) or "text").lower()
+        if style not in WM_STYLES:
+            style = "text"
+        result = {
             "text": text,
             "position": position if position in POSITIONS else "BottomRight",
+            "style": style,
             "text_context_base64": None,
         }
+        # 图片素材 upload_id / filename
+        if source.get("image_upload_id") or defaults.get("image_upload_id"):
+            result["image_upload_id"] = str(source.get("image_upload_id") or defaults.get("image_upload_id"))[:64]
+        if source.get("image_filename") or defaults.get("image_filename"):
+            result["image_filename"] = Path(str(source.get("image_filename") or defaults.get("image_filename"))).name[:128]
+        # 视觉参数（clamp 到合理范围）
+        if "opacity" in source or "opacity" in defaults:
+            result["opacity"] = _number(source.get("opacity", defaults.get("opacity", 1)), 1, 0.01, 1)
+        if "angle" in source or "angle" in defaults:
+            result["angle"] = _number(source.get("angle", defaults.get("angle", 45)), 45, 0, 180)
+        if "spacing" in source or "spacing" in defaults:
+            result["spacing"] = int(_number(source.get("spacing", defaults.get("spacing", 24)), 24, 4, 200))
+        if source.get("color") or defaults.get("color"):
+            result["color"] = str(source.get("color") or defaults.get("color"))[:16]
+        return result
     if base_tool == "thumbnail":
         count = _number(source.get("count"), float(defaults.get("count", 3)), 1, 120)
         mode = str(source.get("mode", defaults.get("mode", "count")))
@@ -238,6 +259,25 @@ def normalize_plan(
         for step in middle:
             if step.tool.endswith(".thumbnail"):
                 step.params["format"] = "hdr"
+
+    # 水印类型意图覆盖：LLM 可能忽略 style 字段，按 prompt 关键词强制校正
+    _style_from_prompt = None
+    if any(kw in prompt for kw in ("隐形水印", "不可见水印", "暗水印")):
+        _style_from_prompt = "invisible"
+    elif any(kw in prompt for kw in ("全屏斜纹", "斜纹水印", "斜纹")):
+        _style_from_prompt = "tiled"
+    elif any(kw in prompt for kw in ("图片水印", "logo水印", "logo 水印")):
+        _style_from_prompt = "image"
+    if _style_from_prompt:
+        for step in middle:
+            if step.tool.endswith(".watermark"):
+                step.params["style"] = _style_from_prompt
+                # 从 fallback 继承该 style 的额外参数（opacity/angle/image_upload_id 等）
+                fb_wm = fallback_by_tool.get(step.tool)
+                if fb_wm:
+                    for key in ("opacity", "angle", "spacing", "color", "image_upload_id", "image_filename"):
+                        if key in fb_wm.params:
+                            step.params[key] = fb_wm.params[key]
 
     return AgentPlan(
         title=title,

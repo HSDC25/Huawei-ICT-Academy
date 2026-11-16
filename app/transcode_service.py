@@ -281,6 +281,8 @@ def _build_transcode_args(
     color_meta: dict | None = None,
     preserve_hdr: bool = True,
     target_height: int = 0,
+    wm_style: str = "text",
+    wm_opacity: float = 1.0,
 ) -> list[str]:
     """构建 ffmpeg 参数。
 
@@ -299,15 +301,44 @@ def _build_transcode_args(
     args = ["-i", str(input_path)]
     _wpos = str(watermark_position or "").lower().replace("-", "")
     _is_scroll = "scroll" in _wpos
-    if _is_scroll and watermark_text:
-        # 滚动水印：用 drawtext 动态 x 实现从右向左滚动
+    _style = str(wm_style or "text").lower()
+
+    # 平铺类水印（全屏斜纹 / 隐形弱可见）：tile 循环铺满整屏，无位置概念
+    if _style in ("tiled", "invisible") and watermark_path:
+        opacity = wm_opacity if 0 < wm_opacity <= 1 else (0.35 if _style == "tiled" else 0.08)
+        overlay = (
+            f"[1:v]format=rgba,loop=loop=-1:size=1,"
+            f"colorchannelmixer=aa={opacity:.4f}[wm];"
+            f"[0:v][wm]overlay=0:0:shortest=1:format=auto"
+            f"{',' + scale_filter if scale_filter else ''}[v]"
+        )
+        args.extend([
+            "-i", str(watermark_path),
+            "-filter_complex", overlay,
+            "-map", "[v]", "-map", "0:a?",
+        ])
+    elif _is_scroll and watermark_path:
+        # 图片水印滚动：overlay x 用 mod(t*speed, W+w)-w 实现从右进入向左滚出
+        speed = max(80, width // 6)
+        y_expr = "(H-h)/2" if "center" in _wpos else "H-h-20"
+        overlay = (
+            f"[1:v]format=rgba[wm];"
+            f"[0:v][wm]overlay=x='mod(t*{speed}\\,W+w)-w':y={y_expr}:format=auto"
+            f"{',' + scale_filter if scale_filter else ''}[v]"
+        )
+        args.extend([
+            "-i", str(watermark_path),
+            "-filter_complex", overlay,
+            "-map", "[v]", "-map", "0:a?",
+        ])
+    elif _is_scroll and watermark_text:
+        # 文字滚动水印：drawtext 动态 x
         fontfile = _resolve_cjk_font()
         font_size = max(22, round(max(width, height) * 0.036))
         margin = max(16, round(height * 0.05))
-        # 写文本到临时文件避免 shell 转义问题
         _wm_txt = output_path.parent / "_scroll_wm.txt"
         _wm_txt.write_text(watermark_text, encoding="utf-8")
-        scroll_speed = max(80, width // 6)  # 滚动速度（像素/秒）
+        scroll_speed = max(80, width // 6)
         drawtext = (
             f"drawtext=textfile='{_wm_txt}':fontcolor=0xB0B0B0:fontsize={font_size}"
             f":borderw=2:bordercolor=black@0.55"
@@ -320,6 +351,7 @@ def _build_transcode_args(
             vf_scroll += f",{scale_filter}"
         args.extend(["-vf", vf_scroll, "-map", "0:v:0", "-map", "0:a?"])
     elif watermark_path:
+        # 固定位置水印（文字 PNG 或用户上传图片素材）
         margin = max(16, round(width * 0.022))
         if "center" in _wpos:
             x = "(W-w)/2"
@@ -418,6 +450,65 @@ def _resolve_cjk_font() -> str | None:
         for match in glob.glob(pattern, recursive=True):
             return match
     return None
+
+
+def _create_pattern_tile(
+    output_path: Path,
+    style: str = "tiled",
+    angle_deg: float = 45,
+    spacing: int = 24,
+    color: str = "0xFFFFFF",
+    alpha: int = 90,
+) -> None:
+    """生成可平铺的水印图案 tile（PNG/RGBA）。
+
+    style=tiled     —— 全屏斜纹，较明显的低对比斜线
+    style=invisible —— 弱可见水印，极低 alpha 的细密斜线（肉眼几乎不可见）
+
+    geq 表达式必须写全 r/g/b 四通道，否则 ffmpeg 报
+    'A luminance or RGB expression is mandatory'（实测）。
+    45°/-45° 用 X+Y / X-Y 实现；其他角度用 tan(angle) 近似。
+    """
+    # 解析颜色 0xRRGGBB
+    try:
+        cval = int(str(color).replace("0x", "").replace("#", ""), 16)
+        r, g, b = (cval >> 16) & 0xFF, (cval >> 8) & 0xFF, cval & 0xFF
+    except (ValueError, TypeError):
+        r = g = b = 255
+
+    # 斜纹相位表达式：45°→X+Y，-45°→X-Y，其他→X+tan(a)*Y
+    a = float(angle_deg) % 180
+    if abs(a - 45) < 3:
+        phase = "X+Y"
+    elif abs(a - 135) < 3:
+        phase = "X-Y"
+    elif a < 1:
+        phase = "Y"
+    elif abs(a - 90) < 1:
+        phase = "X"
+    else:
+        import math
+        phase = f"X+{math.tan(math.radians(a)):.4f}*Y"
+
+    # tile 尺寸取 spacing 的整数倍，保证平铺无缝
+    tile = max(32, int(spacing) * 4)
+    line_w = 3 if style == "tiled" else 2
+    # alpha：斜纹用传入值，隐形压到很低
+    a_hi = int(alpha) if style == "tiled" else 20
+    a_hi = max(1, min(255, a_hi))
+    # geq 四通道：r/g/b 常量，a 用 mod(phase,spacing) < line_w 判定斜线
+    ge = (
+        f"geq=r={r}:g={g}:b={b}:"
+        f"a='if(lt(mod({phase}\\,{spacing})\\,{line_w})\\,{a_hi}\\,0)'"
+    )
+    args = [
+        "-f", "lavfi", "-i", f"color=c=black@{0}:s={tile}x{tile}:d=0.04,format=rgba",
+        "-vf", ge + ",format=rgba",
+        "-frames:v", "1", "-y", str(output_path),
+    ]
+    ok, msg = _run_ffmpeg(args, timeout=30)
+    if not ok:
+        print(f"[Watermark] pattern tile generate failed: {msg[:300]}")
 
 
 def _create_watermark_png(
@@ -743,15 +834,60 @@ def transcode(
         else:
             print(f"[Transcode] SDR content (transfer={meta.get('color_transfer', 'unknown')})")
 
-        # 2. 生成水印 PNG（如有）——透明底 + 中文字体
+        # 2. 生成水印素材（如有）
+        #    style=text（默认）——透明底中文字 PNG；滚动文字走 drawtext
+        #    style=image       ——用户上传的图片素材（从 OBS 下载）
+        #    style=tiled       ——全屏斜纹 tile
+        #    style=invisible   ——弱可见水印 tile（低 alpha，不可提取）
         watermark_path = None
+        wm_style = "text"
+        wm_opacity = 1.0
         if watermark_step:
-            wm_text = str(watermark_step.get("params", {}).get("text", "靠谱的不靠谱工坊"))
-            wm_pos = str(watermark_step.get("params", {}).get("position", "BottomRight"))
+            wm_params = watermark_step.get("params", {})
+            wm_text = str(wm_params.get("text", "靠谱的不靠谱工坊"))
+            wm_pos = str(wm_params.get("position", "BottomRight"))
+            wm_style = str(wm_params.get("style", "text") or "text").lower()
+            wm_opacity = float(wm_params.get("opacity", 0) or 0)
             result["watermark_text"] = wm_text
-            # 滚动水印用 drawtext 动态实现，不需要生成 PNG
-            if "scroll" in wm_pos.lower():
-                print(f"[Watermark] scroll mode: '{wm_text}' (drawtext dynamic x)")
+            result["watermark_style"] = wm_style
+
+            if wm_style == "image":
+                # 图片水印：从 OBS 下载用户上传的图片素材
+                img_upload_id = str(wm_params.get("image_upload_id") or "")
+                img_filename = str(wm_params.get("image_filename") or "watermark.png")
+                if img_upload_id:
+                    img_key = obs_key(img_upload_id, Path(img_filename).name, "input")
+                    print(f"[Watermark] downloading image asset {img_key}")
+                    downloaded = download_from_obs(img_key, tmp / "wm_asset", bucket=settings.obs_bucket_upload)
+                    if downloaded:
+                        # 统一转 RGBA，供 overlay 使用
+                        watermark_path = tmp / "wm_image_rgba.png"
+                        norm_args = [
+                            "-i", str(downloaded),
+                            "-vf", f"format=rgba,scale='min({max(1,width//5)},iw)':-2:flags=lanczos",
+                            "-frames:v", "1", "-y", str(watermark_path),
+                        ]
+                        ok, msg = _run_ffmpeg(norm_args, timeout=30)
+                        if not ok or not watermark_path.exists():
+                            watermark_path = None
+                            print(f"[Watermark] normalize image failed: {msg[:200]}")
+                    else:
+                        result["warnings"] = result.get("warnings", []) + ["图片水印素材下载失败，已跳过水印。"]
+                else:
+                    result["warnings"] = result.get("warnings", []) + ["未指定图片水印素材 upload_id，已跳过。"]
+            elif wm_style in ("tiled", "invisible"):
+                # 全屏斜纹 / 隐形弱可见水印
+                spacing = int(wm_params.get("spacing", 24) or 24)
+                angle = float(wm_params.get("angle", 45) or 45)
+                color = str(wm_params.get("color", "0xFFFFFF") or "0xFFFFFF")
+                watermark_path = tmp / f"wm_{wm_style}.png"
+                _create_pattern_tile(watermark_path, style=wm_style, angle_deg=angle,
+                                     spacing=spacing, color=color,
+                                     alpha=int(wm_opacity * 255) if wm_opacity > 0 else 90)
+                if not watermark_path.exists():
+                    watermark_path = None
+            elif "scroll" in wm_pos.lower():
+                print(f"[Watermark] scroll text mode: '{wm_text}' (drawtext dynamic x)")
             else:
                 watermark_path = tmp / "watermark.png"
                 _create_watermark_png(width, height, wm_text, watermark_path)
@@ -785,6 +921,8 @@ def transcode(
                 color_meta=meta,
                 preserve_hdr=preserve_hdr,
                 target_height=target_height,
+                wm_style=wm_style,
+                wm_opacity=wm_opacity,
             )
             print(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
             ok, msg = _run_ffmpeg_progress(args, 1800, duration, lambda p: report(16 + p * 0.66, "转码中"))

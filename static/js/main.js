@@ -31,7 +31,7 @@ function getAccessToken() {
 }
 
 /** 分片上传：绕过 DevBridge 单请求约 30s 的上限，OBS 入库在服务端后台完成 */
-async function uploadFileChunked(file) {
+async function uploadFileChunked(file, onProgress = null) {
   const init = await fetchJson("/api/uploads/init", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -67,10 +67,12 @@ async function uploadFileChunked(file) {
     }
     if (!ok) throw lastErr || new Error(`分片 ${index} 上传失败`);
     const percent = Math.min(99, Math.round(((offset + chunkSize) / total) * 100));
-    dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传中 ${Math.min(percent, 100)}%`;
+    const _progress = `${formatSize(total / 1024 / 1024)} MB · 上传中 ${Math.min(percent, 100)}%`;
+    if (onProgress) onProgress(_progress); else dom.fileMeta.textContent = _progress;
   }
   await fetchJson(`/api/uploads/${uploadId}/complete`, { method: "POST" });
-  dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 云端入库中…`;
+  const _clouding = `${formatSize(total / 1024 / 1024)} MB · 云端入库中…`;
+  if (onProgress) onProgress(_clouding); else dom.fileMeta.textContent = _clouding;
   const deadline = Date.now() + 15 * 60 * 1000;
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 2000));
@@ -128,6 +130,13 @@ function bindEvents() {
   });
 
   dom.fileRemove.addEventListener("click", clearFile);
+  // 图片水印素材上传
+  dom.wmAssetTrigger?.addEventListener("click", () => dom.wmFileInput?.click());
+  dom.wmFileInput?.addEventListener("change", () => {
+    const file = dom.wmFileInput.files && dom.wmFileInput.files[0];
+    if (file) selectWatermarkAsset(file);
+  });
+  dom.wmAssetClear?.addEventListener("click", clearWatermarkAsset);
   dom.copyRequest.addEventListener("click", copyRequestJson);
   dom.transcodeButton.addEventListener("click", runTranscode);
 
@@ -140,15 +149,68 @@ function bindEvents() {
   });
 }
 
-async function selectFile(file) {
-  const allowed = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-m4v"];
-  const extension = (file.name.split(".").pop() || "").toLowerCase();
-  if (!allowed.includes(file.type) && !["mp4", "mov", "m4v", "webm", "mkv"].includes(extension)) {
-    toast("请选择 MP4、MOV、M4V、WebM 或 MKV 视频。");
+/** 上传图片水印素材：上传成功后把 upload_id 记入 state，提交时注入 prompt */
+async function selectWatermarkAsset(file) {
+  const isImage = ["png", "jpg", "jpeg", "webp"].includes((file.name.split(".").pop() || "").toLowerCase())
+    || file.type.startsWith("image/");
+  if (!isImage) {
+    toast("水印素材请选择 PNG、JPG 或 WEBP 图片。");
     return;
   }
-  if (file.size > 2 * 1024 * 1024 * 1024) {
-    toast("视频超过 2 GB，请先压缩再上传。");
+  if (file.size > 32 * 1024 * 1024) {
+    toast("图片水印素材不能超过 32 MB。");
+    return;
+  }
+  dom.wmAssetStatus.textContent = "上传中…";
+  dom.wmAssetClear?.classList.add("is-hidden");
+  try {
+    const media = await uploadFileChunked(file, (msg) => {
+      dom.wmAssetStatus.textContent = msg;
+    });
+    state.watermarkAsset = {
+      upload_id: media.upload_id,
+      filename: media.filename || file.name,
+    };
+    dom.wmAssetLabel.textContent = media.filename || file.name;
+    dom.wmAssetStatus.textContent = "✅ 水印素材已就绪";
+    dom.wmAssetClear?.classList.remove("is-hidden");
+    toast("图片水印素材已上传，可在需求里说“加图片水印”。");
+  } catch (err) {
+    dom.wmAssetStatus.textContent = "上传失败";
+    state.watermarkAsset = null;
+    toast(err instanceof Error ? err.message : "水印素材上传失败。");
+  }
+}
+
+function clearWatermarkAsset() {
+  state.watermarkAsset = null;
+  if (dom.wmFileInput) dom.wmFileInput.value = "";
+  if (dom.wmAssetLabel) dom.wmAssetLabel.textContent = "图片水印素材（可选）";
+  if (dom.wmAssetStatus) dom.wmAssetStatus.textContent = "";
+  dom.wmAssetClear?.classList.add("is-hidden");
+}
+
+/** 把水印素材 upload_id 注入 prompt（fallback 与 LLM 都能解析到） */
+function promptWithWatermarkAsset(prompt) {
+  if (!state.watermarkAsset) return prompt;
+  const { upload_id, filename } = state.watermarkAsset;
+  // 若 prompt 已带该 upload_id，避免重复注入
+  if (prompt.includes(upload_id)) return prompt;
+  return `${prompt} 图片水印素材 upload_id=${upload_id} filename=${filename}`;
+}
+
+async function selectFile(file) {
+  const allowed = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-m4v",
+    "image/png", "image/jpeg", "image/webp"];
+  const extension = (file.name.split(".").pop() || "").toLowerCase();
+  const isImage = ["png", "jpg", "jpeg", "webp"].includes(extension) || file.type.startsWith("image/");
+  if (!allowed.includes(file.type) && !["mp4", "mov", "m4v", "webm", "mkv", "png", "jpg", "jpeg", "webp"].includes(extension)) {
+    toast("请选择 MP4/MOV/M4V/WebM/MKV 视频，或 PNG/JPG/WEBP 图片水印素材。");
+    return;
+  }
+  const sizeLimit = isImage ? 32 * 1024 * 1024 : 2 * 1024 * 1024 * 1024;
+  if (file.size > sizeLimit) {
+    toast(isImage ? "图片超过 32 MB，请缩小水印素材。" : "视频超过 2 GB，请先压缩再上传。");
     return;
   }
 
@@ -313,11 +375,12 @@ async function handleSubmit(event) {
 
   try {
     const media = await buildLocalMedia();
+    const finalPrompt = promptWithWatermarkAsset(prompt);
     const startedAt = performance.now();
     const plan = await fetchJson("/api/plans", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, media }),
+      body: JSON.stringify({ prompt: finalPrompt, media }),
     });
     state.planElapsedMs = performance.now() - startedAt;
     state.job = plan;

@@ -102,18 +102,32 @@
             <button class="starter" type="button" data-prompt="每 2 帧截一张，覆盖整个视频">每 2 帧截一张</button>
             <button class="starter" type="button" data-prompt="每 5 秒截一张，覆盖整个视频">每 5 秒截一张</button>
             <button class="starter" type="button" data-prompt="完整逐帧截图，截取整个视频">完整逐帧截图</button>
+            <button class="starter" type="button" data-prompt="右下角加 YANLINK 文字水印，截 3 帧封面">文字水印</button>
+            <button class="starter" type="button" data-prompt="加图片水印，放在右下角，截 3 帧封面（先上传图片水印素材）">图片水印</button>
+            <button class="starter" type="button" data-prompt="叠加全屏斜纹水印，截 3 帧封面">全屏斜纹</button>
+            <button class="starter" type="button" data-prompt="叠加隐形水印，截 3 帧封面">隐形水印</button>
           </div>
 
           <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-controls="fileInput">
-            <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v" hidden>
+            <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v,image/png,image/jpeg,image/webp" hidden>
             <span class="drop-icon" aria-hidden="true">
               <span></span><span></span><span></span>
             </span>
             <span class="drop-copy">
               <strong id="dropTitle">拖入一段视频，或点击选择</strong>
-              <small id="dropHint">视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB · 支持 4K</small>
+              <small id="dropHint">视频/图片水印素材将上传至 OBS · 服务端 FFmpeg 处理 · 视频最大 2 GB · 支持 4K</small>
             </span>
             <span class="drop-action" aria-hidden="true"><img src="/static/icons/upload.svg?v=20261115q" class="hmos" alt=""></span>
+          </div>
+
+          <div class="wm-asset" id="wmAsset">
+            <input id="wmFileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            <button type="button" class="wm-asset-trigger" id="wmAssetTrigger" aria-label="上传图片水印素材">
+              <img src="/static/icons/image.svg?v=20261115q" class="hmos" alt="">
+              <span id="wmAssetLabel">图片水印素材（可选）</span>
+            </button>
+            <span class="wm-asset-status" id="wmAssetStatus"></span>
+            <button type="button" class="wm-asset-clear is-hidden" id="wmAssetClear" aria-label="移除水印素材"><img src="/static/icons/close.svg?v=20261115q" class="hmos" alt=""></button>
           </div>
 
           <div class="file-card is-hidden" id="fileCard">
@@ -400,10 +414,10 @@
         </div>
         <div class="capability-list" aria-label="能力边界">
           <span class="capability is-ready">转码 <small>READY</small></span>
-          <span class="capability is-next">文字水印 <small>NEXT</small></span>
+          <span class="capability is-ready">文字水印 <small>READY</small></span>
           <span class="capability is-ready">DOTS 截图 <small>PREVIEW</small></span>
           <span class="capability is-ready">LLM 规划 <small>READY</small></span>
-          <span class="capability is-next">图片水印 <small>NEXT</small></span>
+          <span class="capability is-ready">图片水印 <small>READY</small></span>
           <span class="capability is-next">转动图 <small>NEXT</small></span>
           <span class="capability is-next">视频指纹 <small>NEXT</small></span>
         </div>

@@ -225,7 +225,29 @@ obs://video-transcode/                 # 旧桶保留：历史数据 + backup/
 ```
 
 
-### 4.4 HDR 原样保留 / HDR Vivid 探测 / 截图（transcode_service.py）
+### 4.4 水印引擎（`transcode_service.py`）
+
+四类水印统一由 plan 的 `.watermark` 步骤驱动，`style` 字段区分类型，`position` 复用六方位枚举
+（`BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll`）：
+
+| style | FFmpeg 实现 | 素材来源 |
+|---|---|---|
+| `text` | `_create_watermark_png()` 生成透明底中文 TTF 水印 PNG → `overlay`；滚动走 `drawtext` 动态 x | 无 |
+| `image` | 从 OBS 下载用户上传的图片素材 → `format=rgba` + 按比例缩放 → `overlay` 固定位置/动态 x 滚动 | 用户上传 PNG/JPG/WEBP |
+| `tiled` | `_create_pattern_tile()` 用 `geq` 生成 45° 斜纹 tile，`loop=-1` + `overlay=0:0` 平铺全屏 | 无 |
+| `invisible` | 同 tiled 但 alpha 极低（默认 20/255），弱可见 | 无 |
+
+`geq` 生成 tile 时**必须写全 r/g/b 四通道表达式**，否则 ffmpeg 报
+`A luminance or RGB expression is mandatory`（实测）。斜纹相位用 `X+Y`（45°）/ `X-Y`（135°）近似。
+图片素材上传走既有分块链路，图片 MIME/扩展名白名单在 `config.py:allowed_upload_mime`，
+图片上限 32 MB（`IMAGE_MAX_MB`）；上传后在需求里注入 `图片水印素材 upload_id=... filename=...`，
+由 fallback/LLM 解析出 `image_upload_id`。
+
+**隐形水印的技术边界**：本期实现是**弱可见水印**，不是可提取盲水印。它仅把图案透明度压低，
+肉眼几乎不可见，但可被有损压缩破坏、无法用密钥算法提取验证。实测经 H.264 crf18 重编码后
+PSNR ≈ 23.86。可提取盲水印（DCT/扩频域嵌入）FFmpeg 无现成方案，需引入隐写库逐帧处理，单独立项。
+
+### 4.5 HDR 原样保留 / HDR Vivid 探测 / 截图（transcode_service.py）
 
 这是本系统的核心技术亮点：**默认原样保留 HDR**（而非粗暴降 8-bit SDR），仅当用户明确要「SDR / 发微信 / 兼容普通设备」时才 tone map。
 
@@ -278,7 +300,7 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 - **SDR 源**：JPG 序列 + `-fps_mode passthrough`。
 - ZIP 打包全部帧；逐帧动态元数据（CUVA 005.1）不随静态图保留（格式边界）。
 
-### 4.5 LLM 规划器（llm.py）
+### 4.6 LLM 规划器（llm.py）
 
 调用华为云 MaaS 的 `deepseek-v4.1-flash-1017` 模型（OpenAI 兼容接口；独立 key `MAAS_BUKAOPU_KEY`，未配置回退 LongCat-2.5）：
 
@@ -288,7 +310,7 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 - **重试**：最多 3 次
 - **降级**：LLM 不可用时走 `fallback.py` 生成默认计划
 
-### 4.6 安全机制（security.py）
+### 4.7 安全机制（security.py）
 
 | 机制 | 说明 |
 |------|------|

@@ -2990,3 +2990,54 @@ main {
   }
 }
 
+
+/* 图片水印素材上传入口 */
+.wm-asset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.wm-asset-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: 1px dashed rgba(var(--acid-rgb), 0.4);
+  border-radius: 10px;
+  background: rgba(var(--acid-rgb), 0.03);
+  color: var(--paper);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: border-color 0.18s, background 0.18s;
+}
+.wm-asset-trigger:hover {
+  border-color: var(--acid);
+  background: rgba(var(--acid-rgb), 0.09);
+}
+.wm-asset-trigger .hmos {
+  width: 1.15em;
+  height: 1.15em;
+  color: var(--acid);
+}
+.wm-asset-status {
+  flex: 1;
+  font-size: 0.78rem;
+  color: var(--muted, #9aa);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wm-asset-clear {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 90, 90, 0.14);
+  color: #ff8a8a;
+  cursor: pointer;
+}
+.wm-asset-clear .hmos { width: 1em; height: 1em; }

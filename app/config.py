@@ -184,6 +184,20 @@ class Settings:
     max_upload_mb: int = field(
         default_factory=lambda: max(1, _env_int("MAX_UPLOAD_MB", 2048))
     )
+    # 图片水印素材体积上限（远小于视频；水印 logo 通常 <5MB）
+    image_max_mb: int = field(
+        default_factory=lambda: max(1, _env_int("IMAGE_MAX_MB", 32))
+    )
+    # 允许的上传类型：视频（主链路）+ 图片（水印素材）
+    allowed_upload_mime: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            m.strip() for m in os.getenv(
+                "ALLOWED_UPLOAD_MIME",
+                "video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v,"
+                "image/png,image/jpeg,image/webp",
+            ).split(",") if m.strip()
+        )
+    )
 
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "data" / "uploads"))))
 

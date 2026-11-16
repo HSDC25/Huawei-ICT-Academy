@@ -241,6 +241,32 @@ async def health() -> HealthResponse:
 UPLOAD_CHUNK_SIZE = max(1, int(os.getenv("UPLOAD_CHUNK_SIZE_MB", "2"))) * 1024 * 1024
 _upload_sessions: dict[str, dict] = {}
 
+# 图片水印素材：MIME + 扩展名白名单（水印支持 PNG/JPG/WEBP）
+IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
+IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
+
+
+def _is_image_upload(content_type: str | None, filename: str) -> bool:
+    """判断本次上传是否为图片素材（水印用）。"""
+    ct = (content_type or "").lower().split(";")[0].strip()
+    ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
+    return ct in IMAGE_MIMES or ext in IMAGE_EXTS
+
+
+def _validate_upload_type(content_type: str | None, filename: str) -> None:
+    """校验上传类型在白名单内（视频主链路 + 图片水印素材）。未知类型直接 415。"""
+    ct = (content_type or "").lower().split(";")[0].strip()
+    ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
+    allowed_ct = set(settings.allowed_upload_mime)
+    # 扩展名兜底：即使浏览器给了空/通配 MIME，也按扩展名判断
+    allowed_ext = {"mp4", "mov", "m4v", "webm", "mkv", "png", "jpg", "jpeg", "webp"}
+    if ct in allowed_ct or ext in allowed_ext:
+        return
+    raise HTTPException(
+        status_code=415,
+        detail=f"不支持的文件类型（{ct or ext or '未知'}）；仅支持 MP4/MOV/M4V/WebM/MKV 视频与 PNG/JPG/WEBP 图片。",
+    )
+
 
 class UploadInitRequest(BaseModel):
     filename: str
@@ -273,7 +299,9 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
             "width": meta.get("width"),
             "height": meta.get("height"),
             "codec": meta.get("codec"),
-            "probe_status": "ok" if meta else "unknown",
+            "kind": "image" if session.get("is_image") else "video",
+            "is_image": bool(session.get("is_image")),
+            "probe_status": "image" if session.get("is_image") else ("ok" if meta else "unknown"),
             "is_hdr": meta.get("is_hdr"),
             "hdr_type": meta.get("hdr_type"),
             "is_hdr_vivid": meta.get("is_hdr_vivid"),
@@ -299,20 +327,25 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
 async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> JSONResponse:
     _require_access(request)
     _prune_upload_sessions()
-    max_bytes = settings.max_upload_mb * 1024 * 1024
+    filename = Path(payload.filename or "upload.mp4").name
+    _validate_upload_type(payload.content_type, filename)
+    is_image = _is_image_upload(payload.content_type, filename)
+    # 图片素材用更小的上限（水印 logo 通常 <5MB）
+    limit_mb = settings.image_max_mb if is_image else settings.max_upload_mb
+    max_bytes = limit_mb * 1024 * 1024
     if payload.size_bytes <= 0 or payload.size_bytes > max_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"文件超过 {settings.max_upload_mb} MB 限制。",
+            detail=f"文件超过 {limit_mb} MB 限制。",
         )
     upload_id = uuid.uuid4().hex[:16]
-    filename = Path(payload.filename or "upload.mp4").name
     local_dir = settings.upload_dir / upload_id
     (local_dir / "chunks").mkdir(parents=True, exist_ok=True)
     _upload_sessions[upload_id] = {
         "filename": filename,
         "content_type": payload.content_type,
         "size_bytes": payload.size_bytes,
+        "is_image": is_image,
         "parts": 0,
         "state": "uploading",
         "created": monotonic(),
@@ -399,11 +432,14 @@ async def upload_video(
     """接收视频文件上传，存到 OBS，返回 upload_id 和元数据。"""
     _require_access(request)
 
-    max_bytes = settings.max_upload_mb * 1024 * 1024
-
-    upload_id = uuid.uuid4().hex[:16]
     # 文件名净化：仅取 basename，杜绝 ../ 路径遍历
     filename = Path(file.filename or "upload.mp4").name or "upload.mp4"
+    _validate_upload_type(file.content_type, filename)
+    is_image = _is_image_upload(file.content_type, filename)
+    limit_mb = settings.image_max_mb if is_image else settings.max_upload_mb
+    max_bytes = limit_mb * 1024 * 1024
+
+    upload_id = uuid.uuid4().hex[:16]
 
     # 流式写入本地临时目录，避免整文件读入内存；超限立即中止并清理
     local_dir = settings.upload_dir / upload_id
@@ -420,7 +456,7 @@ async def upload_video(
                 if size_bytes > max_bytes:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"文件超过 {settings.max_upload_mb} MB 限制。",
+                        detail=f"文件超过 {limit_mb} MB 限制。",
                     )
                 target.write(chunk)
         if size_bytes == 0:
@@ -452,7 +488,9 @@ async def upload_video(
         "width": meta.get("width"),
         "height": meta.get("height"),
         "codec": meta.get("codec"),
-        "probe_status": "ok" if meta else "unknown",
+        "kind": "image" if is_image else "video",
+        "is_image": is_image,
+        "probe_status": "image" if is_image else ("ok" if meta else "unknown"),
         "is_hdr": meta.get("is_hdr"),
         "hdr_type": meta.get("hdr_type"),
         "is_hdr_vivid": meta.get("is_hdr_vivid"),

@@ -41,6 +41,15 @@
 			@jxl path *.jxl
 			header @jxl Content-Type "image/jxl"
 
+			@png path *.png
+			header @png Content-Type "image/png"
+
+			@jpeg path *.jpg *.jpeg
+			header @jpeg Content-Type "image/jpeg"
+
+			@webp path *.webp
+			header @webp Content-Type "image/webp"
+
 			file_server {
 				hide .*
 			}

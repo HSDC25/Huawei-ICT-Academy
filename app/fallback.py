@@ -76,22 +76,30 @@ def _extract_resolution(prompt: str) -> str | None:
     return None
 
 
-def _extract_watermark(prompt: str) -> tuple[str, str, str | None]:
+def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
+    """从需求中提取水印意图。
+
+    返回 (text, position, style, extra_params, warning)：
+      style ∈ text / image / tiled / invisible
+      extra_params 含 image_upload_id / opacity / angle / spacing / color
+    """
     text = ""
     position = "BottomRight"
     warning = None
+    lower = prompt.lower()
+    style = "text"
+    extra: dict = {}
 
     # 先匹配「加 XXX 水印」（文字在水印前面）
     match = re.search(r"加\s*[「『\"']?(.+?)[」』\"']?\s*水印", prompt)
     if match:
         text = match.group(1).strip()
+        # 去掉紧邻"水印"的类型修饰词（文字/图片/隐形/全屏斜纹），避免提取成"YANLINK 文字"
+        text = re.sub(r"(?:文字|图片|隐形|全屏斜纹|斜纹|滚动)$", "", text).strip()
     else:
-        # 再匹配「水印: XXX」或「水印XXX」（文字在水印后面）
         match = re.search(r"水印[：:\s]*[「『\"']?(.+?)[」』\"']?", prompt)
         if match:
             text = match.group(1).strip()
-    if not text and "水印" in prompt:
-        text = "靠谱的不靠谱工坊"
 
     if "左上" in prompt:
         position = "TopLeft"
@@ -106,12 +114,31 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str | None]:
     elif "居中" in prompt or "中间" in prompt:
         position = "Center"
 
-    if "图片水印" in prompt or "logo 水印" in prompt or "logo水印" in prompt:
-        warning = "图片水印需要额外素材；当前版本仅支持文字水印。"
+    # 水印类型识别（优先级：隐形 > 斜纹 > 图片 > 文字）
+    if "隐形水印" in prompt or "不可见水印" in prompt or "暗水印" in prompt:
+        style = "invisible"
+        extra["opacity"] = 0.08
+        warning = "低可见度水印仅供演示，不具备防提取能力，有损压缩后会失真。"
+    elif "全屏斜纹" in prompt or "斜纹水印" in prompt or "斜纹" in prompt or "tiled" in lower:
+        style = "tiled"
+        extra["opacity"] = 0.35
+        extra["angle"] = 45
+        extra["spacing"] = 24
+    elif any(kw in prompt for kw in ("图片水印", "logo 水印", "logo水印", "图片logo")) or "image watermark" in lower:
+        style = "image"
+        # 尝试从「素材 upload_id=xxx」或「图片素材 xxx」中提取 upload_id
+        m = re.search(r"(?:upload_id|素材)[=:\s]*([0-9a-f]{16})", lower)
+        if m:
+            extra["image_upload_id"] = m.group(1)
+        m = re.search(r"([\w\-]+\.(?:png|jpe?g|webp))", lower)
+        if m:
+            extra["image_filename"] = m.group(1)
+        if not extra.get("image_upload_id"):
+            warning = "图片水印需提供已上传的图片素材 upload_id；未指定时不会叠加图片。"
 
     if not text:
         text = "靠谱的不靠谱工坊"
-    return text[:24], position, warning
+    return text[:24], position, style, extra, warning
 
 
 def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
@@ -133,7 +160,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     shot_cfg = _extract_screenshot_config(compact)
     shot_count = shot_cfg["count"]
     resolution = _extract_resolution(compact)
-    watermark_text, watermark_position, watermark_warning = _extract_watermark(compact)
+    watermark_text, watermark_position, watermark_style, watermark_extra, watermark_warning = _extract_watermark(compact)
     if watermark_warning:
         warnings.append(watermark_warning)
 
@@ -211,19 +238,32 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         )
 
     if watermark_text:
+        _wm_title = {
+            "text": "叠加文字水印",
+            "image": "叠加图片水印",
+            "tiled": "叠加全屏斜纹",
+            "invisible": "叠加隐形水印",
+        }.get(watermark_style, "叠加水印")
+        _wm_desc = {
+            "text": f"将“{watermark_text}”放在画面 {watermark_position}，随转码一并下发。",
+            "image": f"将上传的图片素材放在画面 {watermark_position}（若未指定素材则跳过）。",
+            "tiled": f"全屏平铺斜纹水印（低对比），随转码一并下发。",
+            "invisible": f"全屏叠加低可见度水印（仅供演示，不具备防提取能力）。",
+        }.get(watermark_style, f"叠加水印（{watermark_position}）。")
+        _wm_params = {
+            "text": watermark_text,
+            "position": watermark_position,
+            "style": watermark_style,
+            "text_context_base64": None,
+        }
+        _wm_params.update(watermark_extra)
         actions.append(
             ActionStep(
                 id="watermark",
                 tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
-                title="叠加文字水印",
-                description=(
-                    f"将“{watermark_text}”放在画面 {watermark_position}，随转码一并下发。"
-                ),
-                params={
-                    "text": watermark_text,
-                    "position": watermark_position,
-                    "text_context_base64": None,
-                },
+                title=_wm_title,
+                description=_wm_desc,
+                params=_wm_params,
             )
         )
 
