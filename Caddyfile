@@ -3,6 +3,15 @@
 	log {
 		output stdout
 		level INFO
+		# 需要 Caddy >= 2.5（format filter）；低于该版本请先升级 Caddy。
+		format filter {
+			request>headers>X-Access-Token delete
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			request>headers>Proxy-Authorization delete
+			wrap json
+		}
 	}
 
 	route {

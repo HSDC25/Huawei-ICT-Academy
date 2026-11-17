@@ -1,171 +1,293 @@
-"""安全回归测试：验证审计报告 H-1~H-4, M-1, M-4, M-6, M-7 的修复。"""
+"""安全回归测试：覆盖 H-1/H-2/H-3(配置)/M-1/M-2/M-4/M-6/M-7/M-8。
+
+测试不依赖真实 OBS、FFmpeg 或 MaaS；所有网络/子进程路径都被绕过。
+"""
 from __future__ import annotations
 
-import os
-os.environ.setdefault("ALLOW_INSECURE_DOWNLOADS", "1")
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+import app.main as main_module
+from app.config import Settings
 from app.main import app
+from app.models import ClipRequest, ImageResizeRequest, MediaInfo
+from app.planner import normalize_plan
+from app.security import (
+    _safe_compare,
+    _token_signature,
+    issue_scoped_token,
+    parse_scoped_token,
+    sign_download,
+    verify_download,
+    verify_scoped_token,
+)
 
-client = TestClient(app)
-
-
-# ── H-1: /api/transcode 恶意参数被 normalize_plan 拦截 ──
-
-def test_transcode_rejects_malicious_count():
-    """H-1: count=1000000 应被 normalize_plan clamp 或拒绝，不应直接传给 FFmpeg。"""
-    # 先注册一个上传记录
-    resp = client.post("/api/uploads/init", json={
-        "filename": "test.mp4",
-        "size_bytes": 1024,
-        "content_type": "video/mp4",
-    })
-    # 可能需要认证；如果没有 ACCESS_TOKEN 环境变量，中间件放行
-    if resp.status_code == 401:
-        # 测试环境无口令，跳过
-        return
-    assert resp.status_code in (200, 201)
-    upload_id = resp.json().get("upload_id", "test1234567890ab")
-
-    # 提交恶意 plan
-    resp = client.post("/api/transcode", json={
-        "upload_id": upload_id,
-        "filename": "test.mp4",
-        "plan": {"pipeline": [
-            {"tool": "video.transcode", "params": {"max_size_mb": 999999}},
-            {"tool": "video.thumbnail", "params": {"count": 1000000}},
-        ]},
-        "media": {"duration_seconds": 10, "width": 3840, "height": 2160, "size_mb": 29},
-    })
-    # 应该被 normalize_plan 拦截（400 或正常排队后 clamp）
-    assert resp.status_code in (400, 404, 422), f"恶意参数未被拦截: {resp.status_code}"
+SECRET = "unit-test-download-secret"
+ACCESS = "unit-test-access-token"
 
 
-# ── M-4: 非 ASCII token 不触发 500 ──
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    test_settings = Settings(
+        access_token=ACCESS,
+        download_secret=SECRET,
+        upload_dir=tmp_path,
+        max_upload_mb=1,
+        image_max_mb=1,
+        rate_limit_plans_per_minute=9999,
+        rate_limit_jobs_per_minute=9999,
+    )
+    monkeypatch.setattr(main_module, "settings", test_settings)
+    main_module.active_sessions.clear()
+    main_module._upload_sessions.clear()
+    main_module.used_login_tickets.clear()
+    yield TestClient(app)
+    main_module.active_sessions.clear()
+    main_module._upload_sessions.clear()
+    main_module.used_login_tickets.clear()
 
-def test_non_ascii_token_returns_401_not_500():
-    """M-4: _safe_compare 对非 ASCII 输入返回 False 而非抛异常。"""
-    from app.security import _safe_compare
-    # 非 ASCII 输入不应抛异常，应返回 False
+
+def _headers(token: str = ACCESS) -> dict[str, str]:
+    return {"X-Access-Token": token}
+
+
+def _init(client: TestClient, size: int = 10, filename: str = "a.mp4"):
+    return client.post(
+        "/api/uploads/init",
+        headers=_headers(),
+        json={"filename": filename, "size_bytes": size, "content_type": "video/mp4"},
+    )
+
+
+# ── M-4: 非 ASCII 比较不抛异常 ─────────────────────────────────────────────
+def test_safe_compare_non_ascii_returns_false():
     assert _safe_compare("中文口令", "access_token") is False
     assert _safe_compare("access_token", "中文口令") is False
-    assert _safe_compare("", "") is True  # 空字符串比较
+    assert _safe_compare("same", "same") is True
 
 
-def test_non_ascii_bearer_returns_401_not_500():
-    """M-4: _access_failure 对非 ASCII token 不触发 500。"""
-    # httpx 不允许非 ASCII header，但 _safe_compare 层面已防护
-    # 这里验证正常 ASCII 错误 token 返回 401
-    resp = client.post("/api/plans", json={"prompt": "test"}, headers={
-        "X-Access-Token": "wrong-token",
-    })
-    assert resp.status_code in (401, 422), f"错误 token 导致 {resp.status_code}，期望 401/422"
+# ── H-2 / M-8: token 格式、TTL 上限、jti ───────────────────────────────────
+def test_scoped_token_normal_ttl_works():
+    token = issue_scoped_token("session", SECRET, 3600)
+    claims = parse_scoped_token(token, "session", SECRET)
+    assert claims is not None
+    assert claims[1] > int(time.time())
+    assert verify_scoped_token(token, "session", SECRET) is True
 
 
-def test_oversized_token_returns_401_not_500():
-    """M-4: 超长 token 应返回 401，不应 500。"""
-    resp = client.post("/api/plans", json={"prompt": "test"}, headers={
-        "X-Access-Token": "A" * 10000,
-    })
-    assert resp.status_code in (401, 422), f"超长 token 导致 {resp.status_code}，期望 401/422"
+def test_scoped_token_rejects_far_future_exp():
+    far_future = int(time.time()) + 86400 * 365 * 73
+    jti = "a" * 16
+    token = f"{far_future}.{jti}.{_token_signature('session', far_future, jti, SECRET)}"
+    assert parse_scoped_token(token, "session", SECRET) is None
 
 
-# ── M-6: upload_id 格式校验 ──
-
-def test_upload_id_with_path_traversal_rejected():
-    """M-6: upload_id 含 ../ 应被 Pydantic 拒绝。"""
-    from app.models import ImageResizeRequest, ClipRequest
-    from pydantic import ValidationError
-
-    for model in [ImageResizeRequest, ClipRequest]:
-        try:
-            model(upload_id="../../etc/passwd", size={"width": 100})
-            assert False, "Path traversal upload_id 未被拒绝"
-        except ValidationError:
-            pass  # 期望被拒绝
+def test_scoped_token_is_unique_per_issue():
+    first = issue_scoped_token("session", SECRET, 3600)
+    second = issue_scoped_token("session", SECRET, 3600)
+    assert first != second
+    assert parse_scoped_token(first, "session", SECRET) is not None
+    assert parse_scoped_token(second, "session", SECRET) is not None
 
 
-def test_upload_id_with_slash_rejected():
-    """M-6: upload_id 含 / 应被拒绝。"""
-    from app.models import ImageResizeRequest
-    from pydantic import ValidationError
-
-    try:
-        ImageResizeRequest(upload_id="x/../../output", size={"width": 100})
-        assert False, "含 / 的 upload_id 未被拒绝"
-    except ValidationError:
-        pass
-
-
-def test_upload_id_valid_hex_accepted():
-    """M-6: 合法的 hex upload_id 应被接受。"""
-    from app.models import ImageResizeRequest
-    req = ImageResizeRequest(upload_id="abc123def4567890", size={"width": 100})
-    assert req.upload_id == "abc123def4567890"
-
-
-# ── M-7: verify_download secret 为空时默认拒绝 ──
-
-def test_verify_download_rejects_when_no_secret():
-    """M-7: download_secret 为空时 verify_download 返回 False。"""
-    from app.security import verify_download
-    # 无 secret 时应返回 False（而非以前的 True）
+# ── M-7: 无密钥时下载默认拒绝 ─────────────────────────────────────────────
+def test_verify_download_rejects_without_secret():
     assert verify_download("/path", "12345", "sig", "") is False
 
 
 def test_verify_download_works_with_secret():
-    """M-7: 有 secret 时 verify_download 正常工作。"""
-    from app.security import verify_download, sign_download
-    secret = "test-secret-key"
-    signed = sign_download("/path", secret, ttl_seconds=300)
-    # signed 格式: /path?exp=xxx&sig=yyy
-    from urllib.parse import urlparse, parse_qs
-    qs = parse_qs(urlparse(signed).query)
-    assert verify_download("/path", qs["exp"][0], qs["sig"][0], secret) is True
+    signed = sign_download("/path", SECRET, ttl_seconds=300)
+    query = parse_qs(urlparse(signed).query)
+    assert verify_download("/path", query["exp"][0], query["sig"][0], SECRET) is True
 
 
-# ── H-2: token exp 上限校验 ──
-
-def test_scoped_token_rejects_far_future_exp():
-    """H-2: 伪造的超长有效期 token 应被拒绝。"""
-    from app.security import verify_scoped_token, _signature
-    import time
-    secret = "test-secret-key"
-    # 伪造 2099 年过期的 token
-    far_future = int(time.time()) + 86400 * 365 * 73  # ~73 年后
-    sig = _signature("access:session", far_future, secret)
-    fake_token = f"{far_future}.{sig}"
-    assert verify_scoped_token(fake_token, "session", secret) is False
+# ── M-6: upload_id 格式校验 ───────────────────────────────────────────────
+def test_upload_id_path_traversal_rejected():
+    for model in (ImageResizeRequest, ClipRequest):
+        with pytest.raises(ValidationError):
+            model(upload_id="../../etc/passwd")  # type: ignore[arg-type]
 
 
-def test_scoped_token_normal_ttl_works():
-    """H-2: 正常 TTL 的 token 应被接受。"""
-    from app.security import issue_scoped_token, verify_scoped_token
-    secret = "test-secret-key"
-    token = issue_scoped_token("session", secret, 3600)
-    assert verify_scoped_token(token, "session", secret) is True
+def test_upload_id_slash_rejected():
+    with pytest.raises(ValidationError):
+        ImageResizeRequest(upload_id="x/../../output")
 
 
-# ── M-1: 上传类型校验 AND 逻辑 ──
+def test_upload_id_valid_hex_accepted():
+    assert ImageResizeRequest(upload_id="abc123def4567890").upload_id == "abc123def4567890"
 
+
+# ── M-1: MIME 与扩展名必须同类别 ─────────────────────────────────────────
 def test_upload_type_mismatch_rejected():
-    """M-1: video/mp4 MIME + .html 扩展名应被拒绝。"""
-    from app.main import _validate_upload_type
-    from fastapi import HTTPException
-    try:
-        _validate_upload_type("video/mp4", "evil.html")
-        assert False, "MIME+扩展名不匹配未被拒绝"
-    except HTTPException as e:
-        assert e.status_code == 415
+    with pytest.raises(HTTPException) as exc:
+        main_module._validate_upload_type("video/mp4", "evil.html")
+    assert exc.value.status_code == 415
+    # 视频 MIME + 图片扩展名也必须拒绝（修复前会通过）
+    with pytest.raises(HTTPException):
+        main_module._validate_upload_type("video/mp4", "evil.png")
+    with pytest.raises(HTTPException):
+        main_module._validate_upload_type("image/png", "evil.mp4")
 
 
 def test_upload_type_match_accepted():
-    """M-1: video/mp4 MIME + .mp4 扩展名应被接受。"""
-    from app.main import _validate_upload_type
-    _validate_upload_type("video/mp4", "test.mp4")  # 不抛异常即通过
+    main_module._validate_upload_type("video/mp4", "test.mp4")
+    main_module._validate_upload_type("image/png", "logo.png")
 
 
-def test_upload_type_image_accepted():
-    """M-1: image/png MIME + .png 扩展名应被接受。"""
-    from app.main import _validate_upload_type
-    _validate_upload_type("image/png", "logo.png")  # 不抛异常即通过
+def test_upload_type_empty_mime_uses_extension():
+    main_module._validate_upload_type(None, "test.mp4")
+    main_module._validate_upload_type(None, "logo.png")
+    with pytest.raises(HTTPException):
+        main_module._validate_upload_type(None, "evil.html")
+
+
+# ── H-1: normalize_plan 对直连参数做 clamp ───────────────────────────────
+def test_normalize_clamps_direct_transcode_params():
+    media = MediaInfo(duration_seconds=10, width=3840, height=2160, size_mb=29)
+    plan = normalize_plan(
+        {
+            "pipeline": [
+                {"tool": "local.transcode", "params": {"max_size_mb": 999999}},
+                {"tool": "local.thumbnail", "params": {"count": 1000000}},
+            ]
+        },
+        "",
+        media,
+        mode="local",
+    )
+    steps = {step.tool: step for step in plan.pipeline}
+    assert steps["local.transcode"].params["max_size_mb"] <= 4096
+    assert steps["local.thumbnail"].params["count"] <= 120
+
+
+# ── M-2: 分块上传大小/序号校验与失败清理 ─────────────────────────────────
+def test_chunk_total_size_exceeded_returns_413_and_cleans(client: TestClient, tmp_path: Path):
+    init = _init(client, size=10)
+    assert init.status_code == 200, init.text
+    upload_id = init.json()["upload_id"]
+    resp = client.put(
+        f"/api/uploads/{upload_id}/chunks/0",
+        headers=_headers(),
+        content=b"0123456789A",  # 11 bytes > 声明的 10
+    )
+    assert resp.status_code == 413, resp.text
+    assert not (tmp_path / upload_id).exists()
+
+
+def test_chunk_index_out_of_declared_range_rejected(client: TestClient):
+    init = _init(client, size=10)
+    upload_id = init.json()["upload_id"]
+    resp = client.put(
+        f"/api/uploads/{upload_id}/chunks/1",
+        headers=_headers(),
+        content=b"x",
+    )
+    assert resp.status_code == 400, resp.text
+
+
+def test_chunk_oversized_rejected(client: TestClient):
+    init = _init(client, size=10)
+    upload_id = init.json()["upload_id"]
+    resp = client.put(
+        f"/api/uploads/{upload_id}/chunks/0",
+        headers=_headers(),
+        content=b"x" * (2 * 1024 * 1024 + 1),
+    )
+    assert resp.status_code == 413, resp.text
+
+
+def test_complete_size_mismatch_cleans_directory(client: TestClient, tmp_path: Path):
+    init = _init(client, size=5)
+    upload_id = init.json()["upload_id"]
+    resp = client.put(
+        f"/api/uploads/{upload_id}/chunks/0",
+        headers=_headers(),
+        content=b"abc",  # 3 != 5
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.post(f"/api/uploads/{upload_id}/complete", headers=_headers())
+    assert resp.status_code == 400, resp.text
+    assert not (tmp_path / upload_id).exists()
+
+
+# ── M-8: session token 可通过 logout 吊销 ────────────────────────────────
+def test_session_token_can_be_revoked(client: TestClient):
+    ticket = issue_scoped_token("login", SECRET, 900)
+    resp = client.post("/api/session", json={"ticket": ticket})
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["token"]
+
+    ok = _init(client)
+    assert ok.status_code == 200
+    # 带 session token 访问受保护接口
+    resp = client.post(
+        "/api/uploads/init",
+        headers=_headers(token),
+        json={"filename": "b.mp4", "size_bytes": 10, "content_type": "video/mp4"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post("/api/session/logout", headers=_headers(token))
+    assert resp.status_code == 204
+
+    resp = client.post(
+        "/api/uploads/init",
+        headers=_headers(token),
+        json={"filename": "c.mp4", "size_bytes": 10, "content_type": "video/mp4"},
+    )
+    assert resp.status_code == 401, resp.text
+
+
+def test_login_ticket_single_use(client: TestClient):
+    ticket = issue_scoped_token("login", SECRET, 900)
+    assert client.post("/api/session", json={"ticket": ticket}).status_code == 200
+    assert client.post("/api/session", json={"ticket": ticket}).status_code == 401
+
+
+# ── M-3: OBS 凭据不进入 obsutil argv ──────────────────────────────────────
+def test_obs_credentials_not_in_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    import subprocess
+
+    from app import obs
+
+    obs_settings = Settings(obs_ak="test-ak", obs_sk="test-sk", obs_endpoint="obs.test")
+    monkeypatch.setattr(obs, "settings", obs_settings)
+    monkeypatch.setattr(obs, "_OBS_HOME", tmp_path)
+    monkeypatch.setattr(obs, "_OBS_CONFIG", tmp_path / ".obsutilconfig")
+    monkeypatch.setattr(obs, "_OBS_CRED_FILE", tmp_path / "no-such-creds")
+    obs._obs_env.clear()
+    obs._obs_cred_signature = None
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env", {})
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(obs.subprocess, "run", fake_run)
+    assert obs.refresh_obs_credentials(force=True) is True
+    obs._obsutil("ls", timeout=1)
+    assert captured["cmd"] == ["obsutil", "ls"]
+    assert all("-i=" not in part and "-k=" not in part for part in captured["cmd"])
+    assert captured["env"].get("OBS_ACCESS_KEY_ID") == "test-ak"
+    assert captured["env"].get("OBS_SECRET_ACCESS_KEY") == "test-sk"
+    assert (tmp_path / ".obsutilconfig").exists()
+    import os
+    if os.name != "nt":
+        # 仅在类 Unix 环境校验，Windows 上 chmod 语义不同。
+        assert (tmp_path / ".obsutilconfig").stat().st_mode & 0o777 == 0o600
+
+
+# ── H-3: Caddy 配置必须删除认证头 ────────────────────────────────────────
+def test_caddy_config_redacts_auth_headers():
+    root = Path(__file__).resolve().parents[1]
+    for name in ("Caddyfile", "deploy/Caddyfile.129"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "request>headers>X-Access-Token delete" in text, name
+        assert "request>headers>Authorization delete" in text, name

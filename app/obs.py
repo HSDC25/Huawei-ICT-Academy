@@ -17,13 +17,58 @@ import threading
 import time
 from pathlib import Path
 
-from .config import settings
+from .config import BASE_DIR, settings
+
+# M-3: 不再通过 obsutil 命令行参数传递 AK/SK/Token。凭据写入应用私有目录下的
+# .obsutilconfig（目录 0700、文件 0600），并通过 HOME 指向该目录让 obsutil 读取。
+_OBS_HOME = Path(
+    (os.getenv("OBS_HOME", "").strip() or str(BASE_DIR / "data" / "obs-home"))
+)
+_OBS_CONFIG = _OBS_HOME / ".obsutilconfig"
+_obs_env: dict[str, str] = {}
+_obs_lock = threading.Lock()
 
 
 def _obsutil(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
-    """执行 obsutil 命令。"""
+    """执行 obsutil 命令，凭据只通过私有配置文件和子进程环境传递。"""
+    if not _obs_env:
+        refresh_obs_credentials()
+    env = os.environ.copy()
+    with _obs_lock:
+        env.update(_obs_env)
     cmd = ["obsutil", *args]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    return subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env
+    )
+
+
+def _write_obs_config(ak: str, sk: str, token: str) -> None:
+    """原子写入 obsutil 配置，权限收紧到 0600。"""
+    _OBS_HOME.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(_OBS_HOME, 0o700)
+    except OSError:
+        pass
+    lines = [
+        f"endpoint={settings.obs_endpoint}",
+        f"ak={ak}",
+        f"sk={sk}",
+        f"token={token}",
+        # 允许 obsutil 从 OBS_ACCESS_KEY_ID 等环境变量链式获取凭据（新版本支持）。
+        "autoChooseSecurityProvider=true",
+        "",
+    ]
+    tmp = _OBS_CONFIG.with_name(".obsutilconfig.tmp")
+    tmp.write_text("\n".join(lines), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, _OBS_CONFIG)
+    try:
+        os.chmod(_OBS_CONFIG, 0o600)
+    except OSError:
+        pass
 
 
 def obs_key(upload_id: str, filename: str, prefix: str = "input") -> str:
@@ -187,7 +232,7 @@ def sign_url_autodelete(
 def sign_url_only(
     obs_object_key: str, expire_seconds: int | None = None, bucket: str | None = None
 ) -> str:
-    """H-4 安全修复：只签名不调度删除，用于预览 URL。"""
+    """只签名不调度删除，用于预览 URL（H-4）。"""
     ttl = int(expire_seconds if expire_seconds is not None else settings.signed_url_ttl_seconds)
     bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
     return sign_url(obs_object_key, ttl, bucket=bucket)
@@ -199,8 +244,12 @@ _OBS_CRED_FILE = Path("/tmp/hw_creds.sh")
 
 
 def refresh_obs_credentials(force: bool = False) -> bool:
-    """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到 obsutil 配置，凭证过期自动刷新。"""
-    global _obs_cred_signature
+    """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到私有 obsutil 配置。
+
+    M-3：凭据不再作为 obsutil 命令行参数出现；写入 0600 配置文件，并通过
+    HOME/OBS_ACCESS_KEY_ID 等环境变量传给子进程。
+    """
+    global _obs_cred_signature, _obs_env
     creds: dict[str, str] = {}
     if _OBS_CRED_FILE.exists():
         for line in _OBS_CRED_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -217,13 +266,21 @@ def refresh_obs_credentials(force: bool = False) -> bool:
     signature = hashlib.sha256((ak + sk + token).encode()).hexdigest()[:12]
     if not force and signature == _obs_cred_signature:
         return True
-    args = ["config", f"-i={ak}", f"-k={sk}", f"-e={settings.obs_endpoint}"]
-    if token:
-        args.append(f"-t={token}")
-    result = _obsutil(*args, timeout=30)
-    if result.returncode != 0:
-        print(f"[OBS] credential sync failed: {result.stderr[:200]}")
+    try:
+        _write_obs_config(ak, sk, token)
+    except OSError as exc:
+        print(f"[OBS] credential file write failed: {exc}")
         return False
+    new_env = {
+        "HOME": str(_OBS_HOME),
+        "OBS_ACCESS_KEY_ID": ak,
+        "OBS_SECRET_ACCESS_KEY": sk,
+        "OBS_SECURITY_TOKEN": token,
+        "OBSUTIL_CONFIG": str(_OBS_CONFIG),
+    }
+    with _obs_lock:
+        _obs_env.clear()
+        _obs_env.update(new_env)
     _obs_cred_signature = signature
     print(f"[OBS] credentials synced (sig={signature})")
     return True

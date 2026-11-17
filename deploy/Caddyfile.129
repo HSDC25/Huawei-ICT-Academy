@@ -19,7 +19,15 @@ https://129.204.17.193 {
 			roll_keep 5
 			roll_keep_for 168h
 		}
-		format json
+		# H-3: 访问日志不记录认证头，避免口令/token 落盘（需 Caddy >= 2.5）。
+		format filter {
+			request>headers>X-Access-Token delete
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			request>headers>Proxy-Authorization delete
+			wrap json
+		}
 	}
 
 	route {

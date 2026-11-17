@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
+import secrets
 import time
 from collections import deque
+
+# H-2: token 有效期上限（24 小时），拒绝伪造的远期过期时间。
+_MAX_TOKEN_TTL = 86400
+_TOKEN_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 class SlidingWindowLimiter:
@@ -36,19 +42,21 @@ class SlidingWindowLimiter:
 
 
 def _safe_compare(left: str, right: str) -> bool:
-    """M-4 安全修复：compare_digest 对非 ASCII 抛 TypeError，统一包装。"""
+    """M-4: compare_digest 对非 ASCII 会抛 TypeError，统一编码并降级为 False。"""
     try:
         return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
     except (TypeError, ValueError, AttributeError):
         return False
 
 
-# H-2: token 过期时间上限（不超过 24 小时）
-_MAX_TOKEN_TTL = 86400
-
-
 def _signature(path: str, expires: int, secret: str) -> str:
     message = f"{path}\n{expires}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+def _token_signature(purpose: str, expires: int, token_id: str, secret: str) -> str:
+    # M-8: 把 jti 纳入签名，保证同一秒签发的 token 也唯一，并可按 jti 吊销。
+    message = f"access:{purpose}:{token_id}\n{expires}".encode()
     return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
 
 
@@ -73,7 +81,7 @@ def verify_download(
     now: int | None = None,
 ) -> bool:
     if not secret:
-        # M-7 安全修复：secret 为空时默认拒绝，而非放行
+        # M-7: secret 为空时默认拒绝，而不是放行。
         return False
     if not expires or not signature:
         return False
@@ -86,13 +94,56 @@ def verify_download(
         return False
     expected = _signature(path, expires_at, secret)
     return _safe_compare(expected, signature)
-def issue_scoped_token(purpose: str, secret: str, ttl_seconds: int) -> str:
-    """Issue a signed bearer token scoped to login/session purposes."""
+
+
+def issue_scoped_token(
+    purpose: str,
+    secret: str,
+    ttl_seconds: int,
+    token_id: str | None = None,
+) -> str:
+    """Issue a signed bearer token scoped to login/session purposes.
+
+    Token format: ``<expires>.<jti>.<signature>``. The jti lets the caller keep
+    a server-side session table so a single token can be revoked.
+    """
     if not secret:
         return ""
     expires = int(time.time()) + max(1, min(ttl_seconds, _MAX_TOKEN_TTL))
-    signature = _signature(f"access:{purpose}", expires, secret)
-    return f"{expires}.{signature}"
+    token_id = token_id or secrets.token_hex(8)
+    signature = _token_signature(purpose, expires, token_id, secret)
+    return f"{expires}.{token_id}.{signature}"
+
+
+def parse_scoped_token(
+    token: str | None,
+    purpose: str,
+    secret: str,
+    now: int | None = None,
+) -> tuple[str, int] | None:
+    """Return ``(jti, expires_at)`` for a valid token, else ``None``."""
+    if not secret or not token:
+        return None
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    raw_expires, token_id, signature = parts
+    if not _TOKEN_ID_RE.match(token_id):
+        return None
+    try:
+        expires_at = int(raw_expires)
+    except (TypeError, ValueError):
+        return None
+    current = int(time.time()) if now is None else int(now)
+    if expires_at < current:
+        return None
+    # H-2: 拒绝超过上限的远期 token（例如伪造的 2099 年 token）。
+    if expires_at > current + _MAX_TOKEN_TTL:
+        return None
+    expected = _token_signature(purpose, expires_at, token_id, secret)
+    if not _safe_compare(expected, signature):
+        return None
+    return token_id, expires_at
 
 
 def verify_scoped_token(
@@ -101,18 +152,4 @@ def verify_scoped_token(
     secret: str,
     now: int | None = None,
 ) -> bool:
-    if not secret or not token or "." not in token:
-        return False
-    raw_expires, signature = token.split(".", 1)
-    try:
-        expires_at = int(raw_expires)
-    except (TypeError, ValueError):
-        return False
-    current = int(time.time()) if now is None else int(now)
-    if expires_at < current:
-        return False
-    # H-2: 拒绝超长有效期 token（伪造的 2099 年 token）
-    if expires_at > current + _MAX_TOKEN_TTL:
-        return False
-    expected = _signature(f"access:{purpose}", expires_at, secret)
-    return _safe_compare(expected, signature)
+    return parse_scoped_token(token, purpose, secret, now=now) is not None

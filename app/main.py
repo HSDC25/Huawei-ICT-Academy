@@ -7,6 +7,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 import threading
 import uuid
@@ -45,6 +46,7 @@ from .obs import download_from_obs, obs_key, sign_url, sign_url_autodelete, sign
 from .security import (
     SlidingWindowLimiter,
     issue_scoped_token,
+    parse_scoped_token,
     sign_download,
     verify_download,
     verify_scoped_token,
@@ -88,6 +90,20 @@ def _recall(store: OrderedDict, key: str):
 
 used_login_tickets: OrderedDict[str, float] = OrderedDict()
 
+# M-8: 服务端会话表，jti -> (创建时间 monotonic, 过期时间 epoch)。
+# 只有本进程签发且未吊销的 session token 才能访问；重启后所有 session 失效，
+# 需要重新使用登录票据换取 token。
+active_sessions: OrderedDict[str, tuple[float, int]] = OrderedDict()
+_MAX_ACTIVE_SESSIONS = 10000
+
+
+def _prune_active_sessions() -> None:
+    now = time.time()
+    for jti in [key for key, (_, expires) in active_sessions.items() if expires < now]:
+        active_sessions.pop(jti, None)
+    while len(active_sessions) > _MAX_ACTIVE_SESSIONS:
+        active_sessions.popitem(last=False)
+
 
 def _consume_login_ticket(ticket: str) -> bool:
     now = monotonic()
@@ -104,23 +120,36 @@ def _consume_login_ticket(ticket: str) -> bool:
     return True
 
 
-def _access_failure(request: Request) -> JSONResponse | None:
-    if not settings.access_token and not settings.download_secret:
-        return None
+def _extract_token(request: Request) -> str:
     supplied = request.headers.get("x-access-token", "").strip()
     if not supplied:
         authorization = request.headers.get("authorization", "")
         if authorization.lower().startswith("bearer "):
             supplied = authorization[7:].strip()
+    return supplied
+
+
+def _access_failure(request: Request) -> JSONResponse | None:
+    if not settings.access_token and not settings.download_secret:
+        return None
+    supplied = _extract_token(request)
     if supplied and settings.access_token:
         try:
-            if secrets.compare_digest(supplied[:512].encode("utf-8"),
-                                      settings.access_token.encode("utf-8")):
+            if secrets.compare_digest(
+                supplied[:512].encode("utf-8"),
+                settings.access_token.encode("utf-8"),
+            ):
                 return None
         except (TypeError, ValueError):
             pass
-    if verify_scoped_token(supplied, "session", settings.download_secret):
-        return None
+    # M-8: session token 必须存在于服务端会话表且未过期；logout 会删除对应 jti。
+    if settings.download_secret:
+        claims = parse_scoped_token(supplied, "session", settings.download_secret)
+        if claims is not None:
+            _prune_active_sessions()
+            entry = active_sessions.get(claims[0])
+            if entry is not None and entry[1] >= int(time.time()):
+                return None
     return JSONResponse(
         status_code=401,
         content={"detail": "需要演示访问口令。"},
@@ -237,7 +266,23 @@ async def create_session(payload: SessionRequest) -> SessionResponse:
     token = issue_scoped_token(
         "session", settings.download_secret, settings.session_ttl_seconds
     )
+    claims = parse_scoped_token(token, "session", settings.download_secret)
+    if claims is None:
+        raise HTTPException(status_code=500, detail="会话签发失败。")
+    _prune_active_sessions()
+    active_sessions[claims[0]] = (monotonic(), claims[1])
     return SessionResponse(token=token, expires_in=settings.session_ttl_seconds)
+
+
+@app.post("/api/session/logout")
+async def logout_session(request: Request) -> Response:
+    """M-8: 主动吊销当前 session token（幂等，无 token 也返回 204）。"""
+    token = _extract_token(request)
+    if token and settings.download_secret:
+        claims = parse_scoped_token(token, "session", settings.download_secret)
+        if claims is not None:
+            active_sessions.pop(claims[0], None)
+    return Response(status_code=204)
 
 
 @app.get("/api/health", response_model=HealthResponse)
@@ -266,11 +311,17 @@ IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
 IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
 
 
+# 图片/视频扩展名分类：MIME 与扩展名必须属于同一类别，防止 video/mp4 + .html
+# 之类的伪装上传。空 MIME 时允许按扩展名兜底（浏览器常见行为），但类别仍受限。
+VIDEO_EXTS = {"mp4", "mov", "m4v", "webm", "mkv"}
+
+
 def _is_image_upload(content_type: str | None, filename: str) -> bool:
     """判断本次上传是否为图片素材（水印用）。"""
     ct = (content_type or "").lower().split(";")[0].strip()
     ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
-    return ct in IMAGE_MIMES or ext in IMAGE_EXTS
+    # 只有扩展名是图片且 MIME 为空/图片类时才按图片处理，避免 OR 逻辑误判。
+    return ext in IMAGE_EXTS and (not ct or ct.startswith("image/"))
 
 
 def _validate_upload_type(content_type: str | None, filename: str) -> None:
@@ -278,10 +329,16 @@ def _validate_upload_type(content_type: str | None, filename: str) -> None:
     ct = (content_type or "").lower().split(";")[0].strip()
     ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
     allowed_ct = set(settings.allowed_upload_mime)
-    allowed_ext = {"mp4", "mov", "m4v", "webm", "mkv", "png", "jpg", "jpeg", "webp"}
-    # M-1 安全修复：MIME 和扩展名必须同时匹配，防止伪装上传
-    if ct in allowed_ct and ext in allowed_ext:
-        return
+    if not ct:
+        # 浏览器未提供 MIME 时按扩展名兜底，但只允许视频/图片两类扩展名。
+        if ext in VIDEO_EXTS or ext in IMAGE_EXTS:
+            return
+    elif ct in allowed_ct:
+        # M-1: MIME 与扩展名必须同类别（video/* 配视频扩展名，image/* 配图片扩展名）。
+        if (ct.startswith("video/") and ext in VIDEO_EXTS) or (
+            ct.startswith("image/") and ext in IMAGE_EXTS
+        ):
+            return
     raise HTTPException(
         status_code=415,
         detail=f"不支持的文件类型（{ct or ext or '未知'}）；仅支持 MP4/MOV/M4V/WebM/MKV 视频与 PNG/JPG/WEBP 图片。",
@@ -294,10 +351,32 @@ class UploadInitRequest(BaseModel):
     content_type: str | None = None
 
 
+_last_upload_cleanup = 0.0
+
+
+def _cleanup_stale_upload_dirs() -> None:
+    """M-2: 定期清理超过 24 小时未完成的上传目录，避免失败/放弃会话堆积占盘。"""
+    global _last_upload_cleanup
+    now = monotonic()
+    if now - _last_upload_cleanup < 600:
+        return
+    _last_upload_cleanup = now
+    cutoff = time.time() - 24 * 3600
+    try:
+        for entry in settings.upload_dir.iterdir():
+            if entry.is_dir() and entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+    except OSError:
+        pass
+
+
 def _prune_upload_sessions() -> None:
     cutoff = monotonic() - 6 * 3600
     for key in [k for k, v in _upload_sessions.items() if v.get("created", 0) < cutoff]:
         _upload_sessions.pop(key, None)
+        # M-2: 会话过期时同步删除磁盘目录，避免只清内存不释放磁盘。
+        shutil.rmtree(settings.upload_dir / key, ignore_errors=True)
+    _cleanup_stale_upload_dirs()
 
 
 def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> None:
@@ -341,12 +420,17 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
         session["state"] = "failed"
         session["error"] = f"服务端处理失败：{exc}"
         print(f"[upload] chunked processing failed: {exc}")
+        # M-2: 处理失败时也清理本地临时目录，避免残留文件占盘。
+        shutil.rmtree(local_path.parent, ignore_errors=True)
 
 
 @app.post("/api/uploads/init")
 async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> JSONResponse:
     _require_access(request)
     _prune_upload_sessions()
+    # M-2: 限制同时存在的上传会话数，避免内存/磁盘被大量空会话占满。
+    if len(_upload_sessions) >= 200:
+        raise HTTPException(status_code=429, detail="上传会话过多，请稍后重试。")
     filename = Path(payload.filename or "upload.mp4").name
     _validate_upload_type(payload.content_type, filename)
     is_image = _is_image_upload(payload.content_type, filename)
@@ -361,10 +445,14 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
     upload_id = uuid.uuid4().hex[:16]
     local_dir = settings.upload_dir / upload_id
     (local_dir / "chunks").mkdir(parents=True, exist_ok=True)
+    # M-2: 一次性算出期望分片数；后续 PUT 只能落在 [0, expected_parts) 内。
+    expected_parts = (payload.size_bytes + UPLOAD_CHUNK_SIZE - 1) // UPLOAD_CHUNK_SIZE
     _upload_sessions[upload_id] = {
         "filename": filename,
         "content_type": payload.content_type,
         "size_bytes": payload.size_bytes,
+        "expected_parts": expected_parts,
+        "received_bytes": 0,
         "is_image": is_image,
         "parts": 0,
         "state": "uploading",
@@ -379,7 +467,10 @@ async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSON
     session = _upload_sessions.get(upload_id)
     if session is None:
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
-    if index < 0 or index >= 100000:
+    if session.get("state") != "uploading":
+        raise HTTPException(status_code=409, detail="上传会话状态异常。")
+    expected_parts = int(session.get("expected_parts") or 0)
+    if index < 0 or index >= 100000 or (expected_parts and index >= expected_parts):
         raise HTTPException(status_code=400, detail="分片序号非法。")
     chunk_dir = settings.upload_dir / upload_id / "chunks"
     if not chunk_dir.is_dir():
@@ -389,7 +480,19 @@ async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSON
         raise HTTPException(status_code=400, detail="分片内容为空。")
     if len(body) > UPLOAD_CHUNK_SIZE:
         raise HTTPException(status_code=413, detail="分片过大。")
-    (chunk_dir / f"{index:06d}.part").write_bytes(body)
+    # M-2: 累计写入量不得超过初始化时声明的大小；超限立即删除会话目录并作废会话。
+    # 同一分片允许覆盖（网络重试幂等），按旧片大小修正累计值。
+    received = int(session.get("received_bytes", 0))
+    size_bytes = int(session.get("size_bytes", 0))
+    chunk_path = chunk_dir / f"{index:06d}.part"
+    old_size = chunk_path.stat().st_size if chunk_path.exists() else 0
+    new_total = received - old_size + len(body)
+    if new_total > size_bytes:
+        shutil.rmtree(settings.upload_dir / upload_id, ignore_errors=True)
+        _upload_sessions.pop(upload_id, None)
+        raise HTTPException(status_code=413, detail="分片总量超过声明大小。")
+    chunk_path.write_bytes(body)
+    session["received_bytes"] = max(0, new_total)
     session["parts"] = max(session.get("parts", 0), index + 1)
     return JSONResponse(content={"index": index, "bytes": len(body)})
 
@@ -404,18 +507,27 @@ async def complete_chunked_upload(upload_id: str, request: Request) -> JSONRespo
         raise HTTPException(status_code=409, detail="上传会话状态异常。")
     upload_dir = settings.upload_dir / upload_id
     chunk_dir = upload_dir / "chunks"
-    parts = sorted(chunk_dir.glob("*.part"))
-    if not parts:
-        raise HTTPException(status_code=400, detail="未收到任何分片。")
-    if [p.name for p in parts] != [f"{i:06d}.part" for i in range(len(parts))]:
-        raise HTTPException(status_code=400, detail="分片缺失，请重新上传。")
-    local_path = upload_dir / session["filename"]
-    with local_path.open("wb") as target:
-        for part in parts:
-            target.write(part.read_bytes())
-    if local_path.stat().st_size != session["size_bytes"]:
-        raise HTTPException(status_code=400, detail="合并后文件大小不一致。")
-    shutil.rmtree(chunk_dir, ignore_errors=True)
+    expected_parts = int(session.get("expected_parts") or 0)
+    try:
+        parts = sorted(chunk_dir.glob("*.part"))
+        if not parts:
+            raise HTTPException(status_code=400, detail="未收到任何分片。")
+        if expected_parts and len(parts) != expected_parts:
+            raise HTTPException(status_code=400, detail="分片数量与声明大小不匹配。")
+        if [p.name for p in parts] != [f"{i:06d}.part" for i in range(len(parts))]:
+            raise HTTPException(status_code=400, detail="分片缺失，请重新上传。")
+        local_path = upload_dir / session["filename"]
+        with local_path.open("wb") as target:
+            for part in parts:
+                target.write(part.read_bytes())
+        if local_path.stat().st_size != session["size_bytes"]:
+            raise HTTPException(status_code=400, detail="合并后文件大小不一致。")
+        shutil.rmtree(chunk_dir, ignore_errors=True)
+    except Exception:
+        # M-2: 任何合并失败都清理目录并作废会话，避免残留占盘。
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        _upload_sessions.pop(upload_id, None)
+        raise
     session["state"] = "processing"
     threading.Thread(
         target=_process_chunked_upload,
