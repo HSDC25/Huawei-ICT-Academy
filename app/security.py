@@ -35,6 +35,18 @@ class SlidingWindowLimiter:
         return True, 0
 
 
+def _safe_compare(left: str, right: str) -> bool:
+    """M-4 安全修复：compare_digest 对非 ASCII 抛 TypeError，统一包装。"""
+    try:
+        return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+# H-2: token 过期时间上限（不超过 24 小时）
+_MAX_TOKEN_TTL = 86400
+
+
 def _signature(path: str, expires: int, secret: str) -> str:
     message = f"{path}\n{expires}".encode()
     return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
@@ -61,7 +73,8 @@ def verify_download(
     now: int | None = None,
 ) -> bool:
     if not secret:
-        return True
+        # M-7 安全修复：secret 为空时默认拒绝，而非放行
+        return False
     if not expires or not signature:
         return False
     try:
@@ -72,12 +85,12 @@ def verify_download(
     if expires_at < current:
         return False
     expected = _signature(path, expires_at, secret)
-    return hmac.compare_digest(expected, signature)
+    return _safe_compare(expected, signature)
 def issue_scoped_token(purpose: str, secret: str, ttl_seconds: int) -> str:
     """Issue a signed bearer token scoped to login/session purposes."""
     if not secret:
         return ""
-    expires = int(time.time()) + max(1, ttl_seconds)
+    expires = int(time.time()) + max(1, min(ttl_seconds, _MAX_TOKEN_TTL))
     signature = _signature(f"access:{purpose}", expires, secret)
     return f"{expires}.{signature}"
 
@@ -98,5 +111,8 @@ def verify_scoped_token(
     current = int(time.time()) if now is None else int(now)
     if expires_at < current:
         return False
+    # H-2: 拒绝超长有效期 token（伪造的 2099 年 token）
+    if expires_at > current + _MAX_TOKEN_TTL:
+        return False
     expected = _signature(f"access:{purpose}", expires_at, secret)
-    return hmac.compare_digest(expected, signature)
+    return _safe_compare(expected, signature)

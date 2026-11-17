@@ -48,7 +48,7 @@ class MediaInfo(BaseModel):
 
 
 class ImageResizeRequest(BaseModel):
-    upload_id: str = Field(min_length=1, max_length=64)
+    upload_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-zA-Z_\-]+$")
     filename: str = Field(default="image.png", max_length=255)
     width: int = Field(default=0, ge=0, le=8192)
     height: int = Field(default=0, ge=0, le=8192)
@@ -59,6 +59,14 @@ class ImageResizeRequest(BaseModel):
 
 class GifBuildRequest(BaseModel):
     upload_ids: list[str] = Field(min_length=1, max_length=60)
+    @field_validator("upload_ids")
+    @classmethod
+    def _validate_ids(cls, v):
+        import re
+        for uid in v:
+            if not re.match(r"^[0-9a-zA-Z_\-]+$", uid):
+                raise ValueError(f"非法 upload_id: {uid}")
+        return v
     filenames: list[str] = Field(default_factory=list, max_length=60)
     filename: str = Field(default="frame.png", max_length=255)
     fps: float = Field(default=2.0, ge=0.1, le=30)
@@ -67,13 +75,13 @@ class GifBuildRequest(BaseModel):
 
 
 class GifFramesRequest(BaseModel):
-    upload_id: str = Field(min_length=1, max_length=64)
+    upload_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-zA-Z_\-]+$")
     filename: str = Field(default="anim.gif", max_length=255)
     fmt: str = Field(default="png", max_length=4)
 
 
 class ClipRequest(BaseModel):
-    upload_id: str = Field(min_length=1, max_length=64)
+    upload_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-zA-Z_\-]+$")
     filename: str = Field(default="video.mp4", max_length=255)
     start: float = Field(default=0, ge=0, le=100000)
     end: float = Field(default=0, ge=0, le=100000)
@@ -82,7 +90,7 @@ class ClipRequest(BaseModel):
 
 
 class HighlightRequest(BaseModel):
-    upload_id: str = Field(min_length=1, max_length=64)
+    upload_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-zA-Z_\-]+$")
     filename: str = Field(default="video.mp4", max_length=255)
     duration: float = Field(default=0, ge=0, le=100000)
     interval: float = Field(default=10, ge=1, le=120)

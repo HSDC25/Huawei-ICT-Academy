@@ -464,6 +464,8 @@ def _build_transcode_args(
 
     # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
     scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
+    _tonemap = _build_tonemap_filter(cm) if (is_hdr and not preserve) else ""
+    used_complex = False
 
     args = ["-i", str(input_path)]
     _wpos = str(watermark_position or "").lower().replace("-", "")
@@ -473,10 +475,12 @@ def _build_transcode_args(
     # 平铺类水印（全屏斜纹 / 隐形弱可见）：tile 循环铺满整屏，无位置概念
     if _style in ("tiled", "invisible") and watermark_path:
         opacity = wm_opacity if 0 < wm_opacity <= 1 else (0.35 if _style == "tiled" else 0.08)
+        _pre = f"[0:v]{_tonemap}[vtm];" if _tonemap else ""
+        _src = "[vtm]" if _tonemap else "[0:v]"
         overlay = (
-            f"[1:v]format=rgba,loop=loop=-1:size=1,"
+            f"{_pre}[1:v]format=rgba,loop=loop=-1:size=1,"
             f"colorchannelmixer=aa={opacity:.4f}[wm];"
-            f"[0:v][wm]overlay=0:0:shortest=1:format=auto"
+            f"{_src}[wm]overlay=0:0:shortest=1:format=auto"
             f"{',' + scale_filter if scale_filter else ''}[v]"
         )
         args.extend([
@@ -484,13 +488,16 @@ def _build_transcode_args(
             "-filter_complex", overlay,
             "-map", "[v]", "-map", "0:a?",
         ])
+        used_complex = True
     elif _is_scroll and watermark_path:
         # 图片水印滚动：overlay x 用 mod(t*speed, W+w)-w 实现从右进入向左滚出
         speed = max(80, width // 6)
         y_expr = "(H-h)/2" if "center" in _wpos else "H-h-20"
+        _pre = f"[0:v]{_tonemap}[vtm];" if _tonemap else ""
+        _src = "[vtm]" if _tonemap else "[0:v]"
         overlay = (
-            f"[1:v]format=rgba[wm];"
-            f"[0:v][wm]overlay=x='mod(t*{speed}\\,W+w)-w':y={y_expr}:format=auto"
+            f"{_pre}[1:v]format=rgba[wm];"
+            f"{_src}[wm]overlay=x='mod(t*{speed}\\,W+w)-w':y={y_expr}:format=auto"
             f"{',' + scale_filter if scale_filter else ''}[v]"
         )
         args.extend([
@@ -498,6 +505,7 @@ def _build_transcode_args(
             "-filter_complex", overlay,
             "-map", "[v]", "-map", "0:a?",
         ])
+        used_complex = True
     elif _is_scroll and watermark_text:
         # 文字滚动水印：drawtext 动态 x
         fontfile = _resolve_cjk_font()
@@ -526,18 +534,21 @@ def _build_transcode_args(
         else:
             x = f"W-w-{margin}" if "right" in _wpos else f"{margin}"
             y = f"H-h-{margin}" if "bottom" in _wpos else f"{margin}"
+        _pre = f"[0:v]{_tonemap}[vtm];" if _tonemap else ""
+        _src = "[vtm]" if _tonemap else "[0:v]"
         args.extend([
             "-i", str(watermark_path),
-            "-filter_complex", f"[0:v][1:v]overlay={x}:{y}:format=auto{(',' + scale_filter) if scale_filter else ''}[v]",
+            "-filter_complex", f"{_pre}{_src}[1:v]overlay={x}:{y}:format=auto{(',' + scale_filter) if scale_filter else ''}[v]",
             "-map", "[v]", "-map", "0:a?",
         ])
+        used_complex = True
     else:
         args.extend(["-map", "0:v:0", "-map", "0:a?"])
 
     high_quality = not (target_mb and target_mb > 0 and duration > 0)
 
     if preserve:
-        if scale_filter:
+        if scale_filter and not used_complex:
             args.extend(["-vf", scale_filter])
         args.extend([
             "-c:v", "libx265",
@@ -557,13 +568,14 @@ def _build_transcode_args(
         else:
             args.extend(["-crf", "20"])
     else:
-        vf_parts = []
-        if is_hdr:
-            vf_parts.append(_build_tonemap_filter(cm))
-        if scale_filter:
-            vf_parts.append(scale_filter)
-        if vf_parts:
-            args.extend(["-vf", ",".join(vf_parts)])
+        if not used_complex:
+            vf_parts = []
+            if is_hdr:
+                vf_parts.append(_build_tonemap_filter(cm))
+            if scale_filter:
+                vf_parts.append(scale_filter)
+            if vf_parts:
+                args.extend(["-vf", ",".join(vf_parts)])
         args.extend([
             "-c:v", "libx264",
             "-preset", "medium" if high_quality else "veryfast",
@@ -972,6 +984,13 @@ def transcode(
     width = int(media.get("width") or 1280)
     height = int(media.get("height") or 720)
     source_size_mb = float(media.get("size_mb") or 0)
+
+    # H-1 安全修复：硬 clamp 防止资源耗尽
+    target_mb = max(0, min(4096, target_mb)) if target_mb else None
+    duration = max(0.1, min(86400, duration)) if duration > 0 else duration
+    width = max(1, min(8192, width))
+    height = max(1, min(8192, height))
+    source_size_mb = max(0, min(65536, source_size_mb))
 
     with tempfile.TemporaryDirectory(prefix="transcode_") as tmpdir:
         tmp = Path(tmpdir)

@@ -41,7 +41,7 @@ from .models import (
     SessionRequest,
     SessionResponse,
 )
-from .obs import download_from_obs, obs_key, sign_url, sign_url_autodelete, upload_to_obs
+from .obs import download_from_obs, obs_key, sign_url, sign_url_autodelete, sign_url_only, upload_to_obs
 from .security import (
     SlidingWindowLimiter,
     issue_scoped_token,
@@ -112,10 +112,13 @@ def _access_failure(request: Request) -> JSONResponse | None:
         authorization = request.headers.get("authorization", "")
         if authorization.lower().startswith("bearer "):
             supplied = authorization[7:].strip()
-    if supplied and settings.access_token and secrets.compare_digest(
-        supplied, settings.access_token
-    ):
-        return None
+    if supplied and settings.access_token:
+        try:
+            if secrets.compare_digest(supplied[:512].encode("utf-8"),
+                                      settings.access_token.encode("utf-8")):
+                return None
+        except (TypeError, ValueError):
+            pass
     if verify_scoped_token(supplied, "session", settings.download_secret):
         return None
     return JSONResponse(
@@ -140,6 +143,9 @@ def _download_url(path: str) -> str:
 
 
 def _require_download(request: Request) -> None:
+    # M-7: secret 为空时，开发模式允许无签名下载
+    if not settings.download_secret and settings.allow_insecure_downloads:
+        return
     if verify_download(
         request.url.path,
         request.query_params.get("exp"),
@@ -182,6 +188,8 @@ async def harden_response(request: Request, call_next):
     # 口令校验：所有写操作都要过（含分块上传）
     if request.method in {"POST", "PUT"} and (
         _rl_path.startswith("/api/uploads")
+        or _rl_path.startswith("/api/media/")
+        or _rl_path.startswith("/api/image/")
         or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
     ):
         denial = _access_failure(request)
@@ -189,8 +197,11 @@ async def harden_response(request: Request, call_next):
             _apply_security_headers(denial, request)
             return denial
     # 限流：分块上传(PUT .../chunks/N)不限流，只限初始化和任务类接口
+    # M-5: /api/media/ 和 /api/image/ 纯入限流
     if request.method in {"POST", "PUT"} and not _is_chunk and (
         _rl_path.startswith("/api/uploads")
+        or _rl_path.startswith("/api/media/")
+        or _rl_path.startswith("/api/image/")
         or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
     ):
         limit = (
@@ -267,9 +278,9 @@ def _validate_upload_type(content_type: str | None, filename: str) -> None:
     ct = (content_type or "").lower().split(";")[0].strip()
     ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
     allowed_ct = set(settings.allowed_upload_mime)
-    # 扩展名兜底：即使浏览器给了空/通配 MIME，也按扩展名判断
     allowed_ext = {"mp4", "mov", "m4v", "webm", "mkv", "png", "jpg", "jpeg", "webp"}
-    if ct in allowed_ct or ext in allowed_ext:
+    # M-1 安全修复：MIME 和扩展名必须同时匹配，防止伪装上传
+    if ct in allowed_ct and ext in allowed_ext:
         return
     raise HTTPException(
         status_code=415,
@@ -320,7 +331,7 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
             "color_primaries": meta.get("color_primaries"),
             "color_transfer": meta.get("color_transfer"),
             "obs_key": obs_object_key,
-            "preview_url": sign_url_autodelete(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload) or "",
+            "preview_url": sign_url_only(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload) or "",
         }
         _remember(upload_records, upload_id, media_info)
         session["media"] = media_info
@@ -542,7 +553,7 @@ async def image_resize(payload: ImageResizeRequest, request: Request) -> Respons
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="缩放结果上传 OBS 失败。")
 
-    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={
         "upload_id": payload.upload_id,
         "filename": out_name,
@@ -581,7 +592,7 @@ async def media_build_gif(payload: GifBuildRequest, request: Request) -> Respons
         out_key = obs_key(payload.upload_ids[0], "animation.gif", "done")
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="GIF 上传 OBS 失败。")
-    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
                                  "width": info.get("width"), "height": info.get("height"),
                                  "bytes": info.get("bytes"), "frames": len(imgs)})
@@ -607,7 +618,7 @@ async def media_gif_frames(payload: GifFramesRequest, request: Request) -> Respo
         out_key = obs_key(payload.upload_id, "gif_frames.zip", "done")
         if not upload_to_obs(zip_path, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="逐帧 ZIP 上传 OBS 失败。")
-    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
                                  "frames": info["frames"], "format": info["format"]})
 
@@ -642,7 +653,7 @@ async def media_clip(payload: ClipRequest, request: Request) -> Response:
         out_key = obs_key(payload.upload_id, "clip.mp4", "done")
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="裁剪结果上传 OBS 失败。")
-    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
                                  "start": payload.start, "end": end, "precise": payload.precise,
                                  "duration_seconds": info.get("duration_seconds"),
@@ -696,7 +707,7 @@ async def media_highlight(payload: HighlightRequest, request: Request) -> Respon
             out_key = obs_key(payload.upload_id, f"highlight_{idx+1}.mp4", "done")
             if upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
                 results.append({"start": s, "end": e, "reason": h.get("reason", ""),
-                                "download_url": sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or "",
+                                "download_url": sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or "",
                                 "obs_key": out_key, "bytes": ci.get("bytes")})
         if not results:
             raise HTTPException(status_code=422, detail="高光裁剪未产出文件。")
@@ -713,7 +724,7 @@ async def uploaded_content(upload_id: str, request: Request) -> Response:
     obs_object_key = record.get("obs_key", "")
     if not obs_object_key:
         raise HTTPException(status_code=404, detail="OBS 对象键缺失。")
-    url = sign_url_autodelete(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload)
+    url = sign_url_only(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload)
     if not url:
         raise HTTPException(status_code=502, detail="生成 OBS 下载链接失败。")
     return JSONResponse(content={"preview_url": url})
@@ -871,11 +882,24 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         )
 
     filename = payload.get("filename") or record.get("filename") or "upload.mp4"
-    plan = payload.get("plan") or {}
+    raw_plan = payload.get("plan") or {}
     media = dict(payload.get("media") or {})
     for key in ("duration_seconds", "width", "height", "size_mb"):
         if not media.get(key):
             media[key] = record.get(key)
+
+    # H-1 安全修复：/api/transcode 也必须过 normalize_plan 白名单校验
+    # 防止客户端直连绕过工具白名单、数值上限和枚举校验
+    try:
+        from .planner import normalize_plan
+        from .models import MediaInfo
+        media_obj = MediaInfo(**{k: v for k, v in media.items()
+                                 if k in ("duration_seconds", "width", "height", "size_mb",
+                                          "filename", "upload_id", "codec")})
+        normalized = normalize_plan(raw_plan, "", media_obj, mode="local")
+        plan = normalized.model_dump()
+    except Exception as _e:
+        raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}")
 
     job_id = uuid.uuid4().hex[:16]
     _transcode_jobs[job_id] = (

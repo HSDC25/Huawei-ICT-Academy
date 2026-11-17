@@ -184,6 +184,15 @@ def sign_url_autodelete(
     return url
 
 
+def sign_url_only(
+    obs_object_key: str, expire_seconds: int | None = None, bucket: str | None = None
+) -> str:
+    """H-4 安全修复：只签名不调度删除，用于预览 URL。"""
+    ttl = int(expire_seconds if expire_seconds is not None else settings.signed_url_ttl_seconds)
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
+    return sign_url(obs_object_key, ttl, bucket=bucket)
+
+
 # --- obsutil 凭证自愈 -------------------------------------------------------
 _obs_cred_signature: str | None = None
 _OBS_CRED_FILE = Path("/tmp/hw_creds.sh")

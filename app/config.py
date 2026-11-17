@@ -96,10 +96,13 @@ class Settings:
         in {"1", "true", "yes", "on"}
     )
     access_token: str = field(default_factory=lambda: os.getenv("ACCESS_TOKEN", "").strip())
+    # H-2 安全修复：DOWNLOAD_SECRET 必须独立配置，不再回退到 ACCESS_TOKEN
     download_secret: str = field(
-        default_factory=lambda: (
-            os.getenv("DOWNLOAD_SECRET", "").strip() or os.getenv("ACCESS_TOKEN", "").strip()
-        )
+        default_factory=lambda: os.getenv("DOWNLOAD_SECRET", "").strip()
+    )
+    allow_insecure_downloads: bool = field(
+        default_factory=lambda: os.getenv("ALLOW_INSECURE_DOWNLOADS", "0").strip().lower()
+        in {"1", "true", "yes", "on"}
     )
     download_ttl_seconds: int = field(
         default_factory=lambda: max(60, min(3600, _env_int("DOWNLOAD_TTL_SECONDS", 600)))

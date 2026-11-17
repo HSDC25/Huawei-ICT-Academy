@@ -2,7 +2,7 @@
 {$APP_ADDR::8080} {
 	log {
 		output stdout
-		level DEBUG
+		level INFO
 	}
 
 	route {
