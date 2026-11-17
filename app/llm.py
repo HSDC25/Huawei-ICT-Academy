@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 from typing import Any
 
@@ -164,14 +165,39 @@ def _build_user_message(prompt: str, media: MediaInfo, execution_context: str) -
     )
 
 
+_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+_JITTER = 0.1
+_MAX_DELAY = 10.0
+_TOTAL_BUDGET = 45.0
+
+_FAILURE_TEXT = {
+    "RATE_LIMIT": "请求频率超限，已回退规则引擎；请稍后重试。",
+    "SERVER": "服务端暂时不可用，已回退规则引擎。",
+    "TIMEOUT": "调用超时，已回退规则引擎。",
+    "TRANSPORT": "网络连接异常，已回退规则引擎。",
+    "FATAL": "暂时不可用，已回退规则引擎。",
+}
+
+
 def _retry_after_seconds(response: Any) -> float | None:
+    """只解析数字形式的 Retry-After；HTTP-date 形式忽略。"""
     headers = getattr(response, "headers", {}) or {}
     raw = headers.get("Retry-After") if hasattr(headers, "get") else None
     try:
         value = float(raw)
     except (TypeError, ValueError):
         return None
-    return max(0.0, min(value, 8.0))
+    return max(0.0, value)
+
+
+def _classify_failure(result: Any) -> str:
+    """把一次失败归到一个类别，供重试决策与文案查表共用。"""
+    status = getattr(result, "status_code", 0)
+    if status == 429:
+        return "RATE_LIMIT"
+    if status in _RETRYABLE_STATUS:
+        return "SERVER"
+    return "FATAL"
 
 
 async def _post_with_retry(
@@ -180,17 +206,39 @@ async def _post_with_retry(
     headers: dict[str, str],
     payload: dict[str, Any],
     app_settings: Settings,
-) -> httpx.Response:
-    """对 429 做有限次指数退避，避免把用户请求拖死。"""
+) -> tuple[httpx.Response | None, str]:
+    """五类可重试失败 + 指数退避 + 抖动 + 总预算；Retry-After 超上限直接放弃。"""
     retries = max(0, app_settings.llm_max_retries)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _TOTAL_BUDGET
+    last_kind = "FATAL"
     response: httpx.Response | None = None
     for attempt in range(retries + 1):
-        response = await client.post(url, headers=headers, json=payload)
-        if response.status_code != 429 or attempt >= retries:
-            return response
-        delay = _retry_after_seconds(response) or float(2**attempt)
-        await asyncio.sleep(min(8.0, max(1.0, delay)))
-    return response  # type: ignore[return-value]
+        retry_after: float | None = None
+        response = None
+        try:
+            response = await client.post(url, headers=headers, json=payload)
+        except httpx.TimeoutException:
+            last_kind = "TIMEOUT"
+        except httpx.HTTPError:
+            last_kind = "TRANSPORT"
+        else:
+            kind = _classify_failure(response)
+            if kind == "FATAL":
+                return response, ""
+            last_kind = kind
+            retry_after = _retry_after_seconds(response)
+            if retry_after is not None and retry_after > _MAX_DELAY:
+                return response, last_kind
+        if attempt >= retries:
+            return response, last_kind
+        delay = retry_after if retry_after is not None else min(_MAX_DELAY, 0.5 * 2 ** attempt)
+        delay *= 1 + _JITTER * (2 * random.random() - 1)
+        delay = max(0.05, delay)
+        if loop.time() + delay > deadline:
+            return response, last_kind
+        await asyncio.sleep(delay)
+    return response, last_kind
 
 
 async def request_llm_plan(
@@ -210,7 +258,7 @@ async def request_llm_plan(
     payload = {
         "model": app_settings.llm_model,
         "temperature": 0.1,
-        "max_tokens": 1600,
+        "max_tokens": 2400,
         "stream": False,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -227,18 +275,26 @@ async def request_llm_plan(
     try:
         timeout = httpx.Timeout(app_settings.llm_timeout_seconds, connect=10.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await _post_with_retry(client, url, headers, payload, app_settings)
+            response, kind = await _post_with_retry(client, url, headers, payload, app_settings)
+        if response is None:
+            return None, f"{provider} {_FAILURE_TEXT.get(kind, _FAILURE_TEXT['FATAL'])}"
         if response.status_code == 429:
             return None, f"{provider} 请求频率超限，已回退规则引擎；请稍后重试。"
         if response.status_code in {401, 403}:
             return None, f"{provider} 鉴权失败，请检查 API Key 与账号权限。"
         if response.status_code != 200:
+            if kind:                      # 可重试类已耗尽，给出分类文案而不是裸状态码
+                return None, f"{provider} {_FAILURE_TEXT.get(kind, _FAILURE_TEXT['FATAL'])}"
             return None, f"{provider} 返回 HTTP {response.status_code}，已回退规则引擎。"
         body = response.json()
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:
             return None, f"{provider} 未返回可用结果，已回退规则引擎。"
-        content = choices[0].get("message", {}).get("content", "")
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        finish = choice.get("finish_reason") or ""
+        content = (choice.get("message") or {}).get("content") or ""
+        if finish == "length":
+            return None, f"{provider} 输出被截断（max_tokens 不足），已回退规则引擎。"
         raw = extract_json_object(content if isinstance(content, str) else "")
         if not raw:
             return None, f"{provider} 返回内容不是有效 JSON，已回退规则引擎。"
@@ -305,7 +361,10 @@ def request_vision_highlights(
                           timeout=httpx.Timeout(settings_obj.llm_timeout_seconds + 30, connect=10.0))
         if resp.status_code != 200:
             return [], f"视觉模型返回 HTTP {resp.status_code}。"
-        msg = resp.json()["choices"][0]["message"]
+        choice = resp.json()["choices"][0]
+        msg = choice.get("message") or {}
+        if (choice.get("finish_reason") or "") == "length":
+            return [], "视觉模型输出被截断（max_tokens 不足）。"
         content_text = msg.get("content") or ""
         raw = extract_json_object(content_text)
         if not raw:
