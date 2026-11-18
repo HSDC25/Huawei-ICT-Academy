@@ -175,6 +175,8 @@ class PlannerInfo(BaseModel):
     model: str
     label: str
     reason: str | None = None
+    # 思考能力位：forced = 模型强制思考，不能靠关思考省额度，只能给足 max_tokens
+    thinking_mode: str = "forced"
 
 
 class JobResponse(BaseModel):
@@ -211,6 +213,9 @@ class HealthResponse(BaseModel):
     llm_provider: str
     mpc_mode: str
     real_mpc_configured: bool
+    llm_key_valid: bool = True
+    llm_key_error: str = ""
+    thinking_mode: str = "forced"
 class SessionRequest(BaseModel):
     ticket: str = Field(min_length=10, max_length=400)
 

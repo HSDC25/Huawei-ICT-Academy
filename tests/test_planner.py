@@ -194,7 +194,7 @@ def test_maas_openai_request_is_correctly_shaped(monkeypatch) -> None:
         async def __aexit__(self, *args):
             return None
 
-        async def post(self, url, headers, json):
+        async def post(self, url, headers, json, **kwargs):
             seen["url"] = url
             seen["headers"] = headers
             seen["payload"] = json

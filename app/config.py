@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import logging
 import os
+import re
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+logger = logging.getLogger("yanlian.config")
 
 
 def _load_local_env(path: Path) -> None:
@@ -26,10 +30,43 @@ _load_local_env(BASE_DIR / ".env")
 
 
 def _env_int(name: str, default: int) -> int:
-    try:
-        return int(os.getenv(name, str(default)))
-    except ValueError:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
         return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("配置 %s=%r 不是整数，已回退默认值 %s", name, raw, default)
+        return default
+
+
+def _clamp_int(name: str, value: int, low: int, high: int) -> int:
+    if value < low or value > high:
+        logger.warning("配置 %s=%s 超出 [%s, %s]，已收敛到边界值", name, value, low, high)
+        return max(low, min(value, high))
+    return value
+
+
+_API_KEY_RE = re.compile(r"^[\x21-\x7E]+$")
+
+
+def _clean_api_key(raw: str) -> str:
+    """去掉首尾空白；含零宽字符等非法字符时给出可解释告警，而不是换远端 401。"""
+    value = raw.strip()
+    if value and not _API_KEY_RE.fullmatch(value):
+        logger.warning("LLM API Key 含非法字符（可能复制时带入零宽字符），已按未配置处理")
+    return value
+
+
+def _default_user_agent() -> str:
+    """产品身份只含公开信息：版本号取自包元数据，避免手抄漂移。"""
+    version = "0.1.0"
+    try:
+        with (BASE_DIR / "pyproject.toml").open("rb") as fh:
+            version = tomllib.load(fh).get("project", {}).get("version", version)
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+    return f"yanlian-media/{version} (+https://github.com/HSDC25/Huawei-ICT-Academy)"
 
 
 @dataclass(frozen=True)
@@ -47,7 +84,7 @@ class Settings:
         )
     )
     llm_api_key: str = field(
-        default_factory=lambda: (
+        default_factory=lambda: _clean_api_key(
             os.getenv("MAAS_BUKAOPU_KEY", "").strip()
             or os.getenv("LLM_API_KEY", "").strip()
             or os.getenv("MAAS_API_KEY", "").strip()
@@ -72,12 +109,31 @@ class Settings:
         ).strip()
     )
     llm_timeout_seconds: int = field(
-        default_factory=lambda: _env_int(
-            "LLM_TIMEOUT_SECONDS", _env_int("MAAS_TIMEOUT_SECONDS", 35)
+        default_factory=lambda: _clamp_int(
+            "LLM_TIMEOUT_SECONDS",
+            _env_int("LLM_TIMEOUT_SECONDS", _env_int("MAAS_TIMEOUT_SECONDS", 35)),
+            5,
+            120,
+        )
+    )
+    llm_total_budget_seconds: int = field(
+        default_factory=lambda: _clamp_int(
+            "LLM_TOTAL_BUDGET_SECONDS", _env_int("LLM_TOTAL_BUDGET_SECONDS", 45), 5, 300
         )
     )
     llm_max_retries: int = field(
         default_factory=lambda: max(0, min(5, _env_int("LLM_MAX_RETRIES", 3)))
+    )
+    # 模型思考能力位：forced = 强制思考（关不掉，必须给足 max_tokens）
+    llm_thinking_mode: str = field(
+        default_factory=lambda: os.getenv("LLM_THINKING_MODE", "forced").strip() or "forced"
+    )
+    llm_user_agent: str = field(
+        default_factory=lambda: os.getenv("LLM_USER_AGENT", "").strip() or _default_user_agent()
+    )
+    # 媒体端点并发闸（与按速率的 SlidingWindowLimiter 互补：限流管速率，闸管并发）
+    media_concurrency: int = field(
+        default_factory=lambda: _clamp_int("MEDIA_CONCURRENCY", _env_int("MEDIA_CONCURRENCY", 2), 1, 8)
     )
     rate_limit_plans_per_minute: int = field(
         default_factory=lambda: max(1, _env_int("RATE_LIMIT_PLANS_PER_MINUTE", 12))
@@ -205,8 +261,18 @@ class Settings:
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "data" / "uploads"))))
 
     @property
+    def llm_key_valid(self) -> bool:
+        return not self.llm_api_key or bool(_API_KEY_RE.fullmatch(self.llm_api_key))
+
+    @property
+    def llm_key_error(self) -> str:
+        if self.llm_api_key and not self.llm_key_valid:
+            return "API Key 含非法字符（可能复制时带入零宽字符），请重新复制。"
+        return ""
+
+    @property
     def llm_configured(self) -> bool:
-        return bool(self.llm_api_key)
+        return bool(self.llm_api_key) and self.llm_key_valid
 
     @property
     def obs_configured(self) -> bool:
@@ -214,6 +280,14 @@ class Settings:
 
 
 settings = Settings()
+
+# 跨字段断言：单次超时若大于总预算，预算名存实亡（dsh resolveBackoff 的同类校验）
+if settings.llm_timeout_seconds > settings.llm_total_budget_seconds:
+    logger.warning(
+        "LLM_TIMEOUT_SECONDS(%s) 大于 LLM_TOTAL_BUDGET_SECONDS(%s)：单次请求将被预算截断，请调小超时或调大预算",
+        settings.llm_timeout_seconds,
+        settings.llm_total_budget_seconds,
+    )
 
 STATIC_DIR = BASE_DIR / "static"
 settings.upload_dir.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import os
 import secrets
@@ -12,19 +13,28 @@ import zipfile
 import threading
 import uuid
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from .config import STATIC_DIR, settings
 from .executor import build_execution
 from .fallback import build_fallback_plan, _extract_clip_range
-from .llm import planner_label, request_llm_plan, request_vision_highlights
+from .llm import (
+    DEGRADABLE_ERROR,
+    aclose_http_client,
+    planner_label,
+    request_llm_plan,
+    request_vision_highlights,
+)
 from .models import (
     AgentPlan,
     HealthResponse,
@@ -54,13 +64,42 @@ from .security import (
 from .store import UploadStore, probe_video
 from .transcode_service import build_gif, clip_video, extract_gif_frames, probe_metadata, resize_image, transcode
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    # 关闭时排空在飞请求，避免半写计划、半传 OBS
+    await aclose_http_client()
+
+
 app = FastAPI(
     title="靠谱的不靠谱工坊 Demo",
     version="0.2.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=_lifespan,
 )
+
+# 媒体端点并发闸：与按速率的 SlidingWindowLimiter 互补，防止线程池被打满
+_MEDIA_SEM = threading.BoundedSemaphore(settings.media_concurrency)
+
+
+def _media_limited(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if not _MEDIA_SEM.acquire(blocking=False):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "媒体任务排队中，请稍后重试。"},
+                headers={"Retry-After": "15"},
+            )
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _MEDIA_SEM.release()
+
+    return wrapper
+
 uploads = UploadStore(settings)
 jobs: OrderedDict[str, tuple[float, JobResponse]] = OrderedDict()
 local_plans: OrderedDict[str, tuple[float, LocalPlanResponse]] = OrderedDict()
@@ -296,7 +335,42 @@ async def health() -> HealthResponse:
         llm_provider=settings.llm_provider,
         mpc_mode="server-ffmpeg" if settings.obs_configured else "simulation",
         real_mpc_configured=settings.obs_configured,
+        llm_key_valid=settings.llm_key_valid,
+        llm_key_error=settings.llm_key_error,
+        thinking_mode=settings.llm_thinking_mode,
     )
+
+
+@app.get("/api/health/llm")
+def llm_probe(request: Request) -> JSONResponse:
+    """演示前一条命令确认 provider / model / 可达性（GET /models，不产生生成费用）。"""
+    _require_access(request)
+    result: dict = {
+        "provider": settings.llm_provider,
+        "model": settings.llm_model,
+        "base_url": settings.llm_base_url,
+        "key_valid": settings.llm_key_valid,
+        "key_error": settings.llm_key_error,
+        "thinking_mode": settings.llm_thinking_mode,
+    }
+    if not settings.llm_configured:
+        return JSONResponse(content={**result, "reachable": False, "error": "未配置或 Key 非法"})
+    try:
+        resp = httpx.get(
+            f"{settings.llm_base_url}/models",
+            headers={
+                "Authorization": f"Bearer {settings.llm_api_key}",
+                "User-Agent": settings.llm_user_agent,
+            },
+            timeout=httpx.Timeout(10.0, connect=5.0),
+        )
+        return JSONResponse(content={
+            **result,
+            "reachable": resp.status_code == 200,
+            "status": resp.status_code,
+        })
+    except httpx.HTTPError as exc:
+        return JSONResponse(content={**result, "reachable": False, "error": type(exc).__name__})
 
 
 # ---------------------------------------------------------------------------
@@ -597,12 +671,14 @@ async def upload_video(
         shutil.rmtree(local_dir, ignore_errors=True)
         raise
 
-    # ffprobe 获取元数据
-    meta = probe_metadata(local_path)
+    # ffprobe 获取元数据（子进程，线程化避免阻塞事件循环）
+    meta = await run_in_threadpool(probe_metadata, local_path)
 
     # 上传到 OBS
     obs_object_key = obs_key(upload_id, filename, "input")
-    obs_ok = upload_to_obs(local_path, obs_object_key, bucket=settings.obs_bucket_upload)
+    obs_ok = await run_in_threadpool(
+        upload_to_obs, local_path, obs_object_key, bucket=settings.obs_bucket_upload
+    )
 
     # 清理本地临时文件（已传到 OBS）
     shutil.rmtree(local_dir, ignore_errors=True)
@@ -639,7 +715,8 @@ async def upload_video(
 
 
 @app.post("/api/image/resize")
-async def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
+@_media_limited
+def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
     """独立图片缩放：从 OBS 下载已上传图片，按尺寸缩放后写回 OBS，返回短时签名下载链接。"""
     _require_access(request)
     if not (payload.width or payload.height or payload.max_length or payload.percent):
@@ -665,7 +742,7 @@ async def image_resize(payload: ImageResizeRequest, request: Request) -> Respons
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="缩放结果上传 OBS 失败。")
 
-    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={
         "upload_id": payload.upload_id,
         "filename": out_name,
@@ -680,7 +757,8 @@ async def image_resize(payload: ImageResizeRequest, request: Request) -> Respons
 
 
 @app.post("/api/media/gif")
-async def media_build_gif(payload: GifBuildRequest, request: Request) -> Response:
+@_media_limited
+def media_build_gif(payload: GifBuildRequest, request: Request) -> Response:
     """多张图片（按 upload_ids 顺序）合成 GIF。"""
     _require_access(request)
     with tempfile.TemporaryDirectory(prefix="gif_build_") as td:
@@ -704,14 +782,15 @@ async def media_build_gif(payload: GifBuildRequest, request: Request) -> Respons
         out_key = obs_key(payload.upload_ids[0], "animation.gif", "done")
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="GIF 上传 OBS 失败。")
-    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
                                  "width": info.get("width"), "height": info.get("height"),
                                  "bytes": info.get("bytes"), "frames": len(imgs)})
 
 
 @app.post("/api/media/gif/frames")
-async def media_gif_frames(payload: GifFramesRequest, request: Request) -> Response:
+@_media_limited
+def media_gif_frames(payload: GifFramesRequest, request: Request) -> Response:
     """GIF 逐帧拆解，打包 ZIP 返回。"""
     _require_access(request)
     with tempfile.TemporaryDirectory(prefix="gif_frames_") as td:
@@ -730,13 +809,14 @@ async def media_gif_frames(payload: GifFramesRequest, request: Request) -> Respo
         out_key = obs_key(payload.upload_id, "gif_frames.zip", "done")
         if not upload_to_obs(zip_path, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="逐帧 ZIP 上传 OBS 失败。")
-    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
                                  "frames": info["frames"], "format": info["format"]})
 
 
 @app.post("/api/media/clip")
-async def media_clip(payload: ClipRequest, request: Request) -> Response:
+@_media_limited
+def media_clip(payload: ClipRequest, request: Request) -> Response:
     """按起止时间裁剪视频片段（方案A：用户直述时间）。"""
     _require_access(request)
     if not (payload.end > 0 or payload.duration > 0):
@@ -765,7 +845,7 @@ async def media_clip(payload: ClipRequest, request: Request) -> Response:
         out_key = obs_key(payload.upload_id, "clip.mp4", "done")
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="裁剪结果上传 OBS 失败。")
-    url = sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or ""
+    url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
                                  "start": payload.start, "end": end, "precise": payload.precise,
                                  "duration_seconds": info.get("duration_seconds"),
@@ -773,7 +853,8 @@ async def media_clip(payload: ClipRequest, request: Request) -> Response:
 
 
 @app.post("/api/media/highlight")
-async def media_highlight(payload: HighlightRequest, request: Request) -> Response:
+@_media_limited
+def media_highlight(payload: HighlightRequest, request: Request) -> Response:
     """LLM 识别高光片段并裁剪（方案B）。抽帧→多模态模型选时间窗→裁剪。"""
     _require_access(request)
     src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
@@ -801,7 +882,24 @@ async def media_highlight(payload: HighlightRequest, request: Request) -> Respon
                 frames_b64.append((round(t, 2), base64.b64encode(fp.read_bytes()).decode()))
         if not frames_b64:
             raise HTTPException(status_code=422, detail="抽帧失败。")
-        highlights, err = request_vision_highlights(frames_b64, settings, payload.instruction)
+        # 高光识别：请求体过大或图片不被接受时均匀抽稀（30→15→8→4），
+        # 并同步把新的抽帧间隔传给 prompt，否则模型按旧间隔推算时间戳会整体错位。
+        sampled_total = len(frames_b64)
+        interval = payload.interval
+        degraded = False
+        highlights: list[dict] = []
+        err = ""
+        for _ in range(4):
+            highlights, err = request_vision_highlights(
+                frames_b64, settings, payload.instruction, interval_seconds=interval
+            )
+            if not err:
+                break
+            if err != DEGRADABLE_ERROR or len(frames_b64) <= 4:
+                break
+            frames_b64 = frames_b64[::2]
+            interval *= 2
+            degraded = True
         if err or not highlights:
             raise HTTPException(status_code=502, detail=f"高光识别失败: {err or '无结果'}")
 
@@ -819,15 +917,20 @@ async def media_highlight(payload: HighlightRequest, request: Request) -> Respon
             out_key = obs_key(payload.upload_id, f"highlight_{idx+1}.mp4", "done")
             if upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
                 results.append({"start": s, "end": e, "reason": h.get("reason", ""),
-                                "download_url": sign_url_autodelete(out_key, 3600, bucket=settings.obs_bucket_done) or "",
+                                "download_url": sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or "",
                                 "obs_key": out_key, "bytes": ci.get("bytes")})
         if not results:
             raise HTTPException(status_code=422, detail="高光裁剪未产出文件。")
-    return JSONResponse(content={"highlights": results, "frames_sampled": len(frames_b64)})
+    return JSONResponse(content={
+        "highlights": results,
+        "frames_sampled": sampled_total,
+        "frames_used": len(frames_b64),
+        "degraded": degraded,
+    })
 
 
 @app.get("/api/uploads/{upload_id}/content")
-async def uploaded_content(upload_id: str, request: Request) -> Response:
+def uploaded_content(upload_id: str, request: Request) -> Response:
     """获取上传视频的预览 URL（OBS 签名 URL）。"""
     _require_access(request)
     record = _recall(upload_records, upload_id)
@@ -875,7 +978,7 @@ async def create_local_plan(
         planner_reason = "检测到片段操作意图，使用规则引擎精确编排。"
     elif settings.llm_configured:
         plan, planner_reason = await request_llm_plan(
-            payload.prompt, media, mode="local"
+            payload.prompt, media, mode="local", is_disconnected=request.is_disconnected
         )
     else:
         planner_reason = "未配置 LLM_API_KEY；已使用本地规则计划。"
@@ -896,12 +999,13 @@ async def create_local_plan(
             model=settings.llm_model if planner_mode == "llm" else "yanlian-local-rules-v1",
             label=planner_label(planner_mode, settings.llm_provider),
             reason=planner_reason,
+            thinking_mode=settings.llm_thinking_mode,
         ),
         plan=plan,
         media=media,
         note=(
             "视频已上传至 OBS；点击「开始转码」后服务端 FFmpeg 将从 OBS 拉取源文件，"
-            "执行转码、水印与截帧，结果传回 OBS 并生成 1 小时有效的下载链接。"
+            "执行转码、水印与截帧，结果传回 OBS 并生成短时有效的下载链接（默认 10 分钟）。"
         ),
         plan_download_url=_download_url(f"/api/plans/{plan_id}/plan"),
     )

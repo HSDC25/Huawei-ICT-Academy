@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import re
-from typing import Any
+import time
+from datetime import UTC
+from email.utils import parsedate_to_datetime
+from typing import Any, Awaitable, Callable
 
 import httpx
 
 from .config import Settings, settings
 from .models import AgentPlan, MediaInfo
 from .planner import extract_json_object, normalize_plan
+
+logger = logging.getLogger("yanlian.llm")
 
 SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器，为不靠谱队参加华为ICT大赛的 Demo 服务。
 你的唯一职责是：把用户的一句自然语言媒体需求，转换成受约束、可校验、可交给后端执行的 JSON 执行计划。
@@ -100,12 +106,12 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 
 严格输出同一结构：
 {"title":"...","summary":"...","preset":"wechat|cover|custom","confidence":0.0,
-"pipeline":[{"tool":"video.inspect","title":"...","description":"...","params":{}},
-{"tool":"local.transcode","title":"...","description":"...","params":{"max_size_mb":50,"container":"mp4","codec":"h264","resolution":"source","preset":"wechat"}},
-{"tool":"local.watermark","title":"...","description":"...","params":{"text":"靠谱的不靠谱工坊","position":"BottomRight","text_context_base64":null}},
-{"tool":"local.thumbnail","title":"...","description":"...","params":{"count":3,"format":"jpg","max_length":960}},
-{"tool":"local.report","title":"...","description":"...","params":{"include":["size","compression","duration","screenshots"]}}],
-"warnings":[],"assumptions":[]}
+ "pipeline":[{"tool":"video.inspect","title":"...","description":"...","params":{}},
+ {"tool":"local.transcode","title":"...","description":"...","params":{"max_size_mb":50,"container":"mp4","codec":"h264","resolution":"source","preset":"wechat"}},
+ {"tool":"local.watermark","title":"...","description":"...","params":{"text":"靠谱的不靠谱工坊","position":"BottomRight","text_context_base64":null}},
+ {"tool":"local.thumbnail","title":"...","description":"...","params":{"count":3,"format":"jpg","max_length":960}},
+ {"tool":"local.report","title":"...","description":"...","params":{"include":["size","compression","duration","screenshots"]}}],
+ "warnings":[],"assumptions":[]}
 只返回 JSON。"""
 
 
@@ -165,33 +171,119 @@ def _build_user_message(prompt: str, media: MediaInfo, execution_context: str) -
     )
 
 
-_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
-_JITTER = 0.1
+# ---------------------------------------------------------------------------
+# 请求参数、失败分类与重试
+# ---------------------------------------------------------------------------
+
+_INITIAL_DELAY = 0.5
 _MAX_DELAY = 10.0
-_TOTAL_BUDGET = 45.0
+_JITTER = 0.1
+_MIN_ATTEMPT_SECONDS = 1.0
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+_TRUNCATED_RETRY_MAX_TOKENS = 3200
+
+if _INITIAL_DELAY > _MAX_DELAY:  # 跨字段断言：初始退避不得超过上限
+    raise RuntimeError("初始退避不得超过最大退避")
+
+_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 _FAILURE_TEXT = {
     "RATE_LIMIT": "请求频率超限，已回退规则引擎；请稍后重试。",
     "SERVER": "服务端暂时不可用，已回退规则引擎。",
     "TIMEOUT": "调用超时，已回退规则引擎。",
     "TRANSPORT": "网络连接异常，已回退规则引擎。",
+    "EMPTY_RESPONSE": "模型返回空内容，已回退规则引擎。",
+    "QUOTA": "账号额度不足，已回退规则引擎。",
+    "AUTH": "鉴权失败，请检查 API Key 与账号权限。",
+    "PAYLOAD_TOO_LARGE": "请求体超出模型限制，已回退规则引擎。",
+    "CONTEXT_WINDOW_EXCEEDED": "输入超出模型上下文，请减少抽帧数或缩短描述。",
+    "REFUSAL": "模型拒绝处理该请求，请调整描述或更换素材。",
+    "PROTOCOL": "返回了非 JSON 内容（可能被网关拦截），已回退规则引擎。",
+    "RESPONSE_TOO_LARGE": "响应体过大，已回退规则引擎。",
+    "CANCELLED": "客户端已取消，已回退规则引擎。",
     "FATAL": "暂时不可用，已回退规则引擎。",
 }
+# 只有这些类别允许进入重试；其余仅用于文案与日志，不参与重试判定
+_DEFAULT_RETRYABLE = frozenset({"RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"})
+
+_QUOTA_HINTS = re.compile(
+    r"insufficient[_\s-]+(?:quota|balance|credits?)|quota exceeded|out of credits|balance exhausted",
+    re.I,
+)
+_CONTEXT_HINTS = re.compile(
+    r"context[\s_-](?:length|window)[\s_-](?:exceed(?:ed|s)?|overflow(?:ed)?|limit[\s_-]exceeded)"
+    r"|maximum context (?:length|window)"
+    r"|too (?:large|long) for (?:this |the )?model"
+    r"|(?:input|prompt|request|messages?).{0,40}exceed(?:s|ed)?.{0,40}context",
+    re.I,
+)
+# 请求体过大或图片不被接受：高光可降帧重试
+DEGRADABLE_ERROR = "请求体过大或图片格式不被接受"
+_DEGRADABLE_HINTS = re.compile(
+    r"request too large|payload too large|unsupported media type|invalid data url for image"
+    r"|image.{0,20}too large|请求.*过大",
+    re.I,
+)
+
+
+def _mask_secrets(text: str, app_settings: Settings) -> str:
+    """上游错误原文可能回显凭据，落日志前统一脱敏并截断。"""
+    for secret in (
+        app_settings.llm_api_key,
+        app_settings.obs_ak,
+        app_settings.obs_sk,
+        app_settings.access_token,
+        app_settings.download_secret,
+    ):
+        if secret:
+            text = text.replace(secret, "***")
+    return text[:500]
+
+
+_TITLE_RE = re.compile(r"<title[^>]*>([\s\S]*?)</title>", re.I)
+
+
+def _sanitize_upstream_message(message: str) -> str:
+    """网关返回 HTML 错误页时抽 <title> 作为可读信息，而不是只报「非 JSON」。"""
+    match = _TITLE_RE.search(message)
+    title = match.group(1).strip() if match else ""
+    return (title or message).replace("\r", "")
+
+
+def _error_chain(exc: BaseException) -> str:
+    """只用于日志：沿 cause 链展开，避免 DNS/TLS/对端重置被包装层吞掉。"""
+    parts: list[str] = []
+    current: BaseException | None = exc
+    for _ in range(4):
+        if current is None:
+            break
+        parts.append(f"{type(current).__name__}: {current}")
+        current = current.__cause__ or current.__context__
+    return " <- ".join(parts)
 
 
 def _retry_after_seconds(response: Any) -> float | None:
-    """只解析数字形式的 Retry-After；HTTP-date 形式忽略。"""
+    """解析数字或 HTTP-date 形式的 Retry-After；无法解析时记 debug 并回退本地退避。"""
     headers = getattr(response, "headers", {}) or {}
     raw = headers.get("Retry-After") if hasattr(headers, "get") else None
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
+    if raw is None:
         return None
-    return max(0.0, value)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        pass
+    try:
+        dt = parsedate_to_datetime(str(raw))
+    except (TypeError, ValueError):
+        logger.debug("无法解析 Retry-After: %r，按本地退避处理", raw)
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return max(0.0, dt.timestamp() - time.time())
 
 
 def _classify_failure(result: Any) -> str:
-    """把一次失败归到一个类别，供重试决策与文案查表共用。"""
+    """只回答「是否可重试」；非重试类归因交给 _failure_kind。"""
     status = getattr(result, "status_code", 0)
     if status == 429:
         return "RATE_LIMIT"
@@ -200,28 +292,176 @@ def _classify_failure(result: Any) -> str:
     return "FATAL"
 
 
+def _failure_kind(status: int, body: str) -> str:
+    """非重试类归因：只用于文案与日志，不参与重试判定。"""
+    if status == 402 or (status in (400, 403) and _QUOTA_HINTS.search(body)):
+        return "QUOTA"
+    if status in (401, 403):
+        return "AUTH"
+    if _CONTEXT_HINTS.search(body):
+        return "CONTEXT_WINDOW_EXCEEDED"
+    if status == 413:
+        return "PAYLOAD_TOO_LARGE"
+    return "FATAL"
+
+
+def _call_config(app_settings: Settings, vision: bool = False) -> dict[str, Any]:
+    """统一调用配置快照，避免规划与视觉各自维护一套 max_tokens。"""
+    return {
+        "model": app_settings.llm_model,
+        "temperature": 0.1,
+        "max_tokens": 2000 if vision else 2400,
+        "thinking_mode": app_settings.llm_thinking_mode,
+    }
+
+
+def _headers(app_settings: Settings) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {app_settings.llm_api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        # 只含公开产品身份；不带 Key/upload_id/prompt
+        "User-Agent": app_settings.llm_user_agent,
+    }
+
+
+def _headers_of(response: Any) -> Any:
+    return getattr(response, "headers", {}) or {}
+
+
+def _text_of(response: Any) -> str:
+    try:
+        return response.text or ""
+    except (AttributeError, RuntimeError):
+        return ""
+
+
+def _response_too_large(response: httpx.Response) -> bool:
+    raw = _headers_of(response).get("content-length")
+    if raw and raw.isdigit():
+        return int(raw) > _MAX_RESPONSE_BYTES
+    try:
+        return len(response.content) > _MAX_RESPONSE_BYTES
+    except (AttributeError, httpx.ResponseNotRead, RuntimeError):
+        return False
+
+
+def _log_outcome(
+    app_settings: Settings,
+    response: httpx.Response | None,
+    body: Any,
+    config: dict[str, Any],
+    attempt: int,
+    ok: bool,
+) -> None:
+    """结构化调用日志：requestId + 配置快照 + OpenAI 语义的 usage。"""
+    request_id = _headers_of(response).get("x-request-id", "") if response is not None else ""
+    usage = body.get("usage") if isinstance(body, dict) else None
+    prompt_tokens = completion_tokens = cached = total = None
+    if isinstance(usage, dict):
+        prompt_tokens = usage.get("prompt_tokens")
+        completion_tokens = usage.get("completion_tokens")
+        details = usage.get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        total = usage.get("total_tokens")
+    logger.info(
+        "llm_call provider=%s model=%s attempt=%s ok=%s request_id=%s max_tokens=%s thinking=%s "
+        "usage_source=%s input_other=%s output=%s input_cache_read=%s total=%s",
+        app_settings.llm_provider,
+        config["model"],
+        attempt,
+        ok,
+        request_id or "-",
+        config["max_tokens"],
+        config["thinking_mode"],
+        "provider" if usage else "none",
+        prompt_tokens,
+        completion_tokens,
+        cached if cached is not None else "",
+        total,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 异步请求（规划）
+# ---------------------------------------------------------------------------
+
+_async_client: httpx.AsyncClient | None = None
+_sync_client: httpx.Client | None = None
+
+
+def _get_async_client(app_settings: Settings) -> httpx.AsyncClient:
+    """全局复用，避免每次规划都重新 TLS 握手（跨区 RTT 较高时收益明显）。"""
+    global _async_client
+    if _async_client is None:
+        _async_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(app_settings.llm_timeout_seconds, connect=10.0, pool=5.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _async_client
+
+
+def _get_sync_client(app_settings: Settings) -> httpx.Client:
+    global _sync_client
+    if _sync_client is None:
+        _sync_client = httpx.Client(
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5)
+        )
+    return _sync_client
+
+
+async def aclose_http_client() -> None:
+    """lifespan 关闭时排空：不再复用 client，也不再接受新的规划请求。"""
+    global _async_client, _sync_client
+    if _async_client is not None:
+        await _async_client.aclose()
+        _async_client = None
+    if _sync_client is not None:
+        _sync_client.close()
+        _sync_client = None
+
+
 async def _post_with_retry(
     client: httpx.AsyncClient,
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
     app_settings: Settings,
+    deadline: float | None = None,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[httpx.Response | None, str]:
-    """五类可重试失败 + 指数退避 + 抖动 + 总预算；Retry-After 超上限直接放弃。"""
+    """可重试传输失败 + 指数退避 + 抖动 + 总预算；Retry-After 超限放弃且不抖动。"""
     retries = max(0, app_settings.llm_max_retries)
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _TOTAL_BUDGET
+    if deadline is None:
+        deadline = loop.time() + app_settings.llm_total_budget_seconds
     last_kind = "FATAL"
     response: httpx.Response | None = None
     for attempt in range(retries + 1):
+        if is_disconnected is not None and await is_disconnected():
+            return None, "CANCELLED"
+        remaining = deadline - loop.time()
+        if remaining < _MIN_ATTEMPT_SECONDS:
+            return response, (last_kind if response is not None else "TIMEOUT")
+        budget_timeout = max(_MIN_ATTEMPT_SECONDS, min(app_settings.llm_timeout_seconds, remaining))
         retry_after: float | None = None
         response = None
         try:
-            response = await client.post(url, headers=headers, json=payload)
+            response = await client.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=httpx.Timeout(
+                    budget_timeout,
+                    connect=min(10.0, budget_timeout),
+                    pool=min(5.0, budget_timeout),
+                ),
+            )
         except httpx.TimeoutException:
             last_kind = "TIMEOUT"
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
             last_kind = "TRANSPORT"
+            logger.info("llm transport error: %s", _error_chain(exc))
         else:
             kind = _classify_failure(response)
             if kind == "FATAL":
@@ -232,10 +472,11 @@ async def _post_with_retry(
                 return response, last_kind
         if attempt >= retries:
             return response, last_kind
-        delay = retry_after if retry_after is not None else min(_MAX_DELAY, 0.5 * 2 ** attempt)
-        delay *= 1 + _JITTER * (2 * random.random() - 1)
+        delay = retry_after if retry_after is not None else min(_MAX_DELAY, _INITIAL_DELAY * 2 ** attempt)
+        if retry_after is None:
+            delay *= 1 + _JITTER * (2 * random.random() - 1)
         delay = max(0.05, delay)
-        if loop.time() + delay > deadline:
+        if loop.time() + delay >= deadline:
             return response, last_kind
         await asyncio.sleep(delay)
     return response, last_kind
@@ -246,67 +487,103 @@ async def request_llm_plan(
     media: MediaInfo,
     app_settings: Settings = settings,
     mode: str = "mpc",
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[AgentPlan | None, str | None]:
-    """调用 OpenAI 兼容大模型（当前默认 LongCat）；任何失败都交给规则引擎兜底。"""
+    """调用 OpenAI 兼容大模型；任何失败都交给规则引擎兜底。"""
     if not app_settings.llm_configured:
-        return None, "未配置 LLM_API_KEY，当前使用规则引擎。"
+        return None, "未配置 LLM_API_KEY 或 Key 含非法字符，当前使用规则引擎。"
 
     local_mode = mode == "local"
     system_prompt = LOCAL_SYSTEM_PROMPT if local_mode else SYSTEM_PROMPT
     execution_context = "服务端 FFmpeg + OBS（视频已上传至 OBS）"
     injection_suspected = _looks_like_injection(prompt)
+    config = _call_config(app_settings)
     payload = {
-        "model": app_settings.llm_model,
-        "temperature": 0.1,
-        "max_tokens": 2400,
+        "model": config["model"],
+        "temperature": config["temperature"],
+        "max_tokens": config["max_tokens"],
         "stream": False,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": _build_user_message(prompt, media, execution_context)},
         ],
     }
-    headers = {
-        "Authorization": f"Bearer {app_settings.llm_api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
+    headers = _headers(app_settings)
     url = f"{app_settings.llm_base_url}/chat/completions"
     provider = app_settings.llm_provider
-    try:
-        timeout = httpx.Timeout(app_settings.llm_timeout_seconds, connect=10.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response, kind = await _post_with_retry(client, url, headers, payload, app_settings)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + app_settings.llm_total_budget_seconds
+    client = _get_async_client(app_settings)
+
+    for round_no in range(2):  # 最多两轮：空响应或截断后重试一次
+        try:
+            response, kind = await _post_with_retry(
+                client, url, headers, payload, app_settings,
+                deadline=deadline, is_disconnected=is_disconnected,
+            )
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            logger.warning("llm request failed: %s", _error_chain(exc))
+            return None, f"{provider} {_FAILURE_TEXT['TRANSPORT']}"
+        if kind == "CANCELLED":
+            return None, f"{provider} {_FAILURE_TEXT['CANCELLED']}"
         if response is None:
             return None, f"{provider} {_FAILURE_TEXT.get(kind, _FAILURE_TEXT['FATAL'])}"
-        if response.status_code == 429:
-            return None, f"{provider} 请求频率超限，已回退规则引擎；请稍后重试。"
-        if response.status_code in {401, 403}:
-            return None, f"{provider} 鉴权失败，请检查 API Key 与账号权限。"
         if response.status_code != 200:
-            if kind:                      # 可重试类已耗尽，给出分类文案而不是裸状态码
+            logger.info("llm http %s body=%s", response.status_code, _mask_secrets(_text_of(response), app_settings))
+            if response.status_code == 429:
+                return None, f"{provider} {_FAILURE_TEXT['RATE_LIMIT']}"
+            if kind:
                 return None, f"{provider} {_FAILURE_TEXT.get(kind, _FAILURE_TEXT['FATAL'])}"
-            return None, f"{provider} 返回 HTTP {response.status_code}，已回退规则引擎。"
-        body = response.json()
+            non_retry = _failure_kind(response.status_code, _text_of(response))
+            if non_retry == "FATAL":
+                return None, f"{provider} 返回 HTTP {response.status_code}，已回退规则引擎。"
+            return None, f"{provider} {_FAILURE_TEXT[non_retry]}"
+        if _response_too_large(response):
+            return None, f"{provider} {_FAILURE_TEXT['RESPONSE_TOO_LARGE']}"
+        content_type = (_headers_of(response).get("content-type") or "").lower()
+        if content_type and "json" not in content_type:
+            logger.info(
+                "llm non-json content-type=%s upstream=%s",
+                content_type,
+                _mask_secrets(_sanitize_upstream_message(_text_of(response)), app_settings),
+            )
+            return None, f"{provider} {_FAILURE_TEXT['PROTOCOL']}"
+        try:
+            body = response.json()
+        except ValueError:
+            return None, f"{provider} 返回内容不是有效 JSON，已回退规则引擎。"
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:
-            return None, f"{provider} 未返回可用结果，已回退规则引擎。"
+            if round_no == 0 and loop.time() < deadline:
+                logger.info("llm empty choices，按 EMPTY_RESPONSE 重试一次")
+                continue
+            return None, f"{provider} {_FAILURE_TEXT['EMPTY_RESPONSE']}"
         choice = choices[0] if isinstance(choices[0], dict) else {}
         finish = choice.get("finish_reason") or ""
-        content = (choice.get("message") or {}).get("content") or ""
+        message = choice.get("message") or {}
+        content = message.get("content") or ""
+        if finish == "content_filter" or message.get("refusal"):
+            # 拒答与空响应不同：重试只会再拒一次且再计费
+            return None, f"{provider} {_FAILURE_TEXT['REFUSAL']}"
         if finish == "length":
+            if round_no == 0 and loop.time() < deadline:
+                payload = {**payload, "max_tokens": _TRUNCATED_RETRY_MAX_TOKENS}
+                continue
             return None, f"{provider} 输出被截断（max_tokens 不足），已回退规则引擎。"
         raw = extract_json_object(content if isinstance(content, str) else "")
         if not raw:
+            logger.info(
+                "llm invalid json content=%s",
+                _mask_secrets(content if isinstance(content, str) else "", app_settings),
+            )
             return None, f"{provider} 返回内容不是有效 JSON，已回退规则引擎。"
         plan = normalize_plan(raw, prompt, media, mode=mode)
+        _log_outcome(app_settings, response, body, config, round_no + 1, True)
         if injection_suspected:
             warnings = [INJECTION_WARNING, *plan.warnings][:8]
             plan = plan.model_copy(update={"warnings": warnings})
         return plan, None
-    except httpx.TimeoutException:
-        return None, f"{provider} 调用超时，已回退规则引擎。"
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError, IndexError):
-        return None, f"{provider} 暂时不可用，已回退规则引擎。"
+    return None, f"{provider} {_FAILURE_TEXT['EMPTY_RESPONSE']}"
 
 
 def planner_label(mode: str, provider: str = "LongCat") -> str:
@@ -316,27 +593,87 @@ def planner_label(mode: str, provider: str = "LongCat") -> str:
 # 兼容旧导入；新代码使用 request_llm_plan。
 request_maas_plan = request_llm_plan
 
+
+# ---------------------------------------------------------------------------
+# 同步请求（视觉高光识别）
+# ---------------------------------------------------------------------------
+
+
+def _post_with_retry_sync(
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    app_settings: Settings,
+    deadline: float | None = None,
+) -> tuple[httpx.Response | None, str]:
+    """与异步版同一套分类、退避与预算，视觉侧不再单独维护一套规则。"""
+    retries = max(0, app_settings.llm_max_retries)
+    if deadline is None:
+        deadline = time.monotonic() + app_settings.llm_total_budget_seconds
+    last_kind = "FATAL"
+    response: httpx.Response | None = None
+    for attempt in range(retries + 1):
+        remaining = deadline - time.monotonic()
+        if remaining < _MIN_ATTEMPT_SECONDS:
+            return response, (last_kind if response is not None else "TIMEOUT")
+        budget_timeout = max(_MIN_ATTEMPT_SECONDS, min(app_settings.llm_timeout_seconds, remaining))
+        retry_after: float | None = None
+        response = None
+        try:
+            response = client.post(
+                url, headers=headers, json=payload,
+                timeout=httpx.Timeout(budget_timeout, connect=min(10.0, budget_timeout)),
+            )
+        except httpx.TimeoutException:
+            last_kind = "TIMEOUT"
+        except httpx.HTTPError as exc:
+            last_kind = "TRANSPORT"
+            logger.info("vision transport error: %s", _error_chain(exc))
+        else:
+            kind = _classify_failure(response)
+            if kind == "FATAL":
+                return response, ""
+            last_kind = kind
+            retry_after = _retry_after_seconds(response)
+            if retry_after is not None and retry_after > _MAX_DELAY:
+                return response, last_kind
+        if attempt >= retries:
+            return response, last_kind
+        delay = retry_after if retry_after is not None else min(_MAX_DELAY, _INITIAL_DELAY * 2 ** attempt)
+        if retry_after is None:
+            delay *= 1 + _JITTER * (2 * random.random() - 1)
+        delay = max(0.05, delay)
+        if time.monotonic() + delay >= deadline:
+            return response, last_kind
+        time.sleep(delay)
+    return response, last_kind
+
+
 def request_vision_highlights(
     frames: list[tuple[float, str]],
-    settings_obj,
+    settings_obj: Settings,
     instruction: str = "",
+    interval_seconds: float | None = None,
 ) -> tuple[list[dict], str]:
     """用多模态模型从抽帧中识别高光时间窗。
 
     frames: [(时间戳秒, base64 图片), ...]
+    interval_seconds: 实际抽帧间隔；降帧重试时必须同步传入新的间隔，
+    否则模型会按旧间隔推算时间戳，剪出的片段会整体错位。
     返回: ([{"start":秒,"end":秒,"reason":说明}, ...], 错误或空串)
-    实测注意：deepseek-v4.1-flash 默认开深度思考，reasoning 占输出额度，max_tokens 需给足。
     """
     if not settings_obj.llm_configured:
-        return [], "未配置 LLM_API_KEY。"
+        return [], "未配置 LLM_API_KEY 或 Key 含非法字符。"
     if not frames:
         return [], "没有抽帧图片。"
 
     instruction = instruction or "指出视频里最精彩、最值得保留的片段。"
+    interval_text = f"每 {interval_seconds:g} 秒一帧" if interval_seconds else "按固定时间间隔"
     content: list[dict] = [{
         "type": "text",
         "text": (
-            "以下是按固定时间间隔从一段视频中抽取的画面，每张图前标注了它对应的时间（秒）。"
+            f"以下是{interval_text}从一段视频中抽取的画面，每张图前标注了它对应的时间（秒）。"
             f"请{instruction}\n"
             "只输出 JSON：{\"highlights\":[{\"start\":开始秒,\"end\":结束秒,\"reason\":\"简短理由\"}]}。"
             "start/end 必须是数字且在视频时长内，最多给 3 段。"
@@ -346,41 +683,68 @@ def request_vision_highlights(
         content.append({"type": "text", "text": f"【时间 {t:g} 秒】"})
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
 
+    config = _call_config(settings_obj, vision=True)
     payload = {
-        "model": settings_obj.llm_model,
+        "model": config["model"],
         "messages": [{"role": "user", "content": content}],
-        "max_tokens": 2000,  # 深度思考 reasoning 会占额度，实测 200 不够
+        "max_tokens": config["max_tokens"],  # 深度思考 reasoning 会占额度
     }
-    headers = {
-        "Authorization": f"Bearer {settings_obj.llm_api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = _headers(settings_obj)
     url = f"{settings_obj.llm_base_url}/chat/completions"
+    client = _get_sync_client(settings_obj)
     try:
-        resp = httpx.post(url, headers=headers, json=payload,
-                          timeout=httpx.Timeout(settings_obj.llm_timeout_seconds + 30, connect=10.0))
-        if resp.status_code != 200:
-            return [], f"视觉模型返回 HTTP {resp.status_code}。"
-        choice = resp.json()["choices"][0]
-        msg = choice.get("message") or {}
-        if (choice.get("finish_reason") or "") == "length":
-            return [], "视觉模型输出被截断（max_tokens 不足）。"
-        content_text = msg.get("content") or ""
-        raw = extract_json_object(content_text)
-        if not raw:
-            return [], "视觉模型未返回有效 JSON。"
-        highlights = raw.get("highlights") if isinstance(raw, dict) else None
-        if not isinstance(highlights, list):
-            return [], "视觉模型返回格式不符合预期。"
-        out: list[dict] = []
-        for h in highlights[:3]:
-            try:
-                s = float(h.get("start")); e = float(h.get("end"))
-            except (TypeError, ValueError):
-                continue
-            if e <= s:
-                e = s + 5
-            out.append({"start": s, "end": e, "reason": str(h.get("reason", ""))[:120]})
-        return out, ""
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        resp, kind = _post_with_retry_sync(client, url, headers, payload, settings_obj)
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        logger.warning("vision request failed: %s", _error_chain(exc))
         return [], f"视觉模型调用失败: {type(exc).__name__}。"
+    if resp is None:
+        return [], f"视觉模型{_FAILURE_TEXT.get(kind, _FAILURE_TEXT['FATAL'])}"
+    if resp.status_code != 200:
+        body_text = _mask_secrets(_text_of(resp), settings_obj)
+        logger.info("vision http %s body=%s", resp.status_code, body_text)
+        if resp.status_code == 413 or _DEGRADABLE_HINTS.search(body_text):
+            return [], DEGRADABLE_ERROR  # 交由调用方降帧重试
+        if resp.status_code == 429:
+            return [], f"视觉模型{_FAILURE_TEXT['RATE_LIMIT']}"
+        if kind:
+            return [], f"视觉模型{_FAILURE_TEXT.get(kind, _FAILURE_TEXT['FATAL'])}"
+        non_retry = _failure_kind(resp.status_code, body_text)
+        if non_retry == "FATAL":
+            return [], f"视觉模型返回 HTTP {resp.status_code}。"
+        return [], f"视觉模型{_FAILURE_TEXT[non_retry]}"
+    if _response_too_large(resp):
+        return [], f"视觉模型{_FAILURE_TEXT['RESPONSE_TOO_LARGE']}"
+    if "json" not in (_headers_of(resp).get("content-type") or "application/json").lower():
+        return [], f"视觉模型{_FAILURE_TEXT['PROTOCOL']}"
+    try:
+        body = resp.json()
+    except ValueError:
+        return [], "视觉模型未返回有效 JSON。"
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return [], f"视觉模型{_FAILURE_TEXT['EMPTY_RESPONSE']}"
+    choice = choices[0] if isinstance(choices[0], dict) else {}
+    msg = choice.get("message") or {}
+    finish = choice.get("finish_reason") or ""
+    if finish == "content_filter" or msg.get("refusal"):
+        return [], f"视觉模型{_FAILURE_TEXT['REFUSAL']}"
+    if finish == "length":
+        return [], "视觉模型输出被截断（max_tokens 不足）。"
+    content_text = msg.get("content") or ""
+    raw = extract_json_object(content_text)
+    if not raw:
+        return [], "视觉模型未返回有效 JSON。"
+    highlights = raw.get("highlights") if isinstance(raw, dict) else None
+    if not isinstance(highlights, list):
+        return [], "视觉模型返回格式不符合预期。"
+    out: list[dict] = []
+    for h in highlights[:3]:
+        try:
+            s = float(h.get("start")); e = float(h.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if e <= s:
+            e = s + 5
+        out.append({"start": s, "end": e, "reason": str(h.get("reason", ""))[:120]})
+    _log_outcome(settings_obj, resp, body, config, 1, True)
+    return out, ""

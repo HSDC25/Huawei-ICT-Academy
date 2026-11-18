@@ -24,6 +24,18 @@ for _bin, _env in (("ffmpeg", "FFMPEG_PATH"), ("ffprobe", "FFPROBE_PATH")):
             os.environ[_env] = found
 
 
+@pytest.fixture(autouse=True)
+def reset_llm_http_clients():
+    """LLM client 是进程级单例，测试之间必须重置，避免 fake 与真实 base_url 串台。"""
+    import app.llm as llm_module
+
+    llm_module._async_client = None
+    llm_module._sync_client = None
+    yield
+    llm_module._async_client = None
+    llm_module._sync_client = None
+
+
 @pytest.fixture(scope="session", autouse=True)
 def cleanup_test_uploads():
     yield

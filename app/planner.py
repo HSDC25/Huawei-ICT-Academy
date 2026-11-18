@@ -40,6 +40,56 @@ THUMB_FORMATS = {"jpg", "hdr"}
 WM_STYLES = {"text", "image", "tiled", "invisible"}
 
 
+_JSON_ESCAPES = set('"\\/bfnrt')
+
+
+def _repair_json(text: str) -> str:
+    """修复模型常见的不规范 JSON：字符串内原始控制字符转义、非法反斜杠加倍。"""
+    out: list[str] = []
+    in_string = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if not in_string:
+            out.append(ch)
+            if ch == '"':
+                in_string = True
+            i += 1
+            continue
+        if ch == '"':
+            out.append(ch)
+            in_string = False
+            i += 1
+            continue
+        if ch == "\\":
+            nxt = text[i + 1] if i + 1 < len(text) else ""
+            if not nxt:
+                out.append("\\\\")
+                i += 1
+                continue
+            if nxt == "u":
+                digits = text[i + 2 : i + 6]
+                if re.fullmatch(r"[0-9a-fA-F]{4}", digits or ""):
+                    out.append("\\u" + digits)
+                    i += 6
+                    continue
+            if nxt in _JSON_ESCAPES:
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            out.append("\\\\")
+            i += 1
+            continue
+        code = ord(ch)
+        if code <= 0x1F:
+            mapping = {"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+            out.append(mapping.get(ch, f"\\u{code:04x}"))
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def extract_json_object(text: str) -> dict[str, Any] | None:
     cleaned = text.strip()
     if cleaned.startswith("```"):
@@ -49,10 +99,17 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
     end = cleaned.rfind("}")
     if start < 0 or end <= start:
         return None
+    candidate = cleaned[start : end + 1]
     try:
-        value = json.loads(cleaned[start : end + 1])
+        value = json.loads(candidate)
     except (json.JSONDecodeError, ValueError):
-        return None
+        repaired = _repair_json(candidate)
+        if repaired == candidate:
+            return None
+        try:
+            value = json.loads(repaired)
+        except (json.JSONDecodeError, ValueError):
+            return None
     return value if isinstance(value, dict) else None
 
 
