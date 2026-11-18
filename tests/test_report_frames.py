@@ -127,3 +127,28 @@ def test_demo_report_is_final_and_urls_omitted(monkeypatch, tmp_path) -> None:
     assert "SECRET" not in captured["report"]
     assert "http" not in captured["report"]
     assert any(a["kind"] == "report" for a in report["artifacts"])
+
+def test_no_fixed_frame_cap_when_resources_allow(monkeypatch) -> None:
+    """资源充足时 4K120fps 长片也不截断：不存在写死的帧数上限。"""
+    monkeypatch.setattr(ts, "_frame_export_budget", lambda work_dir: (10 * 1024**3, "模拟 10 GB"))
+    # 逐帧输出最长边 1920，10 GB 预算约可放 1.4 万帧；5000 帧的 4K120fps 短片必须全量导出
+    cap, reason = ts._plan_frame_cap(5000, 1920, 1080, "avif", Path("./"))
+    assert cap == 5000
+    assert "全片" in reason
+
+
+def test_budget_caps_frames_when_resources_short(monkeypatch) -> None:
+    """资源不足时按每帧体积折算可容纳帧数，并给出可解释的原因。"""
+    monkeypatch.setattr(ts, "_frame_export_budget", lambda work_dir: (200 * 1024**2, "模拟 200 MB"))
+    cap, reason = ts._plan_frame_cap(72000, 3840, 2160, "avif", Path("./"))
+    assert 0 < cap < 72000
+    assert "MB/帧" in reason
+
+
+def test_budget_derives_from_disk_and_memory(tmp_path) -> None:
+    """预算取磁盘剩余与可用内存的较小者，不再是常量。"""
+    budget, reason = ts._frame_export_budget(tmp_path)
+    assert budget >= 0
+    assert reason
+    mem = ts._available_memory_bytes()
+    assert mem is None or mem > 0

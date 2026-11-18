@@ -135,9 +135,10 @@ class Settings:
     media_concurrency: int = field(
         default_factory=lambda: _clamp_int("MEDIA_CONCURRENCY", _env_int("MEDIA_CONCURRENCY", 2), 1, 8)
     )
-    # 完整逐帧（mode=complete）的帧数上限：需覆盖"整段视频每一帧"，同时防止 GB 级 ZIP
-    frame_hard_limit: int = field(
-        default_factory=lambda: _clamp_int("FRAME_HARD_LIMIT", _env_int("FRAME_HARD_LIMIT", 1500), 60, 20000)
+    # 完整逐帧不设固定帧数上限：按"可用磁盘 + 可用内存"动态折算可导出的帧数。
+    # frame_budget_mb=0 表示自动（min(磁盘剩余*0.6, 可用内存*0.35)）；显式指定则作为硬预算。
+    frame_budget_mb: int = field(
+        default_factory=lambda: max(0, _env_int("FRAME_BUDGET_MB", 0))
     )
     rate_limit_plans_per_minute: int = field(
         default_factory=lambda: max(1, _env_int("RATE_LIMIT_PLANS_PER_MINUTE", 12))

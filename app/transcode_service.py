@@ -237,9 +237,6 @@ HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 # 逐帧截图：单页预览展示的最大帧数（也是批量 HDR 生成 SDR JPEG 兜底的帧数）
 FRAME_PREVIEW_LIMIT = 6
-# complete 逐帧上限改由 settings.frame_hard_limit（FRAME_HARD_LIMIT，默认 1500）控制；
-# 保留常量作为默认值与文档锚点，运行时不再直接使用。
-FRAME_HARD_LIMIT = 1500
 
 
 _REPORT_DROP_KEYS = {
@@ -275,6 +272,98 @@ def _report_payload(result: dict[str, Any]) -> dict[str, Any]:
     payload["download_note"] = "签名下载链接含临时凭证，不写入报告；请在页面下载按钮处获取。"
     payload["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     return payload
+
+
+# 不同格式的每像素字节数（保守估计，用于把资源预算折算成帧数）
+_FRAME_BYTES_PER_PIXEL = {
+    "png": 4.0,
+    "jxl": 0.35,
+    "avif": 0.22,
+    "jpg": 0.30,
+    "jpeg": 0.30,
+    "webp": 0.25,
+}
+
+
+def _available_memory_bytes() -> int | None:
+    """读取当前可用物理内存；取不到时返回 None（退化为只看磁盘）。"""
+    if os.name == "nt":
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.ullAvailPhys)
+        return None
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def _frame_export_budget(work_dir: Path) -> tuple[int, str]:
+    """本次逐帧导出可用的字节预算与来源说明。
+
+    逐帧是"边解码边落盘"的流式链路，真正的瓶颈是磁盘而不是内存，所以预算
+    以磁盘剩余为主（留 40% 余量）；内存只作低位保护：可用内存过低时收缩预算，
+    避免与 FFmpeg 编码/压缩抢内存。不设固定帧数上限——4K120fps 只要空间够就全量导出。
+    """
+    override_mb = settings.frame_budget_mb
+    if override_mb > 0:
+        return override_mb * 1024 * 1024, f"FRAME_BUDGET_MB={override_mb}"
+    try:
+        disk_free = shutil.disk_usage(work_dir).free
+    except OSError:
+        disk_free = 0
+    disk_part = int(disk_free * 0.6)
+    mem = _available_memory_bytes()
+    low_mem = 256 * 1024 * 1024
+    if mem is not None and mem < low_mem:
+        tight = min(disk_part, int(mem * 0.5))
+        return max(0, tight), f"可用内存仅 {mem // 1024 // 1024} MB，预算已收缩"
+    return max(0, disk_part), f"磁盘剩余约 {disk_part // 1024 // 1024} MB"
+
+
+def _plan_frame_cap(
+    total_frames: int,
+    width: int,
+    height: int,
+    fmt: str,
+    work_dir: Path,
+) -> tuple[int, str]:
+    """按资源预算折算可导出的帧数；总帧数已知且预算足够时返回全片帧数。"""
+    budget, reason = _frame_export_budget(work_dir)
+    per_px = _FRAME_BYTES_PER_PIXEL.get((fmt or "").lower(), 0.35)
+    w = max(1, int(width or 1920))
+    h = max(1, int(height or 1080))
+    frame_bytes = max(64 * 1024, int(w * h * per_px))
+    # 帧文件 + ZIP 同时存在，按 1.6 倍占用估算
+    cap = max(1, int(budget // (frame_bytes * 1.6)))
+    if total_frames and cap >= total_frames:
+        return total_frames, f"{reason}，预算足够覆盖全片 {total_frames} 帧"
+    if not budget:
+        return cap, f"资源预算不可用（{reason}），按 1 帧兜底"
+    return cap, (
+        f"{reason}，{fmt} 约 {frame_bytes / 1024 / 1024:.2f} MB/帧，"
+        f"可容纳 {cap} 帧"
+    )
 
 
 def _probe_dynamic_metadata(path: Path, sample_frames: int = 10) -> dict[str, Any]:
@@ -393,10 +482,29 @@ def probe_metadata(path: Path) -> dict[str, Any]:
     if dyn["is_hdr_vivid"]:
         hdr_type = "HDR Vivid"  # 基础层之上带逐帧 CUVA 005.1 动态元数据
 
+    # 帧率/总帧数：完整逐帧按真实总帧数决策，不再猜 30fps
+    fps = 0.0
+    rate = str(vs.get("r_frame_rate") or vs.get("avg_frame_rate") or "")
+    if "/" in rate:
+        num, _, den = rate.partition("/")
+        try:
+            fps = float(num) / float(den) if float(den) else 0.0
+        except (TypeError, ValueError):
+            fps = 0.0
+    total_frames = 0
+    try:
+        total_frames = int(vs.get("nb_frames") or 0)
+    except (TypeError, ValueError):
+        total_frames = 0
+    if not total_frames and fps > 0 and duration > 0:
+        total_frames = int(round(duration * fps))
+
     return {
         "duration_seconds": round(duration, 2) if duration > 0 else None,
         "width": int(vs.get("width") or 0) or None,
         "height": int(vs.get("height") or 0) or None,
+        "fps": round(fps, 3) if fps > 0 else None,
+        "total_frames": total_frames or None,
         "codec": str(vs.get("codec_name") or "")[:24] or None,
         "is_hdr": hdr_info["is_hdr"],
         "hdr_type": hdr_type,
@@ -801,6 +909,7 @@ def _extract_thumbnails(
     color_meta: dict | None = None,
     mode: str = "count",
     fps_value: float = 0,
+    max_frames: int = 0,
 ) -> list[Path]:
     """从源视频截帧。
 
@@ -921,11 +1030,11 @@ def _extract_thumbnails(
     # 默认（want_hdr=False）：只出 SDR JPEG 序列（一次 tone map + hqdn3d 降噪），任何设备都能打开。
     # 降噪只加在截图链：提亮会放大暗部噪点（实测噪点指标 6.65->21.20），主视频链路不加。
     # want_hdr=True：HDR 主文件 JXL 序列 + 前 N 帧 SDR JPEG 兜底（供 <picture> 回退）。
-    # 上限由 settings.frame_hard_limit（FRAME_HARD_LIMIT）控制，默认覆盖 50s@30fps 量级
+    # 上限由调用方按"磁盘/内存预算"算好后传入（max_frames=0 表示不限制）
     timeout = 600 if mode == "complete" else 300
-    cap = settings.frame_hard_limit if mode == "complete" else 0
+    cap = max_frames if mode == "complete" else 0
     if cap:
-        print(f"[Frames] complete mode capped at {cap} frames (FRAME_HARD_LIMIT)")
+        print(f"[Frames] complete mode capped at {cap} frames (resource budget)")
 
     if is_hdr and want_hdr:
         # 1) JXL 序列（HDR 基础层；CICP 由 -color_* 写入码流）
@@ -948,7 +1057,8 @@ def _extract_thumbnails(
 
         # 1b) AVIF 序列（HDR 基础层的兜底：AVIF 10-bit 解码支持面比 JXL 广，
         #     JXL 编码器缺失/失败时仍能拿到完整 HDR 帧集）
-        avif_limit = cap or settings.frame_hard_limit
+        avif_limit = cap or _plan_frame_cap(
+            0, ml, int(ml * 9 / 16), "avif", output_dir)[0]
         avif_pattern = str(output_dir / "frame_%05d.avif")
         avif_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
                      "-f", "image2", "-frames:v", str(avif_limit),
@@ -1297,6 +1407,23 @@ def transcode(
                 fmt = str(fp_.get("fmt", "png") or "png")
                 want_hdr_frames = fmt in ("hdr", "avif", "jxl", "hdr10")
                 seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
+                # 完整逐帧不设固定帧数上限：按当前磁盘/内存预算折算可导出帧数。
+                # 4K120fps 只要资源够就全量导出；不够时按预算截断并说明真实原因。
+                frame_cap, cap_reason = 0, ""
+                if frames_mode == "complete":
+                    total_frames = int(meta.get("total_frames") or 0)
+                    if not total_frames:
+                        fps_est = float(meta.get("fps") or 30.0)
+                        total_frames = int(duration * fps_est)
+                    src_w = max(1, int(width or 1920))
+                    out_w = min(1920, src_w)
+                    out_h = max(1, int(round((height or 1080) * out_w / src_w)))
+                    frame_cap, cap_reason = _plan_frame_cap(
+                        total_frames, out_w, out_h,
+                        "avif" if want_hdr_frames else (fmt if fmt in ("png", "jpg", "jpeg") else "png"),
+                        out_dir)
+                    result["frame_budget"] = cap_reason
+                    print(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
                 if source_path.suffix.lower() == ".gif":
                     # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
                     ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
@@ -1310,7 +1437,7 @@ def transcode(
                     frames_out = _extract_thumbnails(
                         source_path, seq2, count=max(1, cnt), duration=duration,
                         is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
-                        mode=frames_mode)
+                        mode=frames_mode, max_frames=frame_cap)
                     frame_files = frames_out if isinstance(frames_out, list) else []
                 else:
                     if frames_mode == "complete":
@@ -1320,7 +1447,7 @@ def transcode(
                         frames_out = _extract_thumbnails(
                             source_path, seq2, count=0, duration=duration,
                             is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
-                            color_meta=meta, mode="complete")
+                            color_meta=meta, mode="complete", max_frames=frame_cap)
                         frame_files = frames_out if isinstance(frames_out, list) else []
                     else:
                         ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
@@ -1339,10 +1466,11 @@ def transcode(
                     result["warnings"] = result.get("warnings", []) + [
                         "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧已改用 10-bit AVIF 输出。"
                     ]
-                if frames_mode == "complete" and frames_total >= settings.frame_hard_limit:
+                if frames_mode == "complete" and frame_cap and total_frames > frame_cap \
+                        and frames_total >= frame_cap:
                     result["frames_capped"] = True
                     result["warnings"] = result.get("warnings", []) + [
-                        f"完整逐帧已按 {settings.frame_hard_limit} 帧上限截断，可分批导出。"
+                        f"完整逐帧受资源预算限制（{cap_reason}），本次导出 {frames_total} 帧。"
                     ]
                 # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
                 if not frame_files:
@@ -1500,17 +1628,29 @@ def transcode(
             frames_dir = tmp / "frames"
             max_len = int(thumbnail_step.get("params", {}).get("max_length") or 1920)
             print(f"[Frames] format={shot_fmt} want_hdr={want_hdr} src_hdr={is_hdr}")
+            shot_cap, shot_cap_reason = 0, ""
+            if shot_mode == "complete":
+                shot_total = int(meta.get("total_frames") or 0) or int(
+                    duration * float(meta.get("fps") or 30.0))
+                src_w = max(1, int(width or 1920))
+                out_w = min(max_len, src_w)
+                out_h = max(1, int(round((height or 1080) * out_w / src_w)))
+                shot_cap, shot_cap_reason = _plan_frame_cap(
+                    shot_total, out_w, out_h,
+                    "avif" if want_hdr else "jpg", frames_dir)
+                result["frame_budget"] = shot_cap_reason
             frames = _extract_thumbnails(
                 frames_source, frames_dir, shot_count, duration,
                 is_hdr=is_hdr, want_hdr=want_hdr, max_length=max_len, color_meta=meta,
-                mode=shot_mode, fps_value=shot_fps,
+                mode=shot_mode, fps_value=shot_fps, max_frames=shot_cap,
             )
             # 帧数 = 去重后的帧号数量（count 模式 HDR 有 avif+jxl 同 stem；bulk 模式仅一个后缀）
             screenshot_count = len({f.stem for f in frames})
-            if shot_mode == "complete" and screenshot_count >= settings.frame_hard_limit:
+            if shot_mode == "complete" and shot_cap and shot_total > shot_cap \
+                    and screenshot_count >= shot_cap:
                 result["frames_capped"] = True
                 result["warnings"] = result.get("warnings", []) + [
-                    f"完整逐帧已按 {settings.frame_hard_limit} 帧上限截断，可分批导出。"
+                    f"完整逐帧受资源预算限制（{shot_cap_reason}），本次导出 {screenshot_count} 帧。"
                 ]
             print(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             report(86, "截取封面")
