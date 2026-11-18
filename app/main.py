@@ -53,6 +53,7 @@ from .models import (
     SessionResponse,
 )
 from .obs import download_from_obs, obs_key, sign_url, sign_url_autodelete, sign_url_only, upload_to_obs
+from .planner import plan_fingerprint
 from .security import (
     SlidingWindowLimiter,
     issue_scoped_token,
@@ -108,6 +109,21 @@ planner_limiter = SlidingWindowLimiter()
 # 服务端模式：上传记录和转码结果
 upload_records: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 transcode_results: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+
+# 幂等：同一 upload_id + 同一份规范化计划只执行一次。
+# _transcode_inflight: fingerprint -> job_id（在飞）
+# _transcode_done:     fingerprint -> result_id（已完成，可直接复用结果）
+_idem_lock = threading.Lock()
+_transcode_inflight: dict[str, str] = {}
+_transcode_done: dict[str, str] = {}
+
+
+def _idempotency_fingerprint(request: Request, upload_id: str, plan: dict) -> str:
+    """优先使用调用方的 Idempotency-Key，否则用 upload_id + 计划哈希。"""
+    supplied = (request.headers.get("idempotency-key") or "").strip()
+    if supplied:
+        return "client:" + supplied[:128]
+    return plan_fingerprint(upload_id, plan)
 
 
 def _remember(store: OrderedDict, key: str, value: object) -> None:
@@ -1054,6 +1070,17 @@ async def download_local_plan(plan_id: str, request: Request) -> Response:
 _transcode_jobs: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 
 
+def _settle_fingerprint(fingerprint: str, result_id: str | None = None) -> None:
+    """任务结束时结算幂等状态：失败只释放在飞名额，成功额外登记可复用结果。"""
+    with _idem_lock:
+        _transcode_inflight.pop(fingerprint, None)
+        if result_id:
+            _transcode_done[fingerprint] = result_id
+            limit = max(64, settings.max_stored_items)
+            while len(_transcode_done) > limit:
+                _transcode_done.pop(next(iter(_transcode_done)))
+
+
 def _transcode_poll_interval_ms() -> int:
     try:
         return max(500, int(os.getenv("TRANSCODE_POLL_INTERVAL_MS", "1500")))
@@ -1062,7 +1089,12 @@ def _transcode_poll_interval_ms() -> int:
 
 
 def _run_transcode_job(
-    job_id: str, upload_id: str, filename: str, plan: dict, media: dict
+    job_id: str,
+    upload_id: str,
+    filename: str,
+    plan: dict,
+    media: dict,
+    fingerprint: str,
 ) -> None:
     entry = _transcode_jobs.get(job_id)
     if entry is not None:
@@ -1076,6 +1108,7 @@ def _run_transcode_job(
             current[1]["progress"] = round(float(pct), 1)
             current[1]["stage"] = stage
 
+    result_id: str | None = None
     try:
         result = transcode(upload_id, filename, plan, media, progress_cb=_on_progress)
         if result.get("status") == "failed":
@@ -1100,6 +1133,9 @@ def _run_transcode_job(
         if entry is not None:
             entry[1]["status"] = "failed"
             entry[1]["error"] = f"转码失败：{exc}"
+    finally:
+        # 失败/异常只释放在飞名额（允许重试）；成功额外登记结果供重复提交复用
+        _settle_fingerprint(fingerprint, result_id)
 
 
 @app.post("/api/transcode")
@@ -1136,20 +1172,74 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     except Exception as _e:
         raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}")
 
-    job_id = uuid.uuid4().hex[:16]
-    _transcode_jobs[job_id] = (
-        monotonic(),
-        {
-            "status": "queued",
-            "upload_id": upload_id,
-            "poll_interval_ms": _transcode_poll_interval_ms(),
-            "progress": 0,
-            "stage": "排队中",
-        },
-    )
+    fingerprint = _idempotency_fingerprint(request, upload_id, plan)
+    replay: dict | None = None
+    job_id = ""
+    with _idem_lock:
+        existing_job = _transcode_inflight.get(fingerprint)
+        if existing_job is not None:
+            entry = _transcode_jobs.get(existing_job)
+            if entry is None:
+                _transcode_inflight.pop(fingerprint, None)
+            else:
+                # 同一请求正在执行：直接返回已有 job_id，不重复跑 FFmpeg
+                replay = {
+                    "job_id": existing_job,
+                    "status": entry[1].get("status", "queued"),
+                    "poll_interval_ms": entry[1].get(
+                        "poll_interval_ms", _transcode_poll_interval_ms()
+                    ),
+                    "deduplicated": True,
+                }
+        if replay is None:
+            cached_id = _transcode_done.get(fingerprint)
+            if cached_id is not None:
+                cached = _recall(transcode_results, cached_id)
+                if cached is None:
+                    _transcode_done.pop(fingerprint, None)
+                else:
+                    # 已完成过：登记一个立即成功的任务，轮询与直读结果都可用
+                    job_id = uuid.uuid4().hex[:16]
+                    _transcode_jobs[job_id] = (
+                        monotonic(),
+                        {
+                            "status": "succeeded",
+                            "upload_id": upload_id,
+                            "poll_interval_ms": _transcode_poll_interval_ms(),
+                            "progress": 100,
+                            "stage": "完成（复用已有结果）",
+                            "result": cached,
+                        },
+                    )
+                    replay = {
+                        "job_id": job_id,
+                        "status": "succeeded",
+                        "poll_interval_ms": _transcode_poll_interval_ms(),
+                        "expires_in": settings.store_ttl_seconds,
+                        "deduplicated": True,
+                        "result": cached,
+                    }
+        if replay is None:
+            job_id = uuid.uuid4().hex[:16]
+            _transcode_jobs[job_id] = (
+                monotonic(),
+                {
+                    "status": "queued",
+                    "upload_id": upload_id,
+                    "poll_interval_ms": _transcode_poll_interval_ms(),
+                    "progress": 0,
+                    "stage": "排队中",
+                },
+            )
+            _transcode_inflight[fingerprint] = job_id
+
+    if replay is not None:
+        status_code = 202 if replay["status"] in ("queued", "running") else 200
+        return JSONResponse(status_code=status_code, content=replay)
+
     threading.Thread(
         target=_run_transcode_job,
-        args=(job_id, upload_id, filename, plan, media),
+        args=(job_id, upload_id, filename, plan, media, fingerprint),
         daemon=True,
     ).start()
     return JSONResponse(

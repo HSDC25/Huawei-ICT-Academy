@@ -19,6 +19,7 @@ from typing import Any
 
 from .config import settings
 from .obs import download_from_obs, sign_url, sign_url_autodelete, schedule_delete, upload_to_obs, obs_key
+from .planner import plan_fingerprint
 
 
 def _image_pattern(first: Path) -> tuple[str, int]:
@@ -1003,6 +1004,9 @@ def transcode(
     }
 
     pipeline = plan.get("pipeline", [])
+    # 输出命名空间按请求指纹隔离：不同计划同源时互不覆盖，重复提交复用同一路径
+    out_ns = f"output/{plan_fingerprint(upload_id, plan)[:8]}"
+    frames_ns = f"{out_ns}/frames"
     transcode_step = next((s for s in pipeline if s.get("tool", "").endswith(".transcode")), None)
     watermark_step = next((s for s in pipeline if s.get("tool", "").endswith(".watermark")), None)
     thumbnail_step = next((s for s in pipeline if s.get("tool", "").endswith(".thumbnail")), None)
@@ -1427,7 +1431,7 @@ def transcode(
                 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                     for frame in frames:
                         zf.write(frame, arcname=frame.name)
-                zip_key = obs_key(upload_id, zip_path.name, "output/frames")
+                zip_key = obs_key(upload_id, zip_path.name, frames_ns)
                 if upload_to_obs(zip_path, zip_key, bucket=settings.obs_bucket_done):
                     zip_url = sign_url_autodelete(zip_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
                     if zip_url:
@@ -1454,7 +1458,7 @@ def transcode(
                 for frame in preview_frames:
                     stem_f = frame.stem  # e.g. "frame_00001"
                     ext = frame.suffix.lstrip(".")
-                    frame_key = obs_key(upload_id, frame.name, "output/frames")
+                    frame_key = obs_key(upload_id, frame.name, frames_ns)
                     if upload_to_obs(frame, frame_key, bucket=settings.obs_bucket_done):
                         url = sign_url_autodelete(frame_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
                         if url:
@@ -1467,7 +1471,7 @@ def transcode(
                     result["frames"].append(pair_map[k])
             else:
                 for frame in preview_frames:
-                    frame_key = obs_key(upload_id, frame.name, "output/frames")
+                    frame_key = obs_key(upload_id, frame.name, frames_ns)
                     if upload_to_obs(frame, frame_key, bucket=settings.obs_bucket_done):
                         url = sign_url_autodelete(frame_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
                         if url:
@@ -1476,7 +1480,7 @@ def transcode(
 
         # 5. 上传结果到 OBS（仅重编码时上传；仅截帧时复用源文件）
         if needs_video_encode:
-            output_key = obs_key(upload_id, output_filename, "output")
+            output_key = obs_key(upload_id, output_filename, out_ns)
             print(f"[Transcode] uploading result to OBS: {output_key}")
             if not upload_to_obs(output_path, output_key, bucket=settings.obs_bucket_done):
                 result["status"] = "failed"
@@ -1487,7 +1491,7 @@ def transcode(
 
         # 5b. 上传其余产物并生成签名链接（不再只有主视频一个出口）
         def _register_artifact(kind: str, path: Path, filename: str, extra: dict | None = None) -> None:
-            key = obs_key(upload_id, filename, "output")
+            key = obs_key(upload_id, filename, out_ns)
             if not upload_to_obs(path, key, bucket=settings.obs_bucket_done):
                 result["warnings"] = result.get("warnings", []) + [f"{kind} 产物上传 OBS 失败：{filename}"]
                 return

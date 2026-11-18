@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -7,6 +8,15 @@ from typing import Any
 
 from .fallback import build_fallback_plan
 from .models import ActionStep, AgentPlan, MediaInfo
+
+
+def plan_fingerprint(upload_id: str, plan: dict[str, Any]) -> str:
+    """请求幂等指纹：同一 upload_id + 同一份规范化计划 => 同一指纹。
+
+    用于转码去重（在飞/已完成）与输出命名空间隔离，避免并发重复提交互相覆盖。
+    """
+    raw = json.dumps(plan or {}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(f"{upload_id}|{raw}".encode("utf-8")).hexdigest()
 
 MPC_TOOLS = {
     "video.inspect",
