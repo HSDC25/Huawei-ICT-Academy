@@ -268,7 +268,7 @@
 
 .legal-table th {
   color: var(--paper);
-  background: rgba(242, 241, 233, 0.045);
+  background: rgba(var(--acid-rgb), 0.06);
   font-weight: 520;
   white-space: nowrap;
 }

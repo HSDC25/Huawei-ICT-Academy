@@ -96,3 +96,15 @@ def test_local_plan_download() -> None:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
     assert "attachment" in response.headers["content-disposition"]
+
+
+def test_all_legal_pages_are_reachable() -> None:
+    """五个协议页都必须能直接打开；此前 minors/licenses 漏注册路由会 404。"""
+    for name in ("privacy", "terms", "minors", "fonts", "licenses"):
+        response = client.get(f"/{name}.html")
+        assert response.status_code == 200, name
+        assert response.headers["content-type"].startswith("text/html")
+
+
+def test_unknown_legal_page_is_404() -> None:
+    assert client.get("/secrets.html").status_code == 404

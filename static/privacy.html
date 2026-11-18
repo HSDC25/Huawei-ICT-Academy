@@ -9,7 +9,8 @@
   <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css?v=20261104h">
   <link rel="stylesheet" href="/static/legal.css?v=20261104c">
-  <script src="/static/theme.js?v=20261104b" defer></script>
+  <script src="/static/theme.js?v=20261118a" defer></script>
+  <script src="/static/js/theme-switch.js?v=20261118a" type="module"></script>
 </head>
 <body class="legal-page">
   <header class="legal-nav">
@@ -26,15 +27,20 @@
       <a href="/minors.html">未成年人协议</a>
       <a href="/licenses.html">开源许可</a>
     </nav>
+    <span class="theme-switcher" role="group" aria-label="配色主题">
+      <button class="theme-swatch" type="button" data-theme-choice="lime" aria-label="荧光绿主题" title="荧光绿"></button>
+      <button class="theme-swatch" type="button" data-theme-choice="porcelain" aria-label="云白主题" title="云白"></button>
+      <button class="theme-swatch" type="button" data-theme-choice="teal" aria-label="青瓷主题" title="青瓷"></button>
+    </span>
   </header>
 
   <main class="legal-shell">
     <header class="legal-header">
       <p class="legal-kicker">Privacy Policy / 隐私协议</p>
-      <h1>你的视频，<br><em>上传至云端处理。</em></h1>
+      <h1>您的视频，<br><em>上传至云端处理。</em></h1>
       <p class="legal-meta">
         <span>生效日期：2026-11-18</span>
-        <span>版本：v3.1</span>
+        <span>版本：v3.2</span>
         <span>适用：靠谱的不靠谱工坊 参赛 Demo</span>
       </p>
     </header>
@@ -49,10 +55,11 @@
           <li><a href="#retention">04 保存期限</a></li>
           <li><a href="#sharing">05 共享与委托处理</a></li>
           <li><a href="#security">06 安全措施</a></li>
-          <li><a href="#rights">07 你的选择与权利</a></li>
+          <li><a href="#rights">07 您的选择与权利</a></li>
           <li><a href="#minors">08 未成年人</a></li>
           <li><a href="#changes">09 协议更新</a></li>
           <li><a href="#contact">10 联系我们</a></li>
+          <li><a href="#model-maas">11 模型备案与第三方声明</a></li>
         </ol>
       </aside>
 
@@ -62,7 +69,7 @@
           <p>本协议适用于"靠谱的不靠谱工坊"参赛 Demo（以下简称"本服务"），包括通过公网链接访问的网页、邮箱登录、视频上传与服务端转码功能，以及页面调用的规划接口。</p>
           <p>本服务由"不靠谱队"参赛团队提供，不是华为云官方产品或商业服务。本服务当前提供邮箱登录（通过一次性口令或可复用链接），不提供账号注册、支付或广告系统。</p>
           <div class="legal-note">
-            <p><strong>一句话说明：</strong>你选择的视频会上传至华为云 OBS 对象存储；服务端 FFmpeg 9.0 从 OBS 拉取源文件进行转码、水印与截帧，结果传回 OBS 并生成短时有效的临时下载链接；成品下载链接 1 小时后自动删除产物，预览链接 10 分钟有效但不删除源文件。你的文字需求与媒体元数据会发送给华为云 MaaS 大模型用于生成处理计划（原始视频不发送给模型服务），详见第 05 节。视频文件及处理产物均存储在华为云 OBS（上传桶 / 成品桶分离）。</p>
+            <p><strong>一句话说明：</strong>您选择的视频会上传至华为云 OBS 对象存储；服务端 FFmpeg 9.0 从 OBS 拉取源文件进行转码、水印与截帧，结果传回 OBS 并生成短时有效的临时下载链接；成品下载链接 1 小时后自动删除产物，预览链接 10 分钟有效但不删除源文件。您的文字需求与媒体元数据会发送给华为云 MaaS 大模型用于生成处理计划（原始视频不发送给模型服务），详见第 05 节。视频文件及处理产物均存储在华为云 OBS（上传桶 / 成品桶分离）。</p>
           </div>
         </section>
 
@@ -78,29 +85,29 @@
             </thead>
             <tbody>
               <tr>
-                <td>你选择的视频或图片文件</td>
+                <td>您选择的视频或图片文件</td>
                 <td><strong>是。</strong>上传至华为云 OBS 对象存储（cn-south-1 区域），支持分块上传，单文件最大 2 GB。</td>
                 <td>服务端 FFmpeg 9.0 从 OBS 拉取源文件，执行转码、水印、截帧、GIF 合成、裁剪等处理；处理结果传回 OBS。</td>
               </tr>
               <tr>
                 <td>转码产物</td>
                 <td><strong>是。</strong>转码成功后写入华为云 OBS「成品桶」，生成短时签名下载链接。</td>
-                <td>供你下载和预览处理结果。产物包括 MP4 视频、AVIF（10-bit）、JXL（10-bit）、JPEG 截帧、GIF 动图、ZIP 逐帧包等。成品下载链接 1 小时后自动删除产物。</td>
+                <td>供您下载和预览处理结果。产物包括 MP4 视频、AVIF（10-bit）、JXL（10-bit）、JPEG 截帧、GIF 动图、ZIP 逐帧包等。成品下载链接 1 小时后自动删除产物。</td>
               </tr>
               <tr>
                 <td>邮箱地址（登录用）</td>
                 <td>是。用于发送一次性访问口令。</td>
-                <td>验证你有权访问本服务。口令发送后不在服务端长期留存；登录后的 session token 有效期 30 分钟（可复用链接）至 12 小时（常规登录）。</td>
+                <td>验证您有权访问本服务。口令发送后不在服务端长期留存；登录后的 session token 有效期 30 分钟（可复用链接）至 12 小时（常规登录）。</td>
               </tr>
               <tr>
                 <td>自然语言需求</td>
                 <td>是。发送到本服务的 <code>/api/plans</code> 接口。</td>
-                <td>理解你想完成的媒体处理动作，生成受约束的执行计划。</td>
+                <td>理解您想完成的媒体处理动作，生成受约束的执行计划。</td>
               </tr>
               <tr>
                 <td>媒体元数据</td>
                 <td>是。包括文件名、文件类型、体积、时长、分辨率、编码标识、HDR 色彩标记。</td>
-                <td>校验计划参数；文件名可能包含你自行命名的信息，请避免写入敏感内容。</td>
+                <td>校验计划参数；文件名可能包含您自行命名的信息，请避免写入敏感内容。</td>
               </tr>
               <tr>
                 <td>访问日志</td>
@@ -114,13 +121,13 @@
               </tr>
               <tr>
                 <td>Session Token（sessionStorage）</td>
-                <td>否。登录后 token 仅保存在你的浏览器 sessionStorage，不上传服务器。</td>
+                <td>否。登录后 token 仅保存在您的浏览器 sessionStorage，不上传服务器。</td>
                 <td>维持登录状态。关闭标签页即清除。服务端仅保存 token 的签名记录用于主动吊销，不保存 token 明文。</td>
               </tr>
               <tr>
                 <td>主题偏好（localStorage）</td>
-                <td>否。仅保存在你的浏览器，键名为 <code>yanlink-theme</code>，不上传服务器。</td>
-                <td>记住你选择的配色。</td>
+                <td>否。仅保存在您的浏览器，键名为 <code>yanlink-theme</code>，不上传服务器。</td>
+                <td>记住您选择的配色。</td>
               </tr>
               <tr>
                 <td>Cookie、广告标识</td>
@@ -138,10 +145,10 @@
           <ul>
             <li>生成媒体处理计划，并在页面上展示步骤、参数和风险提示；</li>
             <li>将视频上传至 OBS，由服务端 FFmpeg 9.0 完成转码、水印、截帧、GIF 合成、裁剪等处理；</li>
-            <li>将处理结果传回 OBS 并生成临时下载链接供你获取；</li>
+            <li>将处理结果传回 OBS 并生成临时下载链接供您获取；</li>
             <li>通过邮箱发送访问口令，验证登录身份；</li>
             <li>维持接口与页面安全，识别异常请求、攻击和滥用；</li>
-            <li>在你反馈问题时定位故障；</li>
+            <li>在您反馈问题时定位故障；</li>
             <li>调用华为云 MaaS DeepSeek 大模型完成意图解析和视觉高光识别。</li>
           </ul>
           <p>我们不会将上述信息用于广告画像、跨站追踪或出售给第三方。</p>
@@ -161,7 +168,7 @@
 
         <section id="sharing">
           <h2><span>05</span>共享与委托处理</h2>
-          <p>我们不会出售你的个人信息。本服务在实现功能时必须依赖以下第三方云服务，并在必要范围内进行<strong>委托处理或共享</strong>。下表逐项列出每一类第三方的角色、涉及的信息、用途、期限与区域：</p>
+          <p>我们不会出售您的个人信息。本服务在实现功能时必须依赖以下第三方云服务，并在必要范围内进行<strong>委托处理或共享</strong>。下表逐项列出每一类第三方的角色、涉及的信息、用途、期限与区域：</p>
           <table class="legal-table">
             <thead>
               <tr>
@@ -176,14 +183,14 @@
               <tr>
                 <td><strong>华为云 OBS</strong>（对象存储，cn-south-1 区域）</td>
                 <td>受托处理者</td>
-                <td>你上传的视频 / 图片源文件；转码产物（MP4、AVIF、JXL、JPEG 截帧、GIF、ZIP 逐帧包、处理报告等）</td>
+                <td>您上传的视频 / 图片源文件；转码产物（MP4、AVIF、JXL、JPEG 截帧、GIF、ZIP 逐帧包、处理报告等）</td>
                 <td>源文件存储与服务端拉取处理；产物存储与临时下载</td>
                 <td>成品下载链接 1 小时有效，<strong>过期后自动删除产物</strong>；预览链接 10 分钟有效（不删源）；详见第 04 节</td>
               </tr>
               <tr>
                 <td><strong>华为云 MaaS</strong>（大模型推理，DeepSeek <code>deepseek-v4.1-flash-1017</code>，OpenAI 兼容接口）</td>
                 <td>受托处理者</td>
-                <td>你的自然语言需求；媒体元数据（时长、分辨率、体积、编码标识等）；高光自动裁剪时抽帧后的 base64 图片。<strong>原始视频文件不发送给模型服务</strong></td>
+                <td>您的自然语言需求；媒体元数据（时长、分辨率、体积、编码标识等）；高光自动裁剪时抽帧后的 base64 图片。<strong>原始视频文件不发送给模型服务</strong></td>
                 <td>把需求解析为受约束的处理计划；对高光候选片段做视觉理解</td>
                 <td>请求内容随调用结束处理完毕，我们不另行长期保存；模型侧的留存与使用以其服务条款与隐私政策为准</td>
               </tr>
@@ -211,13 +218,13 @@
             </tbody>
           </table>
           <ul>
-            <li><strong>不用于模型训练：</strong>我们不会将你提交的内容用于训练本团队的模型；模型服务侧的处理适用其自身条款与隐私政策（<a href="https://www.huaweicloud.com/declaration/sa_prp.html" target="_blank" rel="noopener">华为云隐私政策声明</a>、<a href="https://www.huaweicloud.com/declaration/sa_cua_computing.html" target="_blank" rel="noopener">华为云用户协议</a>、<a href="https://www.huaweicloud.com/declaration/sa-dpa.html" target="_blank" rel="noopener">华为云数据处理附则</a>）。</li>
+            <li><strong>不用于模型训练：</strong>我们不会将您提交的内容用于训练本团队的模型；模型服务侧的处理适用其自身条款与隐私政策（<a href="https://www.huaweicloud.com/declaration/sa_prp.html" target="_blank" rel="noopener">华为云隐私政策声明</a>、<a href="https://www.huaweicloud.com/declaration/sa_cua_computing.html" target="_blank" rel="noopener">华为云用户协议</a>、<a href="https://www.huaweicloud.com/declaration/sa-dpa.html" target="_blank" rel="noopener">华为云数据处理附则</a>）。</li>
             <li><strong>降级模式：</strong>未配置 MaaS API Key 时，规划由本地规则引擎（fallback）完成，不发生任何向模型服务的数据传输。</li>
             <li><strong>密钥安全：</strong>MaaS API Key 与 OBS AK/SK 只保存在服务端环境变量，不进入前端代码或页面源码；日志输出中对密钥做脱敏处理。</li>
             <li><strong>传输安全：</strong>与上述第三方的通信全程 HTTPS / TLS 加密。</li>
             <li><strong>未成年人：</strong>未成年人使用本服务时同样适用上述第三方处理规则，详见<a href="/minors.html">未成年人协议</a>。</li>
           </ul>
-          <p>除上述情形外，未经你同意，我们不会向无关第三方提供你的信息。</p>
+          <p>除上述情形外，未经您同意，我们不会向无关第三方提供您的信息。</p>
         </section>
 
         <section id="security">
@@ -232,21 +239,21 @@
             <li>登录口令使用 HMAC 签名，常量时间比较，防止时序攻击；</li>
             <li>上传文件 ID 经过正则校验，拒绝路径穿越等恶意输入。</li>
           </ul>
-          <p>互联网服务不存在绝对安全。请勿使用本 Demo 处理违法、侵权或你不拥有权利的素材。</p>
+          <p>互联网服务不存在绝对安全。请勿使用本 Demo 处理违法、侵权或您不拥有权利的素材。</p>
           <div class="legal-note">
             <p><strong>Demo 局限：</strong>当前版本受演示成本限制，未接入云端自动内容审核或人工审核。本版本仅用于赛事演示和受邀体验，不是商用最终版本。后续将考虑在视频上传前接入内容审核并更新本协议。</p>
           </div>
         </section>
 
         <section id="rights">
-          <h2><span>07</span>你的选择与权利</h2>
+          <h2><span>07</span>您的选择与权利</h2>
           <ul>
-            <li>你可以随时关闭页面、停止本次处理；</li>
-            <li>你可以不使用示例视频，改选自己的素材；也可以只浏览页面，不提交需求；</li>
-            <li>转码结果下载链接 1 小时内有效，你可在有效期内自由下载；</li>
+            <li>您可以随时关闭页面、停止本次处理；</li>
+            <li>您可以不使用示例视频，改选自己的素材；也可以只浏览页面，不提交需求；</li>
+            <li>转码结果下载链接 1 小时内有效，您可在有效期内自由下载；</li>
             <li>如需删除已上传至 OBS 的源文件或转码产物，可通过下方联系方式提出；</li>
-            <li>如需查询、删除或更正与你有关的服务端日志，可通过下方联系方式提出；</li>
-            <li>如你认为本服务处理你的信息不当，可先与我们联系，也可以向有关主管部门反映。</li>
+            <li>如需查询、删除或更正与您有关的服务端日志，可通过下方联系方式提出；</li>
+            <li>如您认为本服务处理您的信息不当，可先与我们联系，也可以向有关主管部门反映。</li>
           </ul>
           <p>由于本服务使用邮箱登录但不设账号体系，我们无法仅凭一个计划编号定位到具体个人；必要时请提供请求时间、IP 和页面路径，以便核查。</p>
         </section>
@@ -258,7 +265,52 @@
 
         <section id="changes">
           <h2><span>09</span>协议更新</h2>
-          <p>我们可能因功能调整、接入新的云服务或法律要求更新本协议。更新后会在本页面标注新的生效日期和版本号。若变更会实质影响你的权益，我们会以页面提示等合理方式告知。</p>
+          <p>我们可能因功能调整、接入新的云服务或法律要求更新本协议。更新后会在本页面标注新的生效日期和版本号。若变更会实质影响您的权益，我们会以页面提示等合理方式告知。</p>
+        </section>
+
+        <section id="model-maas">
+          <h2><span>11</span>模型备案与第三方声明</h2>
+          <p>本服务的需求理解与视觉高光识别由<strong>华为云 MaaS（模型即服务）</strong>提供的第三方大模型完成。以下是该模型的备案信息与华为云公开声明摘要，供您核对。</p>
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>项目</th>
+                <th>内容</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>模型</td>
+                <td>DeepSeek（<code>deepseek-v4.1-flash-1017</code>），经华为云 MaaS 的 OpenAI 兼容接口调用</td>
+              </tr>
+              <tr>
+                <td>备案单位</td>
+                <td>北京深度求索人工智能基础技术研究有限公司</td>
+              </tr>
+              <tr>
+                <td>备案号</td>
+                <td>网信算备110108970550101240011号</td>
+              </tr>
+              <tr>
+                <td>备案时间</td>
+                <td>2024/04/12</td>
+              </tr>
+              <tr>
+                <td>许可</td>
+                <td>使用该模型时，您需要遵守 MIT 许可协议的相关条款</td>
+              </tr>
+            </tbody>
+          </table>
+          <p><strong>华为云免责声明（原文摘要）：</strong>模型来源于第三方，华为云不保证其合规性，请您在使用前慎重考虑，确保合法合规使用并遵守第三方的要求。华为尽可能为您提供合理和性价比高的大模型共享和使用平台，您可以根据业务需要，生成专属的大模型。基于大模型的学习特性，相同的输入可能产生不同的结果，无法完全保证您通过本服务获得内容的合法性、真实性、准确性和完整性。本服务的输出不代表专业意见，不能代替如法律、医疗、金融等专业领域的咨询服务。相关观点也仅限于算法所获取有限数据呈现的供您参考的结果，不代表华为立场。</p>
+          <ul>
+            <li><strong>内容安全护栏：</strong>MaaS 在推理链路对输入与输出做内容检测，文本审核覆盖敏感词及涉政、涉敏、暴恐、违禁、辱骂、广告等语义审核；命中风险时请求被拦截，并返回 HTTP 403 与 <code>ModelArts.81011</code> 错误码。该能力受技术局限影响，<strong>无法保证 100% 识别和拦截</strong>，您仍应对输入与输出内容自行完成合规审核。</li>
+            <li><strong>数据不用于训练：</strong>在未获得您明确授权的情况下，MaaS 不会将您的内容（含提示词与模型输出）用于模型训练、优化等用途。</li>
+            <li><strong>不缓存 / 不存储 / 不留存：</strong>推理交互数据仅做处理，不缓存、不存储，服务完成后立即删除。管理面操作（如 API Key 创建、删除、编辑）通过云审计服务 CTS 留存，调用统计指标（非内容本身）通过云监控 CES 留存。</li>
+            <li><strong>处理地域：</strong>在中华人民共和国境内处理您的内容，服务完成后立即删除。</li>
+            <li><strong>凭据管理：</strong>MaaS API Key 明文仅在创建时展示一次、平台不留存；本服务的 API Key 只保存在服务端环境变量，不进入前端代码或日志。</li>
+            <li><strong>本服务的补充说明：</strong>本 Demo 未接入独立的内容审核服务，模型侧安全护栏也不构成唯一合规保障。请勿提交违法、侵权或您不拥有权利的素材；如需长期稳定使用，请联系模型服务提供方获取正式服务与合规支持。</li>
+          </ul>
+          <p>以上摘要摘自华为云《MaaS 模型即服务 安全与合规》（文档版本 01，2026-11-02）与《MaaS 模型即服务 服务声明》，完整条款以华为云官方文档为准：<a href="https://www.huaweicloud.com/declaration/sa_prp.html" target="_blank" rel="noopener">华为云隐私政策声明</a>、<a href="https://www.huaweicloud.com/declaration/sa_cua_computing.html" target="_blank" rel="noopener">华为云用户协议</a>。</p>
         </section>
 
         <section id="contact">

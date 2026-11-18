@@ -9,7 +9,8 @@
   <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css?v=20261104h">
   <link rel="stylesheet" href="/static/legal.css?v=20261104c">
-  <script src="/static/theme.js?v=20261104b" defer></script>
+  <script src="/static/theme.js?v=20261118a" defer></script>
+  <script src="/static/js/theme-switch.js?v=20261118a" type="module"></script>
 </head>
 <body class="legal-page">
   <header class="legal-nav">
@@ -26,6 +27,11 @@
       <a href="/minors.html">未成年人协议</a>
       <a href="/licenses.html">开源许可</a>
     </nav>
+    <span class="theme-switcher" role="group" aria-label="配色主题">
+      <button class="theme-swatch" type="button" data-theme-choice="lime" aria-label="荧光绿主题" title="荧光绿"></button>
+      <button class="theme-swatch" type="button" data-theme-choice="porcelain" aria-label="云白主题" title="云白"></button>
+      <button class="theme-swatch" type="button" data-theme-choice="teal" aria-label="青瓷主题" title="青瓷"></button>
+    </span>
   </header>
 
   <main class="legal-shell">
@@ -106,7 +112,7 @@
             <li>你授权本服务将视频上传至华为云 OBS，并在服务端用 FFmpeg 进行转码、水印与截帧处理；</li>
             <li>处理产物（转码后的视频、截帧图片、GIF 动图、逐帧 ZIP 包等）存储在 OBS 中，你可通过签名下载链接获取；</li>
             <li>为生成计划，你授权我们仅在提供本服务所必需的范围内处理你提交的文字需求和媒体元数据；</li>
-            <li>如启用大模型服务（当前为华为云 MaaS DeepSeek），文字需求、媒体元数据以及高光自动裁剪时抽帧后的图片会发送给模型服务处理，原始视频文件不发送给模型服务。第三方云服务（华为云 OBS、华为云 MaaS、邮件服务等）的完整清单、涉及数据与保存期限，以<a href="/privacy.html">隐私协议</a>第 05 节「共享与委托处理」和相应服务条款为准。</li>
+            <li>如启用大模型服务（当前为华为云 MaaS DeepSeek），文字需求、媒体元数据以及高光自动裁剪时抽帧后的图片会发送给模型服务处理，原始视频文件不发送给模型服务。第三方云服务（华为云 OBS、华为云 MaaS、邮件服务等）的完整清单、涉及数据与保存期限，以<a href="/privacy.html">隐私协议</a>第 05 节「共享与委托处理」为准；模型的备案信息、许可与安全合规声明见隐私协议第 11 节。</li>
           </ul>
           <p>你应避免在需求文字和文件名中填写身份证号、手机号、住址、账号密码、商业秘密等不必要的敏感信息。</p>
         </section>

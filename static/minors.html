@@ -9,7 +9,8 @@
   <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css?v=20261104h">
   <link rel="stylesheet" href="/static/legal.css?v=20261104c">
-  <script src="/static/theme.js?v=20261104b" defer></script>
+  <script src="/static/theme.js?v=20261118a" defer></script>
+  <script src="/static/js/theme-switch.js?v=20261118a" type="module"></script>
 </head>
 <body class="legal-page">
   <header class="legal-nav">
@@ -26,6 +27,11 @@
       <a href="/privacy.html">隐私协议</a>
       <a href="/licenses.html">开源许可</a>
     </nav>
+    <span class="theme-switcher" role="group" aria-label="配色主题">
+      <button class="theme-swatch" type="button" data-theme-choice="lime" aria-label="荧光绿主题" title="荧光绿"></button>
+      <button class="theme-swatch" type="button" data-theme-choice="porcelain" aria-label="云白主题" title="云白"></button>
+      <button class="theme-swatch" type="button" data-theme-choice="teal" aria-label="青瓷主题" title="青瓷"></button>
+    </span>
   </header>
 
   <main class="legal-shell">

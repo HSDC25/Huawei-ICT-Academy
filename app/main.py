@@ -1399,19 +1399,21 @@ async def robots_txt() -> FileResponse:
     return FileResponse(STATIC_DIR / "robots.txt", media_type="text/plain")
 
 
-@app.get("/privacy.html", include_in_schema=False)
-async def privacy_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "privacy.html", media_type="text/html")
+# 法务页白名单：只暴露这几份协议，避免 /{page}.html 变成任意文件读取入口。
+# 之前只给 privacy/terms/fonts 注册了路由，minors/licenses 全站链接点过去是 404。
+_LEGAL_PAGES = {"privacy.html", "terms.html", "minors.html", "fonts.html", "licenses.html"}
 
 
-@app.get("/terms.html", include_in_schema=False)
-async def terms_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "terms.html", media_type="text/html")
-
-
-@app.get("/fonts.html", include_in_schema=False)
-async def font_license_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "fonts.html", media_type="text/html")
+@app.get("/{page}.html", include_in_schema=False)
+async def legal_page(page: str) -> FileResponse:
+    name = f"{page}.html"
+    if name not in _LEGAL_PAGES:
+        raise HTTPException(status_code=404, detail="Not Found")
+    # no-cache：协议文案更新后浏览器必须回源校验，避免继续看旧版本
+    return FileResponse(
+        STATIC_DIR / name, media_type="text/html",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/")
