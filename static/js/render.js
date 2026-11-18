@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261115q";
-import { applyMedia, captureFrames } from "./media.js?v=20261115q";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261115q";
+import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261118f";
+import { applyMedia, captureFrames } from "./media.js?v=20261118f";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261118f";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -123,13 +123,36 @@ async function renderResult(job) {
   const media = job.media;
   const thumbnailStep = plan.pipeline.find((step) => step.tool.endsWith(".thumbnail"));
   const transcodeStep = plan.pipeline.find((step) => step.tool.endsWith(".transcode"));
-  const shotCount = Number(thumbnailStep?.params?.count || 0);
+  const gifStep = plan.pipeline.find((step) => step.tool === "media.gif");
+  const framesStep = plan.pipeline.find((step) => step.tool === "media.frames");
+  const resizeStep = plan.pipeline.find((step) => step.tool === "media.resize");
+  const clipStep = plan.pipeline.find((step) => step.tool === "media.clip");
+  const highlightStep = plan.pipeline.find((step) => step.tool === "media.highlight");
+  // 截帧数：thumbnail 或 media.frames 都算
+  const shotCount = Number(thumbnailStep?.params?.count || framesStep?.params?.count || 0);
   const targetMb = transcodeStep?.params?.max_size_mb;
   const elapsedSeconds = state.planElapsedMs ? state.planElapsedMs / 1000 : null;
 
+  // 按操作类型设定计划阶段的标签
+  const hasMediaOp = gifStep || framesStep || resizeStep || clipStep || highlightStep;
+  const opLabel = transcodeStep ? "待转码"
+    : gifStep ? "待生成 GIF"
+    : framesStep ? "待逐帧导出"
+    : resizeStep ? "待缩放图片"
+    : clipStep ? "待裁剪视频"
+    : highlightStep ? "待提取高光"
+    : "保持原码率";
+  const outputLabel = transcodeStep ? "待服务端转码"
+    : gifStep ? "待生成 GIF 动图"
+    : framesStep ? "待逐帧导出图片"
+    : resizeStep ? "待缩放输出图片"
+    : clipStep ? "待裁剪输出片段"
+    : highlightStep ? "待提取高光片段"
+    : "原视频（仅水印/截帧）";
+
   dom.resultSection.classList.remove("is-hidden");
 
-  dom.metricCompression.textContent = transcodeStep ? "待转码" : "保持原码率";
+  dom.metricCompression.textContent = opLabel;
   dom.metricSizes.textContent = `${formatSize(media.size_mb)} MB`;
   dom.metricShots.textContent = String(shotCount);
   dom.metricElapsed.textContent = elapsedSeconds !== null ? `${elapsedSeconds.toFixed(1)}s` : "—";
@@ -137,7 +160,7 @@ async function renderResult(job) {
   dom.reportJobSuffix.textContent = String(planId).slice(-3).toUpperCase();
   dom.reportTitle.textContent = plan.title;
   dom.reportSummary.textContent = plan.summary;
-  dom.outputName.textContent = transcodeStep ? "待服务端转码" : "原视频（仅水印/截帧）";
+  dom.outputName.textContent = outputLabel;
   // fix-3: 统一措辞，展示完整目标摘要，不默认带 MB
   {
     const _params = transcodeStep?.params || {};
@@ -153,7 +176,7 @@ async function renderResult(job) {
     }
   }
   dom.reportEngine.textContent = job.planner.mode === "llm" ? `${job.planner.model} · LLM` : "规则计划 v1";
-  dom.requestCount.textContent = transcodeStep ? "0 · 待转码" : "未安排转码";
+  dom.requestCount.textContent = (transcodeStep || hasMediaOp) ? "0 · 待执行" : "未安排转码";
   dom.disclaimer.textContent = job.note || "视频已上传至 OBS，点击转码后服务端 FFmpeg 处理。";
   dom.simulationChip.textContent = "服务端计划";
   dom.downloadPlan.href = job.plan_download_url || `/api/plans/${planId}/plan`;

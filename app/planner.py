@@ -33,7 +33,7 @@ LOCAL_TOOLS = {
     "local.report",
 }
 ALLOWED_TOOLS = MPC_TOOLS | LOCAL_TOOLS
-POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scroll"}
+POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scroll", "CenterScroll"}
 RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
 # 截图产出格式：jpg（默认，8bit SDR，任何设备可打开）/ hdr（额外产出 10bit HDR 主文件）
 THUMB_FORMATS = {"jpg", "hdr"}
@@ -359,6 +359,10 @@ def normalize_plan(
         for step in middle:
             if step.tool.endswith(".thumbnail"):
                 step.params["format"] = "hdr"
+            if step.tool == "media.frames":
+                step.params["fmt"] = "hdr"
+            if step.tool == "media.resize":
+                step.params["fmt"] = "hdr"
 
     # 水印类型意图覆盖：LLM 可能忽略 style 字段，按 prompt 关键词强制校正
     _style_from_prompt = None

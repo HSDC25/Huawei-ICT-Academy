@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261115q";
-import { fetchJson } from "./api.js?v=20261115q";
+import { dom, formatSize, state, toast } from "./core.js?v=20261118f";
+import { fetchJson } from "./api.js?v=20261118f";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -58,6 +58,18 @@ export function resetTranscode() {
   dom.resultOverlay.classList.remove("is-success");
   dom.resultOverlayLabel.textContent = "SERVER OUTPUT";
   dom.resultOverlayNote.textContent = "服务端转码 · 结果存入 OBS";
+  // 清理图片预览（GIF/resize 操作可能创建了 img 替换 video）
+  const wrap = dom.resultVideo?.parentElement;
+  if (wrap) {
+    const oldImg = wrap.querySelector("img.result-preview-img");
+    if (oldImg) oldImg.remove();
+    dom.resultVideo.style.display = "";
+  }
+  // 重置动态 label
+  if (dom.downloadOutputText) dom.downloadOutputText.textContent = "下载 MP4";
+  if (dom.metricCompressionLabel) dom.metricCompressionLabel.textContent = "转码输出";
+  if (dom.metricSizesLabel) dom.metricSizesLabel.textContent = "源文件";
+  if (dom.metricShotsLabel) dom.metricShotsLabel.textContent = "服务端截帧";
   dom.metricElapsedLabel.textContent = "计划生成";
   // 清理截帧
   dom.shotGrid.replaceChildren();
@@ -69,15 +81,37 @@ export function resetTranscode() {
 
 export function configureTranscode(plan, media) {
   const step = plan.pipeline.find((item) => item.tool.endsWith(".transcode"));
-  state.transcodeStep = step || null;
+  // 任何可执行步骤都允许启动（转码、截帧、水印、裁剪、GIF、逐帧、缩放等）
+  const hasExecutable = plan.pipeline.some((item) =>
+    item.tool.endsWith(".transcode") ||
+    item.tool.endsWith(".thumbnail") ||
+    item.tool.endsWith(".watermark") ||
+    item.tool === "media.clip" ||
+    item.tool === "media.gif" ||
+    item.tool === "media.frames" ||
+    item.tool === "media.resize" ||
+    item.tool === "media.highlight"
+  );
+  state.transcodeStep = step || (hasExecutable ? plan.pipeline.find((item) => !item.tool.endsWith(".inspect") && !item.tool.endsWith(".report")) : null);
   state.transcodeMedia = media || null;
   dom.transcodePanel.classList.remove("is-running", "is-done", "is-error");
 
-  if (!step) {
+  if (!hasExecutable) {
     dom.transcodeButton.disabled = true;
-    dom.transcodeTitle.textContent = "当前计划没有转码步骤";
-    dom.transcodeNote.textContent = "当前计划没有转码步骤。";
-    dom.transcodeStatus.textContent = "SKIP / 当前计划不含转码";
+    dom.transcodeTitle.textContent = "当前计划没有可执行步骤";
+    dom.transcodeNote.textContent = "当前计划没有可执行步骤。";
+    dom.transcodeStatus.textContent = "SKIP / 当前计划不含可执行步骤";
+    return;
+  }
+
+  if (!step) {
+    // 有可执行步骤但不是转码（如逐帧截图、GIF、裁剪等）
+    const actionStep = state.transcodeStep;
+    const actionName = actionStep ? actionStep.title || actionStep.tool : "媒体操作";
+    dom.transcodeTitle.textContent = actionName;
+    dom.transcodeNote.textContent = "点击开始执行，服务端 FFmpeg 处理后传回 OBS。";
+    dom.transcodeStatus.textContent = "READY / 点击开始执行";
+    syncTranscodeButton();
     return;
   }
 
@@ -279,49 +313,152 @@ export async function runTranscode() {
         : `已截取 ${frameItems.length} 帧，均可单帧或打包下载。`;
     }
 
+    // ── 根据操作类型动态适配所有展示字段 ──
+    const artifact = result.media_artifact || "";
+    const planSteps = (state.job?.plan?.pipeline || []).map(s => s.tool);
+    const isGif = artifact === "gif" || planSteps.includes("media.gif");
+    const isFrames = artifact === "frames" || planSteps.includes("media.frames");
+    const isResize = artifact === "resize" || planSteps.includes("media.resize");
+    const isClip = planSteps.includes("media.clip");
+    const isHighlight = planSteps.includes("media.highlight");
+
+    // 操作类型元数据：标签、按钮文案、overlay 文本
+    const opMeta = isGif ? {
+        label: "GIF 动图", verb: "生成", button: "重新生成 GIF",
+        overlay: "GIF OUTPUT", chip: "服务端 GIF 生成",
+        compressionLabel: "GIF 体积", sizesLabel: "源视频 → GIF",
+        shotsLabel: "GIF 帧数", dlText: "下载 GIF",
+    } : isFrames ? {
+        label: "逐帧图集", verb: "导出", button: "重新逐帧导出",
+        overlay: "FRAMES OUTPUT", chip: "服务端逐帧导出",
+        compressionLabel: "图片总数", sizesLabel: "源视频 → 图集",
+        shotsLabel: "已展示", dlText: "下载图集",
+    } : isResize ? {
+        label: "缩放图片", verb: "生成", button: "重新缩放",
+        overlay: "IMAGE OUTPUT", chip: "服务端图片缩放",
+        compressionLabel: "输出尺寸", sizesLabel: "源帧 → 缩放",
+        shotsLabel: "图片数", dlText: "下载图片",
+    } : isClip ? {
+        label: "裁剪片段", verb: "生成", button: "重新裁剪",
+        overlay: "CLIP OUTPUT", chip: "服务端视频裁剪",
+        compressionLabel: "裁剪输出", sizesLabel: "源视频 → 片段",
+        shotsLabel: "截帧预览", dlText: "下载片段",
+    } : isHighlight ? {
+        label: "高光片段", verb: "生成", button: "重新提取高光",
+        overlay: "HIGHLIGHT OUTPUT", chip: "服务端高光提取",
+        compressionLabel: "高光输出", sizesLabel: "源视频 → 高光",
+        shotsLabel: "截帧预览", dlText: "下载高光片段",
+    } : {
+        label: "转码", verb: "转码", button: "重新转码",
+        overlay: "SERVER OUTPUT", chip: "服务端真实转码",
+        compressionLabel: "转码输出", sizesLabel: "源文件",
+        shotsLabel: "服务端截帧", dlText: "下载 MP4",
+    };
+
+    const elapsedSec = (result.elapsed_seconds || elapsed).toFixed(1);
+
+    // 输出文件名
     dom.outputName.textContent = outputFilename;
-    dom.metricCompression.textContent = compression >= 0
-      ? `${compression.toFixed(1)}%`
-      : `+${Math.abs(compression).toFixed(1)}%`;
+
+    // 压缩/体积指标：不同类型显示不同内容
+    if (isFrames) {
+      const total = result.screenshot_count || frameItems.length;
+      dom.metricCompression.textContent = `${total} 张`;
+    } else if (isResize) {
+      dom.metricCompression.textContent = `${result.output_width || 0}×${result.output_height || 0}`;
+    } else if (isGif) {
+      dom.metricCompression.textContent = formatSize(outputMb);
+    } else {
+      dom.metricCompression.textContent = compression >= 0
+        ? `${compression.toFixed(1)}%`
+        : `+${Math.abs(compression).toFixed(1)}%`;
+    }
+    dom.metricCompressionLabel.textContent = opMeta.compressionLabel;
+
+    // 源 → 输出大小
     dom.metricSizes.textContent = `${formatSize(media.size_mb)} → ${formatSize(outputMb)}`;
-    dom.metricElapsed.textContent = `${(result.elapsed_seconds || elapsed).toFixed(1)}s`;
-    dom.metricElapsedLabel.textContent = "服务端转码耗时";
-    dom.simulationChip.textContent = "服务端真实转码";
+    dom.metricSizesLabel.textContent = opMeta.sizesLabel;
+
+    // 截帧数
+    dom.metricShots.textContent = frameItems.length ? `${frameItems.length} 帧` : "—";
+    dom.metricShotsLabel.textContent = opMeta.shotsLabel;
+
+    // 耗时
+    dom.metricElapsed.textContent = `${elapsedSec}s`;
+    dom.metricElapsedLabel.textContent = `服务端${opMeta.verb}耗时`;
+
+    // chip 和请求计数
+    dom.simulationChip.textContent = opMeta.chip;
     dom.simulationChip.classList.add("is-success");
     dom.requestCount.textContent = "1 · 服务端 FFmpeg";
-    dom.disclaimer.textContent = result.watermark_text
-      ? `由服务端 FFmpeg 生成；已叠加"${result.watermark_text}"文字水印；结果已上传至 OBS；下载链接 1 小时内有效。`
-      : "由服务端 FFmpeg 生成；结果已上传至 OBS；下载链接 1 小时内有效。";
-    dom.resultOverlay.classList.add("is-success");
-    dom.resultOverlayLabel.textContent = "SERVER OUTPUT";
-    dom.resultOverlayNote.textContent = `FFmpeg 已生成 ${formatSize(outputMb)} MB · 已存入 OBS`;
 
-    // 如果有预览 URL，设置结果视频
+    // disclaimer
+    const wmText = result.watermark_text;
+    dom.disclaimer.textContent = wmText
+      ? `由服务端 FFmpeg ${opMeta.verb}；已叠加"${wmText}"文字水印；结果已上传至 OBS；下载链接 1 小时内有效。`
+      : `由服务端 FFmpeg ${opMeta.verb}；结果已上传至 OBS；下载链接 1 小时内有效。`;
+
+    // overlay
+    dom.resultOverlay.classList.add("is-success");
+    dom.resultOverlayLabel.textContent = opMeta.overlay;
+    dom.resultOverlayNote.textContent = `FFmpeg 已${opMeta.verb} ${formatSize(outputMb)} MB · 已存入 OBS`;
+
+    // 下载按钮文案
+    if (dom.downloadOutputText) dom.downloadOutputText.textContent = opMeta.dlText;
+
+    // 预览：视频类型用 video 标签，图片类型用 img
     if (downloadUrl) {
-      dom.resultVideo.src = downloadUrl;
-      dom.resultVideo.load();
+      if (isGif || isResize) {
+        // GIF/图片：替换 video 为 img 预览
+        const wrap = dom.resultVideo.parentElement;
+        if (wrap && !wrap.querySelector('img.result-preview-img')) {
+          dom.resultVideo.style.display = 'none';
+          const img = document.createElement('img');
+          img.className = 'result-preview-img';
+          img.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:12px;';
+          img.src = downloadUrl;
+          img.alt = opMeta.label + ' 预览';
+          wrap.append(img);
+        } else {
+          const img = wrap.querySelector('img.result-preview-img');
+          if (img) img.src = downloadUrl;
+        }
+      } else {
+        // 视频类型：确保 video 可见
+        dom.resultVideo.style.display = '';
+        const wrap = dom.resultVideo.parentElement;
+        const oldImg = wrap?.querySelector('img.result-preview-img');
+        if (oldImg) oldImg.remove();
+        dom.resultVideo.src = downloadUrl;
+        dom.resultVideo.load();
+      }
+    }
+
+    // 截帧区域文案
+    if (frameItems.length) {
+      dom.shotKind.textContent = isFrames ? "逐帧导出结果" : (isGif ? "GIF 逐帧" : "服务端截取封面");
     }
 
     dom.transcodePanel.classList.remove("is-running");
     dom.transcodePanel.classList.add("is-done");
-    dom.transcodeButton.textContent = "重新转码";
-    dom.transcodeNote.textContent = `已生成 ${outputFilename}；结果已存入 OBS，下载链接 1 小时内有效。`;
-    setTranscodeProgress(100, `DONE / ${(result.elapsed_seconds || elapsed).toFixed(1)}s · ${formatSize(outputMb)} MB`);
+    dom.transcodeButton.textContent = opMeta.button;
+    dom.transcodeNote.textContent = `已${opMeta.verb} ${outputFilename}；结果已存入 OBS，下载链接 1 小时内有效。`;
+    setTranscodeProgress(100, `DONE / ${elapsedSec}s · ${formatSize(outputMb)} MB`);
     dom.localEngineCopy.textContent = `服务端 FFmpeg · DONE · ${formatSize(outputMb)} MB`;
     dom.localEngineMeter.style.width = "100%";
     completed = true;
-    toast(`服务端转码完成：${formatSize(outputMb)} MB，已存入 OBS。`);
+    toast(`服务端${opMeta.verb}完成：${formatSize(outputMb)} MB，已存入 OBS。`);
   } catch (error) {
     console.error("server transcode failed", error);
     dom.transcodePanel.classList.remove("is-running");
     dom.transcodePanel.classList.add("is-error");
-    dom.transcodeStatus.textContent = `ERROR / ${error instanceof Error ? error.message : "转码失败"}`;
-    dom.transcodeButton.textContent = "重试转码";
-    dom.localEngineCopy.textContent = "服务端 FFmpeg · 转码失败，可重试";
-    toast("服务端转码失败，请查看错误信息。");
+    dom.transcodeStatus.textContent = `ERROR / ${error instanceof Error ? error.message : "处理失败"}`;
+    dom.transcodeButton.textContent = "重试";
+    dom.localEngineCopy.textContent = "服务端 FFmpeg · 处理失败，可重试";
+    toast("服务端处理失败，请查看错误信息。");
   } finally {
     state.transcoding = false;
     syncTranscodeButton();
-    if (completed) dom.transcodeButton.textContent = "重新转码";
+    // button text already set by opMeta above
   }
 }

@@ -141,6 +141,13 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         if match:
             text = match.group(1).strip()
 
+    # 滚动方向
+    scroll_dir = "rtl"  # 默认从右到左
+    if "从左到右" in prompt or "左到右" in prompt:
+        scroll_dir = "ltr"
+    elif "从右到左" in prompt or "右到左" in prompt:
+        scroll_dir = "rtl"
+
     if "左上" in prompt:
         position = "TopLeft"
     elif "右上" in prompt:
@@ -149,6 +156,8 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         position = "BottomLeft"
     elif "右下" in prompt:
         position = "BottomRight"
+    elif ("中间" in prompt or "居中" in prompt) and ("滚动" in prompt or "跑马灯" in prompt):
+        position = "CenterScroll"
     elif "滚动" in prompt or "跑马灯" in prompt:
         position = "Scroll"
     elif "居中" in prompt or "中间" in prompt:
@@ -255,17 +264,36 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 params={"fps": 2, "max_length": 480, "frames": 12, "start": 0})
             title = "视频转 GIF 动图"
         elif _wants_frames:
+            _frames_hdr = any(kw in tight for kw in (
+                "hdr截图", "hdr截图", "hdr截帧", "hdr截帧",
+                "保留hdr", "hdrexport", "hdr导出",
+                "avif截", "jxl截", "avif导出", "jxl导出",
+                "10bit", "10位", "高动态范围截图",
+            ))
+            _frames_complete = "完整" in compact or "截完" in compact or "每一帧" in compact
+            _frames_count = 0 if _frames_complete else 12
             main_step = ActionStep(id="frames", tool="media.frames", title="视频逐帧导出图片",
-                description="将视频逐帧拆解为图片序列并打包。",
-                params={"count": 12, "fmt": "png"})
-            title = "视频逐帧图集"
+                description="将视频逐帧拆解为图片序列并打包。" + ("HDR 10-bit 输出。" if _frames_hdr else "") + ("完整模式：截取每一帧。" if _frames_complete else ""),
+                params={"count": _frames_count, "fmt": "hdr" if _frames_hdr else "png", "mode": "complete" if _frames_complete else "count"})
+            title = "视频逐帧图集" + ("（HDR）" if _frames_hdr else "") + ("（完整）" if _frames_complete else "")
         else:
             m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
             w = int(m.group(1)) if m else 640
+            _resize_hdr = any(kw in tight for kw in (
+                "hdr截图", "hdr截帧", "保留hdr", "hdrexport",
+                "avif截", "jxl截", "10bit", "10位",
+            ))
             main_step = ActionStep(id="resize", tool="media.resize", title="提取并缩放图片",
-                description="提取视频代表帧并按需缩放输出图片。",
-                params={"width": w, "max_length": 0, "percent": 0, "fmt": "png"})
-            title = "图片缩放"
+                description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
+                params={"width": w, "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"})
+            title = "图片缩放" + ("（HDR）" if _resize_hdr else "")
+        # 检测水印意图（逐帧/GIF/缩放分支也支持水印）
+        _wm_text, _wm_pos, _wm_style, _wm_extra, _wm_warn = _extract_watermark(compact)
+        _wm_steps = []
+        if _wm_text:
+            _wm_steps.append(ActionStep(id="watermark", tool=f"{tool_prefix}.watermark", title="叠加水印",
+                description=f'将"{_wm_text}"放在画面 {_wm_pos}。',
+                params={"text": _wm_text, "position": _wm_pos, "style": _wm_style, **_wm_extra}))
         return AgentPlan(
             title=title,
             summary=f"识别出图片/动图生成意图，服务端 FFmpeg 将从 OBS 拉取源视频，{title}后传回 OBS。",
@@ -275,6 +303,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 ActionStep(id="inspect", tool="video.inspect", title="读取源视频",
                            description="确认时长与尺寸，用于抽帧。",
                            params={"filename": media.filename, "duration_seconds": media.duration_seconds}),
+                *_wm_steps,
                 main_step,
                 ActionStep(id="report", tool=f"{tool_prefix}.report", title="生成处理报告",
                            description="输出媒体文件与参数信息。",

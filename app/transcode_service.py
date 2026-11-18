@@ -444,12 +444,14 @@ def _build_transcode_args(
     watermark_position: str = "BottomRight",
     watermark_text: str = "",
     width: int = 1280,
+    height: int = 720,
     is_hdr: bool = False,
     color_meta: dict | None = None,
     preserve_hdr: bool = True,
     target_height: int = 0,
     wm_style: str = "text",
     wm_opacity: float = 1.0,
+    wm_extra: dict | None = None,
 ) -> list[str]:
     """构建 ffmpeg 参数。
 
@@ -471,6 +473,7 @@ def _build_transcode_args(
     _wpos = str(watermark_position or "").lower().replace("-", "")
     _is_scroll = "scroll" in _wpos
     _style = str(wm_style or "text").lower()
+    wm_extra = wm_extra or {}
 
     # 平铺类水印（全屏斜纹 / 隐形弱可见）：tile 循环铺满整屏，无位置概念
     if _style in ("tiled", "invisible") and watermark_path:
@@ -514,10 +517,21 @@ def _build_transcode_args(
         _wm_txt = output_path.parent / "_scroll_wm.txt"
         _wm_txt.write_text(watermark_text, encoding="utf-8")
         scroll_speed = max(80, width // 6)
+        # y 位置：CenterScroll → 垂直居中，普通 Scroll → 底部
+        _is_center_scroll = "center" in _wpos
+        y_expr = f"(H-text_h)/2" if _is_center_scroll else f"H-text_h-{margin}"
+        # 滚动方向：ltr = 从左到右，rtl = 从右到左
+        _scroll_dir = str(wm_extra.get("scroll_dir", "rtl") or "rtl")
+        if _scroll_dir == "ltr":
+            # 从左到右：x = mod(t*speed, W+text_w) - text_w
+            x_expr = f"mod(t*{scroll_speed}\\,w+text_w)-text_w"
+        else:
+            # 从右到左：x = W - mod(t*speed, W+text_w)
+            x_expr = f"w-mod(t*{scroll_speed}\\,w+text_w)"
         drawtext = (
             f"drawtext=textfile='{_wm_txt}':fontcolor=0xB0B0B0:fontsize={font_size}"
             f":borderw=2:bordercolor=black@0.55"
-            f":x=w-mod(t*{scroll_speed}\\,w+text_w):y=H-text_h-{margin}"
+            f":x={x_expr}:y={y_expr}"
         )
         if fontfile:
             drawtext += f":fontfile='{fontfile}'"
@@ -1033,12 +1047,14 @@ def transcode(
         watermark_path = None
         wm_style = "text"
         wm_opacity = 1.0
+        wm_extra = {}
         if watermark_step:
             wm_params = watermark_step.get("params", {})
             wm_text = str(wm_params.get("text", "靠谱的不靠谱工坊"))
             wm_pos = str(wm_params.get("position", "BottomRight"))
             wm_style = str(wm_params.get("style", "text") or "text").lower()
             wm_opacity = float(wm_params.get("opacity", 0) or 0)
+            wm_extra = {k: v for k, v in wm_params.items() if k not in ("text", "position", "style", "opacity")}
             result["watermark_text"] = wm_text
             result["watermark_style"] = wm_style
 
@@ -1176,25 +1192,47 @@ def transcode(
                 media_artifact = "gif"
             elif frames_step:
                 fp_ = frames_step.get("params", {})
-                cnt = int(fp_.get("count", 12) or 12)
+                frames_mode = str(fp_.get("mode", "count") or "count")
+                raw_cnt = fp_.get("count", 12)
+                cnt = int(raw_cnt) if raw_cnt else (0 if frames_mode == "complete" else 12)
                 fmt = str(fp_.get("fmt", "png") or "png")
-                ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
+                want_hdr_frames = fmt in ("hdr", "avif", "jxl", "hdr10")
                 seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
                 if source_path.suffix.lower() == ".gif":
                     # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
+                    ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
                     fr = extract_gif_frames(source_path, seq2, fmt=ext)
                     if "error" in fr:
                         result["status"] = "failed"; result["error"] = fr["error"]; return result
+                    frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
+                elif want_hdr_frames:
+                    # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径，产出 10-bit AVIF+JXL
+                    print(f"[Frames] HDR mode: fmt={fmt} count={cnt} mode={frames_mode} src_hdr={is_hdr}")
+                    frames_out = _extract_thumbnails(
+                        source_path, seq2, count=max(1, cnt), duration=duration,
+                        is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
+                        mode=frames_mode)
+                    frame_files = frames_out if isinstance(frames_out, list) else []
                 else:
-                    frame_vf = _shot_vf(meta, is_hdr, 1920)
-                    for i in range(cnt):
-                        t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
-                        subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
-                                        "-frames:v", "1", "-vf", frame_vf,
-                                        str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
-                # FFmpeg 抽帧失败时上一行不会抛异常，旧实现会把 0 张图打成空 ZIP 上传、
-                # 前端拿到一个打不开的包也算成功。这里显式拦一下。
-                if not sorted(seq2.glob(f"frame_*.{ext}")):
+                    if frames_mode == "complete":
+                        # 完整模式：用 _extract_thumbnails 的 complete 路径
+                        print(f"[Frames] complete mode: every frame, SDR")
+                        frames_out = _extract_thumbnails(
+                            source_path, seq2, count=0, duration=duration,
+                            is_hdr=is_hdr, want_hdr=False, max_length=1920, color_meta=meta,
+                            mode="complete")
+                        frame_files = frames_out if isinstance(frames_out, list) else []
+                    else:
+                        ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
+                        frame_vf = _shot_vf(meta, is_hdr, 1920)
+                        for i in range(cnt):
+                            t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
+                            subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                            "-frames:v", "1", "-vf", frame_vf,
+                                            str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
+                        frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
+                # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
+                if not frame_files:
                     result["status"] = "failed"
                     result["error"] = "逐帧抽取没有产出任何图片（源文件损坏或色彩标记异常）"
                     return result
@@ -1202,7 +1240,7 @@ def transcode(
                 output_filename = f"{stem}_frames.zip"
                 output_path = out_dir / output_filename
                 with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
-                    for f in sorted(seq2.glob(f"frame_*.{ext}")):
+                    for f in frame_files:
                         z.write(f, f.name)
                 media_artifact = "frames"
             else:  # resize
@@ -1213,11 +1251,28 @@ def transcode(
                 if not (rw or rml or rpct):
                     rw = 640
                 rfmt = str(rp.get("fmt", "png") or "png")
-                frame = out_dir / f"source.{rfmt}"
-                # HDR 源先把首帧 tone map 到 SDR 再缩放，否则得到一张发闷的图
-                subprocess.run([settings.ffmpeg_path, "-y", "-ss", "0", "-i", str(source_path),
-                                "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 0), str(frame)],
-                               capture_output=True, timeout=60)
+                want_hdr_resize = rfmt in ("hdr", "avif", "jxl", "hdr10")
+                if want_hdr_resize:
+                    # HDR 缩放：走 _extract_thumbnails 取 HDR 首帧，再缩放
+                    seq_r = out_dir / "resize_src"; seq_r.mkdir(parents=True, exist_ok=True)
+                    fr_result = _extract_thumbnails(
+                        source_path, seq_r, count=1, duration=duration,
+                        is_hdr=is_hdr, want_hdr=True, max_length=0, color_meta=meta,
+                        mode="count")
+                    if "error" in fr_result:
+                        result["status"] = "failed"; result["error"] = fr_result["error"]; return result
+                    # 找到产出的 HDR 文件作为缩放源
+                    hdr_src = sorted(list(seq_r.glob("*.avif")) + list(seq_r.glob("*.jxl")) + list(seq_r.glob("*.jpg")))
+                    if not hdr_src:
+                        result["status"] = "failed"; result["error"] = "HDR 首帧提取失败"; return result
+                    frame = hdr_src[0]
+                    rfmt = frame.suffix.lstrip(".")
+                else:
+                    frame = out_dir / f"source.{rfmt}"
+                    # HDR 源先把首帧 tone map 到 SDR 再缩放，否则得到一张发闷的图
+                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", "0", "-i", str(source_path),
+                                    "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 0), str(frame)],
+                                   capture_output=True, timeout=60)
                 output_filename = f"{stem}_scaled.{rfmt}"
                 output_path = out_dir / output_filename
                 ri = resize_image(frame, output_path, width=rw, max_length=rml,
@@ -1263,12 +1318,14 @@ def transcode(
                 _wm_pos,
                 _wm_text,
                 width,
+                height,
                 is_hdr=is_hdr,
                 color_meta=meta,
                 preserve_hdr=preserve_hdr,
                 target_height=target_height,
                 wm_style=wm_style,
                 wm_opacity=wm_opacity,
+                wm_extra=wm_extra,
             )
             print(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
             ok, msg = _run_ffmpeg_progress(args, 1800, duration, lambda p: report(16 + p * 0.66, "转码中"))

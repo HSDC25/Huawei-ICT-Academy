@@ -2976,6 +2976,102 @@ main {
 :root[data-theme="porcelain"] .transcode-button {
   color: #ffffff;
 }
+
+/* ── porcelain 浅色主题：补全缺失的元素适配 ── */
+:root[data-theme="porcelain"] .toast {
+  background: rgba(255, 253, 248, 0.96);
+  color: var(--paper);
+  border-color: rgba(181, 79, 44, 0.3);
+  box-shadow: 0 18px 65px rgba(32, 36, 31, 0.18);
+}
+:root[data-theme="porcelain"] .result-overlay {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(32, 36, 31, 0.12);
+}
+:root[data-theme="porcelain"] .result-overlay span {
+  color: var(--coral);
+}
+:root[data-theme="porcelain"] .result-overlay strong {
+  color: var(--paper);
+}
+:root[data-theme="porcelain"] .flow-card:hover {
+  background: #f8f5ee;
+}
+:root[data-theme="porcelain"] .stage-params pre,
+:root[data-theme="porcelain"] .request-body pre {
+  background: rgba(32, 36, 31, 0.05);
+  color: #3a4234;
+}
+:root[data-theme="porcelain"] .result-video-wrap {
+  background: #e9e5da;
+}
+:root[data-theme="porcelain"] .prompt-shell textarea::placeholder {
+  color: #9ba395;
+}
+:root[data-theme="porcelain"] .transcode-panel {
+  background: rgba(32, 36, 31, 0.03);
+}
+:root[data-theme="porcelain"] .transcode-status {
+  color: var(--muted);
+}
+:root[data-theme="porcelain"] .transcode-panel.is-error .transcode-status {
+  color: var(--coral);
+}
+:root[data-theme="porcelain"] .wm-asset-clear {
+  background: rgba(181, 79, 44, 0.12);
+  color: #b54f2c;
+}
+:root[data-theme="porcelain"] .source-facts div,
+:root[data-theme="porcelain"] .report-list div {
+  color: var(--paper-dim);
+}
+:root[data-theme="porcelain"] .metric-box,
+:root[data-theme="porcelain"] .metric-label,
+:root[data-theme="porcelain"] .metric-value {
+  color: var(--paper);
+}
+:root[data-theme="porcelain"] .timeline-item::before {
+  background: var(--line);
+}
+:root[data-theme="porcelain"] .stage-state {
+  color: var(--muted);
+}
+:root[data-theme="porcelain"] .agent-panel,
+:root[data-theme="porcelain"] .inspector {
+  color: var(--paper);
+}
+:root[data-theme="porcelain"] .mpc-json {
+  color: #3a4234;
+}
+:root[data-theme="porcelain"] .composer textarea {
+  color: var(--paper);
+}
+:root[data-theme="porcelain"] .starter:hover {
+  background: rgba(32, 36, 31, 0.07);
+}
+:root[data-theme="porcelain"] .flow-no {
+  color: var(--acid);
+}
+
+/* ── teal 深海青主题：补全同样的元素 ── */
+:root[data-theme="teal"] .toast {
+  background: rgba(11, 28, 32, 0.96);
+  color: var(--paper);
+}
+:root[data-theme="teal"] .result-overlay {
+  background: rgba(7, 20, 23, 0.72);
+}
+:root[data-theme="teal"] .flow-card:hover {
+  background: #163036;
+}
+:root[data-theme="teal"] .stage-params pre,
+:root[data-theme="teal"] .request-body pre {
+  background: rgba(0, 0, 0, 0.25);
+  color: #a8c9c1;
+}
+:root[data-theme="teal"] .transcode-panel {
+  background: rgba(237, 245, 241, 0.03);
+}
 .result-overlay.is-success span {
   color: var(--acid);
 }
@@ -3041,3 +3137,22 @@ main {
   cursor: pointer;
 }
 .wm-asset-clear .hmos { width: 1em; height: 1em; }
+
+.file-retry {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  border: 1px solid var(--warn, #e8a730);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--warn, #e8a730);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.2s, transform 0.2s;
+}
+.file-retry:hover {
+  background: rgba(232, 167, 48, 0.12);
+  transform: rotate(180deg);
+}
+.file-retry .hmos { width: 1.3em; height: 1.3em; }

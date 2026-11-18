@@ -7,12 +7,12 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261115q";
-import { fetchJson } from "./api.js?v=20261115q";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261115q";
-import { setupVideoPlayers } from "./player.js?v=20261115q";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261115q";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261115q";
+} from "./core.js?v=20261118f";
+import { fetchJson } from "./api.js?v=20261118f";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261118f";
+import { setupVideoPlayers } from "./player.js?v=20261118f";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261118f";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261118f";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -130,6 +130,9 @@ function bindEvents() {
   });
 
   dom.fileRemove.addEventListener("click", clearFile);
+  if (dom.fileRetry) dom.fileRetry.addEventListener("click", () => {
+    if (state.file) performUpload(state.file);
+  });
   // 图片水印素材上传
   dom.wmAssetTrigger?.addEventListener("click", () => dom.wmFileInput?.click());
   dom.wmFileInput?.addEventListener("change", () => {
@@ -236,6 +239,14 @@ async function selectFile(file) {
   });
 
   // 上传到服务端 → OBS
+  await performUpload(file);
+}
+
+async function performUpload(file) {
+  const total = file.size;
+  dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传中…`;
+  if (dom.fileRetry) dom.fileRetry.classList.add("is-hidden");
+
   try {
     const result = await uploadFileChunked(file);
     state.uploadId = result.upload_id;
@@ -263,6 +274,7 @@ async function selectFile(file) {
     }
 
     dom.fileMeta.textContent = `${formatSize(result.size_mb)} MB · 已上传至 OBS`;
+    if (dom.fileRetry) dom.fileRetry.classList.add("is-hidden");
 
     // 更新媒体元数据
     if (result.duration_seconds && result.width && result.height) {
@@ -273,9 +285,9 @@ async function selectFile(file) {
     toast(`视频已上传至 OBS：${formatSize(result.size_mb)} MB`);
   } catch (error) {
     console.error("upload failed", error);
-    dom.fileMeta.textContent = `${formatSize(file.size / 1024 / 1024)} MB · 上传失败`;
-    toast(error instanceof Error ? error.message : "视频上传失败，请重试。");
-    state.file = null;
+    dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传失败，点重试`;
+    if (dom.fileRetry) dom.fileRetry.classList.remove("is-hidden");
+    toast(error instanceof Error ? error.message : "视频上传失败，点重试按钮再试一次。");
     state.uploadId = null;
   }
 }
@@ -289,6 +301,7 @@ function clearFile(event) {
   state.uploadId = null;
   state.uploadedMedia = null;
   dom.fileInput.value = "";
+  if (dom.fileRetry) dom.fileRetry.classList.add("is-hidden");
   dom.fileCard.classList.add("is-hidden");
   dom.dropTitle.textContent = "拖入一段视频，或点击选择";
   dom.dropHint.textContent = "视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB";
@@ -413,6 +426,12 @@ async function copyRequestJson() {
 
 async function bootstrapAccess() {
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const directToken = hash.get("token");
+  if (directToken) {
+    window.sessionStorage.setItem(ACCESS_KEY, directToken);
+    toast("登录成功，本次链接 30 分钟内有效。");
+    return;
+  }
   const ticket = hash.get("access");
   if (!ticket) return;
   window.history.replaceState(null, "", window.location.pathname + window.location.search);

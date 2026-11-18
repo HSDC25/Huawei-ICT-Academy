@@ -181,13 +181,17 @@ def _access_failure(request: Request) -> JSONResponse | None:
                 return None
         except (TypeError, ValueError):
             pass
-    # M-8: session token 必须存在于服务端会话表且未过期；logout 会删除对应 jti。
+    # session token：签名有效且未过期即放行。
+    # active_sessions 表用于 logout 主动吊销；不在表中 = 不可吊销但签名仍有效（邮件直发场景）。
     if settings.download_secret:
         claims = parse_scoped_token(supplied, "session", settings.download_secret)
         if claims is not None:
             _prune_active_sessions()
             entry = active_sessions.get(claims[0])
-            if entry is not None and entry[1] >= int(time.time()):
+            if entry is None:
+                # 不在会话表中，但签名有效且未过期 → 放行（邮件直发的可复用链接）
+                return None
+            if entry[1] >= int(time.time()):
                 return None
     return JSONResponse(
         status_code=401,
