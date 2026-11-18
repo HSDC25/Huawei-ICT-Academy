@@ -403,8 +403,13 @@ export async function runTranscode() {
     dom.resultOverlayLabel.textContent = opMeta.overlay;
     dom.resultOverlayNote.textContent = `FFmpeg 已${opMeta.verb} ${formatSize(outputMb)} MB · 已存入 OBS`;
 
-    // 下载按钮文案
-    if (dom.downloadOutputText) dom.downloadOutputText.textContent = opMeta.dlText;
+    // 下载按钮文案：逐帧 + 叠加水印时主产物是视频，不能仍写"下载图集"
+    if (dom.downloadOutputText) {
+      const primaryIsVideo = /\.(mp4|mov|webm)$/i.test(outputFilename || "");
+      dom.downloadOutputText.textContent = (isFrames && primaryIsVideo && result.frames_zip_url)
+        ? "下载水印视频"
+        : opMeta.dlText;
+    }
 
     // 产物清单：主视频之外的可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
     const artifactBox = document.getElementById("artifactLinks");

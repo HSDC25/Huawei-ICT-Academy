@@ -130,12 +130,16 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     style = "text"
     extra: dict = {}
 
-    # 先匹配「加 XXX 水印」（文字在水印前面）
-    match = re.search(r"加\s*[「『\"']?(.+?)[」』\"']?\s*水印", prompt)
+    # 先匹配「加(上) XXX 水印」（文字在水印前面）。
+    # 旧正则从"加"后直接吃字符，导致"加上不靠谱队的水印"被解析成"上不靠谱队的"。
+    match = re.search(r"加(?:上|入|进)?\s*[「『\"']?(.+?)[」』\"']?\s*水印", prompt)
     if match:
         text = match.group(1).strip()
         # 去掉紧邻"水印"的类型修饰词（文字/图片/隐形/全屏斜纹），避免提取成"YANLINK 文字"
         text = re.sub(r"(?:文字|图片|隐形|全屏斜纹|斜纹|滚动)$", "", text).strip()
+        # 去掉数量词/助词残留："加一个 LOGO 水印"、"不靠谱队的" → "LOGO"、"不靠谱队"
+        text = re.sub(r"^(?:一个|一下|个)\s*", "", text).strip()
+        text = re.sub(r"(?:的|字样)$", "", text).strip()
     else:
         match = re.search(r"水印[：:\s]*[「『\"']?(.+?)[」』\"']?", prompt)
         if match:
@@ -265,11 +269,11 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             title = "视频转 GIF 动图"
         elif _wants_frames:
             _frames_hdr = any(kw in tight for kw in (
-                "hdr截图", "hdr截图", "hdr截帧", "hdr截帧",
+                "hdr截图", "hdr截帧",
                 "保留hdr", "hdrexport", "hdr导出",
                 "avif截", "jxl截", "avif导出", "jxl导出",
                 "10bit", "10位", "高动态范围截图",
-            ))
+            )) or "hdr" in tight  # "截图要HDR""HDR 逐帧"这类语序不再漏判
             _frames_complete = "完整" in compact or "截完" in compact or "每一帧" in compact
             _frames_count = 0 if _frames_complete else 12
             main_step = ActionStep(id="frames", tool="media.frames", title="视频逐帧导出图片",

@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -236,9 +237,44 @@ HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 # 逐帧截图：单页预览展示的最大帧数（也是批量 HDR 生成 SDR JPEG 兜底的帧数）
 FRAME_PREVIEW_LIMIT = 6
-# complete 逐帧模式的硬上限：4K 全片 8154 帧纯 SDR JPEG 约 1GB 量级，
-# 不加限制会造成 GB 级 ZIP 与超长编码耗时（8C12G ARM 无 GPU）。
-FRAME_HARD_LIMIT = 300
+# complete 逐帧上限改由 settings.frame_hard_limit（FRAME_HARD_LIMIT，默认 1500）控制；
+# 保留常量作为默认值与文档锚点，运行时不再直接使用。
+FRAME_HARD_LIMIT = 1500
+
+
+_REPORT_DROP_KEYS = {
+    # 签名 URL / STS token / 逐帧 URL 列表都属于临时凭证，不写进可下载的报告
+    "download_url",
+    "frame_urls",
+    "frames",
+    "frames_zip_url",
+    "frames_zip_key",
+    "error",
+}
+
+
+def _report_payload(result: dict[str, Any]) -> dict[str, Any]:
+    """生成可对外分发的报告：去掉签名 URL 与临时凭证，保留可核对的指标。"""
+    payload: dict[str, Any] = {}
+    for key, value in result.items():
+        if key in _REPORT_DROP_KEYS:
+            continue
+        if key == "artifacts":
+            payload["artifacts"] = [
+                {
+                    "kind": item.get("kind"),
+                    "filename": item.get("filename"),
+                    "size_mb": item.get("size_mb"),
+                    "obs_key": item.get("obs_key", ""),
+                }
+                for item in (value or [])
+            ]
+            continue
+        payload[key] = value
+    payload["download_url"] = ""
+    payload["download_note"] = "签名下载链接含临时凭证，不写入报告；请在页面下载按钮处获取。"
+    payload["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+    return payload
 
 
 def _probe_dynamic_metadata(path: Path, sample_frames: int = 10) -> dict[str, Any]:
@@ -530,12 +566,12 @@ def _build_transcode_args(
             # 从右到左：x = W - mod(t*speed, W+text_w)
             x_expr = f"w-mod(t*{scroll_speed}\\,w+text_w)"
         drawtext = (
-            f"drawtext=textfile='{_wm_txt}':fontcolor=0xB0B0B0:fontsize={font_size}"
+            f"drawtext=textfile='{_ffmpeg_filter_path(_wm_txt)}':fontcolor=0xB0B0B0:fontsize={font_size}"
             f":borderw=2:bordercolor=black@0.55"
             f":x={x_expr}:y={y_expr}"
         )
         if fontfile:
-            drawtext += f":fontfile='{fontfile}'"
+            drawtext += f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
         vf_scroll = drawtext
         if scale_filter:
             vf_scroll += f",{scale_filter}"
@@ -628,22 +664,42 @@ _CJK_FONT_CANDIDATES = [
 
 
 def _resolve_cjk_font() -> str | None:
-    """定位一个支持中文的字体文件，供 ffmpeg drawtext 使用。"""
+    """定位一个支持中文的字体文件，供 ffmpeg drawtext 使用。
+
+    优先级：仓库自带字体（相对工程目录解析，不依赖部署路径）→ 常见系统字体。
+    旧实现把 /workspace/yanlian/... 写死，换部署目录就会退回默认字体，中文变成方框。
+    """
+    bundled = (
+        Path(__file__).resolve().parent.parent / "static" / "fonts"
+        / "HarmonyOS_Sans_SC_Regular.ttf"
+    )
+    if bundled.exists():
+        return str(bundled)
     for candidate in _CJK_FONT_CANDIDATES:
         if Path(candidate).exists():
             return candidate
+    project_fonts = Path(__file__).resolve().parent.parent / "static" / "fonts"
     for pattern in (
+        str(project_fonts / "*HarmonyOS*SC*Regular*.ttf"),
         "/usr/share/fonts/**/*HarmonyOS*SC*Regular*.ttf",
         "/usr/share/fonts/**/*CJK*.ttc",
         "/usr/share/fonts/**/*CJK*.otf",
         "/usr/share/fonts/**/ukai.ttc",
         "/usr/share/fonts/**/wqy*.ttc",
-        "/workspace/yanlian/static/fonts/*.ttf",
-        "/workspace/yanlian/static/fonts/*.otf",
     ):
         for match in glob.glob(pattern, recursive=True):
             return match
     return None
+
+
+def _ffmpeg_filter_path(path: str | Path) -> str:
+    """把本机路径转成 filter 参数可用的形式：正斜杠 + 转义盘符冒号。
+
+    filtergraph 里 ':' 是选项分隔符，Windows 的 C:\\... 不转义会报
+    "No option name near ..."。Linux 路径不含冒号，转换后保持不变。
+    """
+    text = str(path).replace("\\", "/")
+    return text.replace(":", "\\:")
 
 
 def _create_pattern_tile(
@@ -716,12 +772,12 @@ def _create_watermark_png(
     box_w = int(len(text) * font_size * 1.08) + font_size * 2
     box_h = int(font_size * 1.9)
     drawtext = (
-        f"drawtext=textfile='{text_file}':fontcolor=0xB0B0B0:fontsize={font_size}"
+        f"drawtext=textfile='{_ffmpeg_filter_path(text_file)}':fontcolor=0xB0B0B0:fontsize={font_size}"
         f":borderw=2:bordercolor=black@0.55"
         f":x=(w-text_w)/2:y=(h-text_h)/2"
     )
     if fontfile:
-        drawtext += f":fontfile='{fontfile}'"
+        drawtext += f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
     args = [
         "-f", "lavfi", "-i",
         f"color=c=black@0.0:s={box_w}x{box_h}:d=0.04,format=rgba",
@@ -865,10 +921,9 @@ def _extract_thumbnails(
     # 默认（want_hdr=False）：只出 SDR JPEG 序列（一次 tone map + hqdn3d 降噪），任何设备都能打开。
     # 降噪只加在截图链：提亮会放大暗部噪点（实测噪点指标 6.65->21.20），主视频链路不加。
     # want_hdr=True：HDR 主文件 JXL 序列 + 前 N 帧 SDR JPEG 兜底（供 <picture> 回退）。
-    # 硬编码上限：complete 模式最多 FRAME_HARD_LIMIT 帧，避免 GB 级 ZIP。
-    # 均加 -fps_mode passthrough 对齐 VFR，避免默认 CFR 补帧/丢帧（文档 §10.3/§11.9）。
+    # 上限由 settings.frame_hard_limit（FRAME_HARD_LIMIT）控制，默认覆盖 50s@30fps 量级
     timeout = 600 if mode == "complete" else 300
-    cap = FRAME_HARD_LIMIT if mode == "complete" else 0
+    cap = settings.frame_hard_limit if mode == "complete" else 0
     if cap:
         print(f"[Frames] complete mode capped at {cap} frames (FRAME_HARD_LIMIT)")
 
@@ -891,10 +946,12 @@ def _extract_thumbnails(
         else:
             print(f"[Frames]   jxl FAILED: {err[:120]}")
 
-        # 1b) AVIF 预览帧（批量模式原本只有 JXL；补 AVIF 提升可打开性，数量受预览上限约束）
+        # 1b) AVIF 序列（HDR 基础层的兜底：AVIF 10-bit 解码支持面比 JXL 广，
+        #     JXL 编码器缺失/失败时仍能拿到完整 HDR 帧集）
+        avif_limit = cap or settings.frame_hard_limit
         avif_pattern = str(output_dir / "frame_%05d.avif")
         avif_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
-                     "-f", "image2", "-frames:v", str(FRAME_PREVIEW_LIMIT),
+                     "-f", "image2", "-frames:v", str(avif_limit),
                      "-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
                      "-pix_fmt", "yuv420p10le",
                      "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
@@ -1205,6 +1262,9 @@ def transcode(
         artifact_path: Path | None = None
         artifact_filename = ""
         artifact_size_mb = 0.0
+        frames_total = 0
+        # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
+        frame_urls: list[str] = []
         if gif_step or frames_step or resize_step:
             out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
             if gif_step:
@@ -1255,11 +1315,12 @@ def transcode(
                 else:
                     if frames_mode == "complete":
                         # 完整模式：用 _extract_thumbnails 的 complete 路径
-                        print(f"[Frames] complete mode: every frame, SDR")
+                        # want_hdr 必须跟随 fmt（旧代码写死 False，导致"HDR 逐帧"永远只出 SDR）
+                        print(f"[Frames] complete mode: every frame, HDR={want_hdr_frames}")
                         frames_out = _extract_thumbnails(
                             source_path, seq2, count=0, duration=duration,
-                            is_hdr=is_hdr, want_hdr=False, max_length=1920, color_meta=meta,
-                            mode="complete")
+                            is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
+                            color_meta=meta, mode="complete")
                         frame_files = frames_out if isinstance(frames_out, list) else []
                     else:
                         ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
@@ -1271,10 +1332,17 @@ def transcode(
                                             str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
                         frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
                 # 完整模式的截断必须显式告知，避免用户误以为拿到了全片每一帧
-                if frames_mode == "complete" and len({f.stem for f in frame_files}) >= FRAME_HARD_LIMIT:
+                frames_total = len({f.stem for f in frame_files})
+                if is_hdr and want_hdr_frames and frame_files and not any(
+                        f.suffix.lower() == ".jxl" for f in frame_files):
+                    # JXL 编码器缺失时 AVIF 仍然给出完整 10-bit 帧集，但必须如实告知
+                    result["warnings"] = result.get("warnings", []) + [
+                        "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧已改用 10-bit AVIF 输出。"
+                    ]
+                if frames_mode == "complete" and frames_total >= settings.frame_hard_limit:
                     result["frames_capped"] = True
                     result["warnings"] = result.get("warnings", []) + [
-                        f"完整逐帧已按 {FRAME_HARD_LIMIT} 帧上限截断，可分批导出。"
+                        f"完整逐帧已按 {settings.frame_hard_limit} 帧上限截断，可分批导出。"
                     ]
                 # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
                 if not frame_files:
@@ -1287,6 +1355,29 @@ def transcode(
                 with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
                     for f in frame_files:
                         z.write(f, f.name)
+
+                # 预览帧：只上传前 FRAME_PREVIEW_LIMIT 帧（同帧号的全部格式一起），其余在 ZIP 里。
+                # 旧版逐帧流水线完全不上传单帧，页面才会出现"已展示 —"。
+                ordered_stems = list(dict.fromkeys(f.stem for f in frame_files))
+                preview_set = set(ordered_stems[:FRAME_PREVIEW_LIMIT])
+                pair_map: dict[str, dict] = {}
+                for f in frame_files:
+                    if f.stem not in preview_set:
+                        continue
+                    frame_key = obs_key(upload_id, f.name, frames_ns)
+                    if not upload_to_obs(f, frame_key, bucket=settings.obs_bucket_done):
+                        continue
+                    url = sign_url_autodelete(
+                        frame_key, settings.signed_url_ttl_seconds,
+                        bucket=settings.obs_bucket_done)
+                    if not url:
+                        continue
+                    frame_urls.append(url)
+                    entry = pair_map.setdefault(f.stem, {"name": f.stem})
+                    ext = f.suffix.lstrip(".")
+                    entry[f"{ext}_url"] = url
+                    entry[f"{ext}_name"] = f.name
+                result["frames"].extend(pair_map[k] for k in sorted(pair_map))
                 media_artifact = "frames"
             else:  # resize
                 rp = resize_step.get("params", {})
@@ -1398,8 +1489,7 @@ def transcode(
             frames_source = source_path
         compression = round((1 - output_size_mb / source_size_mb) * 100, 1) if source_size_mb > 0 else 0
 
-        # 4. 截取封面帧
-        frame_urls: list[str] = []
+        # 4. 截取封面帧（frame_urls 已在产物分支前初始化，这里不再重置）
         screenshot_count = 0
         if thumbnail_step:
             shot_count = int(thumbnail_step.get("params", {}).get("count", 3))
@@ -1417,10 +1507,10 @@ def transcode(
             )
             # 帧数 = 去重后的帧号数量（count 模式 HDR 有 avif+jxl 同 stem；bulk 模式仅一个后缀）
             screenshot_count = len({f.stem for f in frames})
-            if shot_mode == "complete" and screenshot_count >= FRAME_HARD_LIMIT:
+            if shot_mode == "complete" and screenshot_count >= settings.frame_hard_limit:
                 result["frames_capped"] = True
                 result["warnings"] = result.get("warnings", []) + [
-                    f"完整逐帧已按 {FRAME_HARD_LIMIT} 帧上限截断，可分批导出。"
+                    f"完整逐帧已按 {settings.frame_hard_limit} 帧上限截断，可分批导出。"
                 ]
             print(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             report(86, "截取封面")
@@ -1519,14 +1609,6 @@ def transcode(
             _register_artifact("highlight", seg_path, seg_path.name,
                                {"start": seg["start"], "end": seg["end"], "reason": seg.get("reason", "")})
 
-        # 处理报告：把 result 写成可下载的 JSON（主下载链接在下一步生成，这里先留空）
-        report_path = tmp / "output" / f"{stem}_report.json"
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_payload = {k: v for k, v in result.items() if k != "error"}
-        report_payload["download_url"] = ""
-        report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        _register_artifact("report", report_path, report_path.name)
-
         report(96, "上传结果到 OBS")
         # 6. 生成短时签名下载 URL；过期后自动删除成品与源文件
         output_bucket = settings.obs_bucket_done if needs_video_encode else settings.obs_bucket_upload
@@ -1535,13 +1617,16 @@ def transcode(
         schedule_delete(settings.obs_bucket_upload, source_key, settings.signed_url_ttl_seconds)
 
         elapsed = round(time.time() - started, 1)
+        # 逐帧流水线不走 thumbnail 分支，计数需回落到 frames_total；
+        # 旧版这里固定取 screenshot_count，页面才会显示"图片总数 0 张"。
+        effective_shots = screenshot_count or frames_total
         result.update({
             "status": "succeeded",
             "output_filename": output_filename,
             "output_size_mb": output_size_mb,
             "compression_ratio": compression,
             "elapsed_seconds": elapsed,
-            "screenshot_count": screenshot_count,
+            "screenshot_count": effective_shots,
             "download_url": download_url,
             "frame_urls": frame_urls,
             "frames": result.get("frames", []),
@@ -1549,6 +1634,23 @@ def transcode(
             "frames_zip_key": result.get("frames_zip_key", ""),
             "obs_output_key": output_key,
         })
+
+        # 处理报告必须在 result 定稿之后生成：早期版本先写报告再 update，
+        # 下载到的 JSON 永远是 status=processing、体积/帧数全 0 的半成品。
+        # 报告内容经 _report_payload 脱敏：签名 URL 与 STS token 不落盘。
+        report_filename = f"{stem}_report.json"
+        report_path = tmp / "output" / report_filename
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_payload = _report_payload(result)
+        report_payload.setdefault("artifacts", []).append({
+            "kind": "report",
+            "filename": report_filename,
+            "size_mb": None,
+            "obs_key": obs_key(upload_id, report_filename, out_ns),
+        })
+        report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _register_artifact("report", report_path, report_filename)
+
         report(100, "完成")
         print(f"[Transcode] done in {elapsed}s, output {output_size_mb} MB"
               f"{' (HDR→SDR tone mapped)' if is_hdr else ''}")
