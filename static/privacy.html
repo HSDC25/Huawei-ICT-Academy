@@ -24,6 +24,7 @@
       <a href="/">返回首页</a>
       <a href="/terms.html">用户协议</a>
       <a href="/minors.html">未成年人协议</a>
+      <a href="/licenses.html">开源许可</a>
     </nav>
   </header>
 
@@ -33,7 +34,7 @@
       <h1>你的视频，<br><em>上传至云端处理。</em></h1>
       <p class="legal-meta">
         <span>生效日期：2026-11-18</span>
-        <span>版本：v3.0</span>
+        <span>版本：v3.1</span>
         <span>适用：靠谱的不靠谱工坊 参赛 Demo</span>
       </p>
     </header>
@@ -61,7 +62,7 @@
           <p>本协议适用于"靠谱的不靠谱工坊"参赛 Demo（以下简称"本服务"），包括通过公网链接访问的网页、邮箱登录、视频上传与服务端转码功能，以及页面调用的规划接口。</p>
           <p>本服务由"不靠谱队"参赛团队提供，不是华为云官方产品或商业服务。本服务当前提供邮箱登录（通过一次性口令或可复用链接），不提供账号注册、支付或广告系统。</p>
           <div class="legal-note">
-            <p><strong>一句话说明：</strong>你选择的视频会上传至华为云 OBS 对象存储；服务端 FFmpeg 9.0 从 OBS 拉取源文件进行转码、水印与截帧，结果传回 OBS 并生成短时有效的临时下载链接；成品下载链接 1 小时后自动删除产物，预览链接 10 分钟有效但不删除源文件。视频文件及处理产物均存储在华为云 OBS（上传桶 / 成品桶分离）。</p>
+            <p><strong>一句话说明：</strong>你选择的视频会上传至华为云 OBS 对象存储；服务端 FFmpeg 9.0 从 OBS 拉取源文件进行转码、水印与截帧，结果传回 OBS 并生成短时有效的临时下载链接；成品下载链接 1 小时后自动删除产物，预览链接 10 分钟有效但不删除源文件。你的文字需求与媒体元数据会发送给华为云 MaaS 大模型用于生成处理计划（原始视频不发送给模型服务），详见第 05 节。视频文件及处理产物均存储在华为云 OBS（上传桶 / 成品桶分离）。</p>
           </div>
         </section>
 
@@ -160,13 +161,61 @@
 
         <section id="sharing">
           <h2><span>05</span>共享与委托处理</h2>
-          <p>我们不会出售你的个人信息。仅在以下必要范围内共享或委托处理：</p>
+          <p>我们不会出售你的个人信息。本服务在实现功能时必须依赖以下第三方云服务，并在必要范围内进行<strong>委托处理或共享</strong>。下表逐项列出每一类第三方的角色、涉及的信息、用途、期限与区域：</p>
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>第三方服务</th>
+                <th>角色</th>
+                <th>涉及的信息</th>
+                <th>用途</th>
+                <th>期限与区域</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>华为云 OBS</strong>（对象存储，cn-south-1 区域）</td>
+                <td>受托处理者</td>
+                <td>你上传的视频 / 图片源文件；转码产物（MP4、AVIF、JXL、JPEG 截帧、GIF、ZIP 逐帧包、处理报告等）</td>
+                <td>源文件存储与服务端拉取处理；产物存储与临时下载</td>
+                <td>成品下载链接 1 小时有效，<strong>过期后自动删除产物</strong>；预览链接 10 分钟有效（不删源）；详见第 04 节</td>
+              </tr>
+              <tr>
+                <td><strong>华为云 MaaS</strong>（大模型推理，DeepSeek <code>deepseek-v4.1-flash-1017</code>，OpenAI 兼容接口）</td>
+                <td>受托处理者</td>
+                <td>你的自然语言需求；媒体元数据（时长、分辨率、体积、编码标识等）；高光自动裁剪时抽帧后的 base64 图片。<strong>原始视频文件不发送给模型服务</strong></td>
+                <td>把需求解析为受约束的处理计划；对高光候选片段做视觉理解</td>
+                <td>请求内容随调用结束处理完毕，我们不另行长期保存；模型侧的留存与使用以其服务条款与隐私政策为准</td>
+              </tr>
+              <tr>
+                <td><strong>邮件服务（SMTP）</strong></td>
+                <td>受托处理者</td>
+                <td>收件邮箱地址、口令邮件内容</td>
+                <td>发送一次性访问口令 / 可复用登录链接</td>
+                <td>口令送达即完成用途，邮箱地址不在服务端长期留存</td>
+              </tr>
+              <tr>
+                <td><strong>云服务器与日志服务</strong>（华为云 ECS、Caddy 反代）</td>
+                <td>受托处理者</td>
+                <td>访问日志：IP、时间、请求方法、路径、状态码、User-Agent（不记录请求体）</td>
+                <td>提供网页与接口、保障安全、排查故障</td>
+                <td>按当前配置滚动保存</td>
+              </tr>
+              <tr>
+                <td><strong>执法或监管要求</strong></td>
+                <td>法定共享</td>
+                <td>依法必须提供的最小必要信息</td>
+                <td>配合法律法规、司法机关或主管部门的合法要求</td>
+                <td>依法律要求确定</td>
+              </tr>
+            </tbody>
+          </table>
           <ul>
-            <li><strong>华为云 OBS（对象存储）：</strong>视频源文件和转码产物存储在华为云 OBS cn-south-1 区域。OBS 的数据处理和安全合规适用华为云对象存储服务条款和隐私政策。</li>
-            <li><strong>华为云 MaaS（大模型服务）：</strong>当前配置了 MaaS API Key，将文字需求和媒体元数据发送给华为云 MaaS（DeepSeek，模型 deepseek-v4.1-flash-1017）以生成计划。高光自动裁剪功能会将抽帧后的 base64 图片发送给模型做视觉理解。原始视频文件不发送给模型服务。未配置 Key 时使用本地规则引擎（fallback）。</li>
-            <li><strong>邮件服务（SMTP）：</strong>通过 SMTP 发送访问口令邮件，邮件服务商会看到收件邮箱地址和邮件内容。</li>
-            <li><strong>云服务器与日志服务：</strong>为提供网页和接口，服务器会处理必要的访问日志。</li>
-            <li><strong>法律要求：</strong>在法律法规要求、司法机关或主管部门依法提出要求时，我们可能提供必要信息。</li>
+            <li><strong>不用于模型训练：</strong>我们不会将你提交的内容用于训练本团队的模型；模型服务侧的处理适用其自身条款与隐私政策（<a href="https://www.huaweicloud.com/declaration/sa_prp.html" target="_blank" rel="noopener">华为云隐私政策声明</a>、<a href="https://www.huaweicloud.com/declaration/sa_cua_computing.html" target="_blank" rel="noopener">华为云用户协议</a>、<a href="https://www.huaweicloud.com/declaration/sa-dpa.html" target="_blank" rel="noopener">华为云数据处理附则</a>）。</li>
+            <li><strong>降级模式：</strong>未配置 MaaS API Key 时，规划由本地规则引擎（fallback）完成，不发生任何向模型服务的数据传输。</li>
+            <li><strong>密钥安全：</strong>MaaS API Key 与 OBS AK/SK 只保存在服务端环境变量，不进入前端代码或页面源码；日志输出中对密钥做脱敏处理。</li>
+            <li><strong>传输安全：</strong>与上述第三方的通信全程 HTTPS / TLS 加密。</li>
+            <li><strong>未成年人：</strong>未成年人使用本服务时同样适用上述第三方处理规则，详见<a href="/minors.html">未成年人协议</a>。</li>
           </ul>
           <p>除上述情形外，未经你同意，我们不会向无关第三方提供你的信息。</p>
         </section>
@@ -228,6 +277,7 @@
       <a href="/terms.html">用户协议</a>
       <a href="/minors.html">未成年人协议</a>
       <a href="/fonts.html">字体许可</a>
+      <a href="/licenses.html">开源许可</a>
     </span>
   </footer>
 </body>

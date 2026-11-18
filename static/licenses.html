@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0b0d0a">
+  <title>开源许可 · 靠谱的不靠谱工坊</title>
+  <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=20261115e">
+  <link rel="stylesheet" href="/static/legal.css?v=20261104c">
+  <script src="/static/theme.js?v=20261104b" defer></script>
+</head>
+<body class="legal-page">
+  <header class="legal-nav">
+    <a class="legal-brand" href="/" aria-label="返回靠谱的不靠谱工坊首页">
+      <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261104a" alt=""></span>
+      <span class="legal-brand-copy">
+        <strong>靠谱的不靠谱工坊</strong>
+        <span>RELIABLY UNRELIABLE / OPEN SOURCE</span>
+      </span>
+    </a>
+    <nav class="legal-nav-links" aria-label="法律文档导航">
+      <a href="/">返回首页</a>
+      <a href="/privacy.html">隐私协议</a>
+      <a href="/terms.html">用户协议</a>
+      <a href="/minors.html">未成年人协议</a>
+    </nav>
+  </header>
+
+  <main class="legal-shell">
+    <header class="legal-header">
+      <p class="legal-kicker">Open Source Notices / 开源许可声明</p>
+      <h1>本站站在<br><em>开源的肩膀上。</em></h1>
+      <p class="legal-meta">
+        <span>本项目许可：GPL-2.0-only</span>
+        <span>页面更新：2026-11-18</span>
+        <span>依赖清单来源：uv.lock</span>
+      </p>
+    </header>
+
+    <aside class="legal-toc" aria-label="目录">
+      <p class="legal-toc-label">Contents</p>
+      <ol>
+        <li><a href="#project">01 本项目源码</a></li>
+        <li><a href="#deps">02 服务端 Python 依赖</a></li>
+        <li><a href="#ffmpeg">03 FFmpeg / ffprobe</a></li>
+        <li><a href="#caddy">04 Caddy</a></li>
+        <li><a href="#fonts">05 字体</a></li>
+        <li><a href="#references">06 参考实现致谢</a></li>
+        <li><a href="#notice">07 关于本页面</a></li>
+      </ol>
+    </aside>
+
+    <section id="project">
+      <h2><span>01</span>本项目源码</h2>
+      <p>"靠谱的不靠谱工坊"的站点与服务端源码以 <strong>GNU General Public License v2.0（GPL-2.0-only）</strong> 发布，完整许可文本见源码仓库根目录的 <code>LICENSE</code> 文件。仓库地址：<a href="https://github.com/HSDC25/Huawei-ICT-Academy" target="_blank" rel="noopener">github.com/HSDC25/Huawei-ICT-Academy</a>。</p>
+      <p>本页面为随网站分发的第三方开源组件许可汇总，不改变本项目自身的许可条款。</p>
+    </section>
+
+    <section id="deps">
+      <h2><span>02</span>服务端 Python 依赖</h2>
+      <p>服务端（Python 3.14）通过 uv 管理以下开源依赖，实际版本以仓库 <code>uv.lock</code> 为准：</p>
+      <table class="legal-table">
+        <thead>
+          <tr>
+            <th>组件</th>
+            <th>版本</th>
+            <th>许可</th>
+            <th>项目主页</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>fastapi</td><td>0.162.0</td><td>MIT</td><td><a href="https://github.com/fastapi/fastapi" target="_blank" rel="noopener">fastapi/fastapi</a></td></tr>
+          <tr><td>starlette</td><td>1.10.0</td><td>BSD-3-Clause</td><td><a href="https://github.com/encode/starlette" target="_blank" rel="noopener">encode/starlette</a></td></tr>
+          <tr><td>pydantic</td><td>2.14.2</td><td>MIT</td><td><a href="https://github.com/pydantic/pydantic" target="_blank" rel="noopener">pydantic/pydantic</a></td></tr>
+          <tr><td>pydantic-core</td><td>2.50.2</td><td>MIT</td><td><a href="https://github.com/pydantic/pydantic-core" target="_blank" rel="noopener">pydantic/pydantic-core</a></td></tr>
+          <tr><td>annotated-types</td><td>0.8.0</td><td>MIT</td><td><a href="https://github.com/pydantic/annotated-types" target="_blank" rel="noopener">pydantic/annotated-types</a></td></tr>
+          <tr><td>annotated-doc</td><td>0.0.5</td><td>MIT</td><td><a href="https://github.com/fastapi/annotated-doc" target="_blank" rel="noopener">fastapi/annotated-doc</a></td></tr>
+          <tr><td>anyio</td><td>4.16.0</td><td>MIT</td><td><a href="https://github.com/agronholm/anyio" target="_blank" rel="noopener">agronholm/anyio</a></td></tr>
+          <tr><td>typing-extensions</td><td>4.16.0</td><td>MIT</td><td><a href="https://github.com/python/typing_extensions" target="_blank" rel="noopener">python/typing_extensions</a></td></tr>
+          <tr><td>uvicorn</td><td>0.54.0</td><td>BSD-3-Clause</td><td><a href="https://github.com/encode/uvicorn" target="_blank" rel="noopener">encode/uvicorn</a></td></tr>
+          <tr><td>uvloop</td><td>0.23.0</td><td>Apache-2.0 或 MIT</td><td><a href="https://github.com/MagicStack/uvloop" target="_blank" rel="noopener">MagicStack/uvloop</a></td></tr>
+          <tr><td>httptools</td><td>0.9.0</td><td>MIT</td><td><a href="https://github.com/MagicStack/httptools" target="_blank" rel="noopener">MagicStack/httptools</a></td></tr>
+          <tr><td>watchfiles</td><td>1.3.0</td><td>MIT</td><td><a href="https://github.com/samuelcolvin/watchfiles" target="_blank" rel="noopener">samuelcolvin/watchfiles</a></td></tr>
+          <tr><td>websockets</td><td>17.4</td><td>BSD-3-Clause</td><td><a href="https://github.com/python-websockets/websockets" target="_blank" rel="noopener">python-websockets/websockets</a></td></tr>
+          <tr><td>python-dotenv</td><td>1.2.4</td><td>BSD-3-Clause</td><td><a href="https://github.com/theskumar/python-dotenv" target="_blank" rel="noopener">theskumar/python-dotenv</a></td></tr>
+          <tr><td>pyyaml</td><td>6.0.3</td><td>MIT</td><td><a href="https://github.com/yaml/pyyaml" target="_blank" rel="noopener">yaml/pyyaml</a></td></tr>
+          <tr><td>click</td><td>8.5.0</td><td>BSD-3-Clause</td><td><a href="https://github.com/pallets/click" target="_blank" rel="noopener">pallets/click</a></td></tr>
+          <tr><td>httpx</td><td>0.28.1</td><td>BSD-3-Clause</td><td><a href="https://github.com/encode/httpx" target="_blank" rel="noopener">encode/httpx</a></td></tr>
+          <tr><td>httpcore</td><td>1.0.9</td><td>BSD-3-Clause</td><td><a href="https://github.com/encode/httpcore" target="_blank" rel="noopener">encode/httpcore</a></td></tr>
+          <tr><td>h11</td><td>0.16.0</td><td>MIT</td><td><a href="https://github.com/python-hyper/h11" target="_blank" rel="noopener">python-hyper/h11</a></td></tr>
+          <tr><td>certifi</td><td>2026.10.23</td><td>MPL-2.0</td><td><a href="https://github.com/certifi/python-certifi" target="_blank" rel="noopener">certifi/python-certifi</a></td></tr>
+          <tr><td>idna</td><td>3.20</td><td>BSD-3-Clause</td><td><a href="https://github.com/kjd/idna" target="_blank" rel="noopener">kjd/idna</a></td></tr>
+          <tr><td>python-multipart</td><td>0.0.33</td><td>Apache-2.0</td><td><a href="https://github.com/Kludex/python-multipart" target="_blank" rel="noopener">Kludex/python-multipart</a></td></tr>
+          <tr><td>opentelemetry-api</td><td>1.45.2</td><td>Apache-2.0</td><td><a href="https://github.com/open-telemetry/opentelemetry-python" target="_blank" rel="noopener">open-telemetry/opentelemetry-python</a></td></tr>
+          <tr><td>colorama</td><td>0.4.6</td><td>MIT</td><td><a href="https://github.com/tartley/colorama" target="_blank" rel="noopener">tartley/colorama</a></td></tr>
+        </tbody>
+      </table>
+      <p>上述组件均未做修改，按其原始许可使用。<code>colorama</code> 仅在 Windows 平台作为 uvicorn 的平台依赖被引入；测试依赖（pytest 等）仅用于开发环境，不随网站分发。</p>
+    </section>
+
+    <section id="ffmpeg">
+      <h2><span>03</span>FFmpeg / ffprobe</h2>
+      <p>视频转码、水印、截帧、GIF 合成与 HDR 处理由 <strong>FFmpeg 9.0</strong>（含 ffprobe）完成。FFmpeg 采用 <strong>LGPL-2.1-or-later</strong> 许可；若服务器安装的构建启用了 GPL 组件（如 libx264 / libx265 编码器），则该构建整体按 <strong>GPL</strong> 分发。</p>
+      <p>FFmpeg 由服务器环境独立安装，本项目仓库不随站分发其二进制文件。FFmpeg 许可与源码见 <a href="https://ffmpeg.org/legal.html" target="_blank" rel="noopener">ffmpeg.org/legal.html</a>。</p>
+    </section>
+
+    <section id="caddy">
+      <h2><span>04</span>Caddy</h2>
+      <p>站点通过 <strong>Caddy</strong> 反向代理提供 HTTPS 访问与日志记录。Caddy 采用 <strong>Apache-2.0</strong> 许可，项目主页：<a href="https://github.com/caddyserver/caddy" target="_blank" rel="noopener">caddyserver/caddy</a>。</p>
+    </section>
+
+    <section id="fonts">
+      <h2><span>05</span>字体</h2>
+      <p>本站使用 <strong>HarmonyOS Sans SC</strong> 字体（版权所有 Huawei Device Co., Ltd.），以<strong>未修改副本</strong>随站分发，许可为 HarmonyOS Sans Fonts License Agreement。完整许可文本随字体文件一同分发：<a href="/static/fonts/LICENSE_HarmonyOS_Sans_SC.txt">/static/fonts/LICENSE_HarmonyOS_Sans_SC.txt</a>，字体使用声明见<a href="/fonts.html">字体许可页</a>。</p>
+    </section>
+
+    <section id="references">
+      <h2><span>06</span>参考实现致谢</h2>
+      <p>本服务在请求层与媒体处理管线的设计过程中，参考了以下 MIT 许可的开源项目（仅借鉴设计思路与工程做法，未复制其源码）。感谢这些项目的作者：</p>
+      <ul>
+        <li><a href="https://github.com/deepseek-ai/chat-demo" target="_blank" rel="noopener">deepseek-ai/chat-demo</a></li>
+        <li><a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">deepseek-ai/deepseek-harness</a></li>
+        <li><a href="https://github.com/MoonshotAI/kimi-code" target="_blank" rel="noopener">MoonshotAI/kimi-code</a></li>
+        <li><a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">earendil-works/pi</a></li>
+        <li><a href="https://github.com/anomalyco/opencode" target="_blank" rel="noopener">anomalyco/opencode</a></li>
+      </ul>
+      <p>上述项目均以 MIT License 发布：<code>Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the above copyright notice and this permission notice being included in all copies or substantial portions of the Software.</code></p>
+    </section>
+
+    <section id="notice">
+      <h2><span>07</span>关于本页面</h2>
+      <div class="legal-note">
+        <p>本页面是随网站分发的第三方开源许可汇总提示，不构成法律意见，也不重新解释任何许可条款。各组件的权利归属其原作者；各组件的许可以其随源码或二进制分发的原始许可文本为准。依赖版本随 <code>uv.lock</code> 更新，更新依赖后应同步维护本页面。</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="legal-footer">
+    <span>© 2026 不靠谱队 · 靠谱的不靠谱工坊。保留所有权利。</span>
+    <span class="legal-footer-links">
+      <a href="/">返回首页</a>
+      <a href="/privacy.html">隐私协议</a>
+      <a href="/terms.html">用户协议</a>
+      <a href="/minors.html">未成年人协议</a>
+      <a href="/fonts.html">字体许可</a>
+    </span>
+  </footer>
+</body>
+</html>
