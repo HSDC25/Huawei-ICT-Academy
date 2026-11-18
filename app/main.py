@@ -133,6 +133,9 @@ used_login_tickets: OrderedDict[str, float] = OrderedDict()
 # 只有本进程签发且未吊销的 session token 才能访问；重启后所有 session 失效，
 # 需要重新使用登录票据换取 token。
 active_sessions: OrderedDict[str, tuple[float, int]] = OrderedDict()
+# M-8: 已吊销的 jti。邮件直发链接不在 active_sessions 中，仍可放行；
+# 但经 /api/session/logout 吊销的会话必须立即失效。
+revoked_sessions: OrderedDict[str, float] = OrderedDict()
 _MAX_ACTIVE_SESSIONS = 10000
 
 
@@ -142,6 +145,10 @@ def _prune_active_sessions() -> None:
         active_sessions.pop(jti, None)
     while len(active_sessions) > _MAX_ACTIVE_SESSIONS:
         active_sessions.popitem(last=False)
+    # 吊销记录只需保留到 session 自身过期即可，避免无限增长
+    for jti, revoked_at in list(revoked_sessions.items()):
+        if now - revoked_at > settings.session_ttl_seconds:
+            revoked_sessions.pop(jti, None)
 
 
 def _consume_login_ticket(ticket: str) -> bool:
@@ -187,6 +194,12 @@ def _access_failure(request: Request) -> JSONResponse | None:
         claims = parse_scoped_token(supplied, "session", settings.download_secret)
         if claims is not None:
             _prune_active_sessions()
+            if claims[0] in revoked_sessions:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "会话已吊销，请重新获取访问口令。"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
             entry = active_sessions.get(claims[0])
             if entry is None:
                 # 不在会话表中，但签名有效且未过期 → 放行（邮件直发的可复用链接）
@@ -325,6 +338,7 @@ async def logout_session(request: Request) -> Response:
         claims = parse_scoped_token(token, "session", settings.download_secret)
         if claims is not None:
             active_sessions.pop(claims[0], None)
+            revoked_sessions[claims[0]] = time.time()
     return Response(status_code=204)
 
 
@@ -488,7 +502,7 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
             "color_primaries": meta.get("color_primaries"),
             "color_transfer": meta.get("color_transfer"),
             "obs_key": obs_object_key,
-            "preview_url": sign_url_only(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload) or "",
+            "preview_url": sign_url_only(obs_object_key, settings.preview_url_ttl_seconds, bucket=settings.obs_bucket_upload) or "",
         }
         _remember(upload_records, upload_id, media_info)
         session["media"] = media_info
@@ -943,7 +957,7 @@ def uploaded_content(upload_id: str, request: Request) -> Response:
     obs_object_key = record.get("obs_key", "")
     if not obs_object_key:
         raise HTTPException(status_code=404, detail="OBS 对象键缺失。")
-    url = sign_url_only(obs_object_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_upload)
+    url = sign_url_only(obs_object_key, settings.preview_url_ttl_seconds, bucket=settings.obs_bucket_upload)
     if not url:
         raise HTTPException(status_code=502, detail="生成 OBS 下载链接失败。")
     return JSONResponse(content={"preview_url": url})
@@ -1009,7 +1023,7 @@ async def create_local_plan(
         media=media,
         note=(
             "视频已上传至 OBS；点击「开始转码」后服务端 FFmpeg 将从 OBS 拉取源文件，"
-            "执行转码、水印与截帧，结果传回 OBS 并生成短时有效的下载链接（默认 10 分钟）。"
+            "执行转码、水印与截帧，结果传回 OBS 并生成 1 小时有效的下载链接。"
         ),
         plan_download_url=_download_url(f"/api/plans/{plan_id}/plan"),
     )

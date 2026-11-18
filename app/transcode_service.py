@@ -890,6 +890,22 @@ def _extract_thumbnails(
         else:
             print(f"[Frames]   jxl FAILED: {err[:120]}")
 
+        # 1b) AVIF 预览帧（批量模式原本只有 JXL；补 AVIF 提升可打开性，数量受预览上限约束）
+        avif_pattern = str(output_dir / "frame_%05d.avif")
+        avif_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
+                     "-f", "image2", "-frames:v", str(FRAME_PREVIEW_LIMIT),
+                     "-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
+                     "-pix_fmt", "yuv420p10le",
+                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+                     "-color_range", "tv", "-y", avif_pattern]
+        ok, err = _run_ffmpeg(avif_args, timeout=180)
+        if ok:
+            gen = sorted(output_dir.glob("frame_*.avif"))
+            frames.extend(gen)
+            print(f"[Frames]   avif(preview): {len(gen)} files")
+        else:
+            print(f"[Frames]   avif FAILED: {err[:120]}")
+
         # 2) SDR JPEG 兜底（一次 tone map；只生成前 N 帧，用于预览回退）
         jpg_vf = ((fps_filter + ",") if fps_filter else "") + _shot_vf(cm, True, ml)
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
@@ -980,6 +996,9 @@ def transcode(
         "frames": [],
         "frames_zip_url": "",
         "frames_zip_key": "",
+        # 产物清单：主视频之外的全部可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
+        "artifacts": [],
+        "frames_capped": False,
         "error": None,
     }
 
@@ -1106,6 +1125,7 @@ def transcode(
 
         # ── 媒体片段操作（裁剪 / 高光）：作为主输出，跳过常规转码 ──
         media_op = None
+        highlight_files: list[tuple[Path, dict]] = []
         if clip_step:
             cp = clip_step.get("params", {})
             s = float(cp.get("start", 0) or 0)
@@ -1146,12 +1166,24 @@ def transcode(
                 from .llm import request_vision_highlights
                 hls, herr = request_vision_highlights(frames_b64, settings, instruction)
                 if hls:
-                    best = hls[0]
-                    bs = max(0.0, float(best["start"])); be = min(total_d, float(best["end"]))
-                    if be > bs:
-                        media_op = ("clip", {"start": bs, "end": be, "precise": False})
-                        result["highlight"] = best
-                        result["clip_range"] = {"start": bs, "end": be}
+                    # 多段高光全部保留：第一段作为主输出，其余段进入 artifacts
+                    segs: list[dict] = []
+                    for h in hls[:3]:
+                        bs = max(0.0, float(h["start"])); be = min(total_d, float(h["end"]))
+                        if be > bs:
+                            segs.append({"start": bs, "end": be, "reason": h.get("reason", "")})
+                    if segs:
+                        media_op = ("clip", {"start": segs[0]["start"], "end": segs[0]["end"], "precise": False})
+                        result["highlight"] = segs[0]
+                        result["clip_range"] = {"start": segs[0]["start"], "end": segs[0]["end"]}
+                        result["highlight_segments"] = segs
+                        for idx, seg in enumerate(segs[1:], start=2):
+                            seg_path = tmp / "output" / f"{stem}_highlight_{idx}.mp4"
+                            seg_path.parent.mkdir(parents=True, exist_ok=True)
+                            ci = clip_video(source_path, seg_path, seg["start"], end=seg["end"],
+                                            precise=False, is_hdr=is_hdr, color_meta=meta)
+                            if "error" not in ci and seg_path.exists():
+                                highlight_files.append((seg_path, seg))
                     else:
                         result["warnings"] = result.get("warnings", []) + [f"高光时间窗无效: {herr}"]
                 else:
@@ -1164,9 +1196,12 @@ def transcode(
         if media_op:
             needs_video_encode = True  # 让输出走编码/上传分支，但下方用 clip 替代常规 ffmpeg
         # 图片/动图生成（视频源 → GIF / 逐帧 ZIP / 首帧缩放图）
+        # 与转码/水印不再互斥：产物各自独立，统一进入 result["artifacts"]。
         media_artifact = None
-        if (gif_step or frames_step or resize_step) and not (watermark_step or transcode_step):
-            needs_video_encode = True
+        artifact_path: Path | None = None
+        artifact_filename = ""
+        artifact_size_mb = 0.0
+        if gif_step or frames_step or resize_step:
             out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
             if gif_step:
                 gp = gif_step.get("params", {})
@@ -1231,6 +1266,12 @@ def transcode(
                                             "-frames:v", "1", "-vf", frame_vf,
                                             str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
                         frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
+                # 完整模式的截断必须显式告知，避免用户误以为拿到了全片每一帧
+                if frames_mode == "complete" and len({f.stem for f in frame_files}) >= FRAME_HARD_LIMIT:
+                    result["frames_capped"] = True
+                    result["warnings"] = result.get("warnings", []) + [
+                        f"完整逐帧已按 {FRAME_HARD_LIMIT} 帧上限截断，可分批导出。"
+                    ]
                 # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
                 if not frame_files:
                     result["status"] = "failed"
@@ -1280,12 +1321,14 @@ def transcode(
                 if "error" in ri:
                     result["status"] = "failed"; result["error"] = ri["error"]; return result
                 media_artifact = "resize"
-            output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 3)
+            artifact_path = output_path
+            artifact_filename = output_filename
+            artifact_size_mb = round(output_path.stat().st_size / 1024 / 1024, 3)
             frames_source = source_path
             result["media_artifact"] = media_artifact
             report(70, f"{media_artifact} 生成完成")
 
-        if media_op and needs_video_encode and not (watermark_step or transcode_step) and not media_artifact:
+        if media_op and needs_video_encode and not (watermark_step or transcode_step):
             # 无常规转码需求：直接裁剪生成主输出
             output_filename = f"{stem}_clip.mp4"
             output_path = tmp / "output" / output_filename
@@ -1299,7 +1342,7 @@ def transcode(
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = output_path  # 从裁剪结果截帧
             report(70, "片段裁剪完成")
-        elif needs_video_encode and not media_artifact:
+        elif needs_video_encode:
             suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
             output_filename = f"{stem}{suffix}.mp4"
             output_path = tmp / "output" / output_filename
@@ -1344,7 +1387,7 @@ def transcode(
                 return result
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
-        elif not media_artifact:
+        else:
             output_filename = Path(filename).name
             output_path = source_path
             output_size_mb = round(source_size_mb, 2)
@@ -1370,6 +1413,11 @@ def transcode(
             )
             # 帧数 = 去重后的帧号数量（count 模式 HDR 有 avif+jxl 同 stem；bulk 模式仅一个后缀）
             screenshot_count = len({f.stem for f in frames})
+            if shot_mode == "complete" and screenshot_count >= FRAME_HARD_LIMIT:
+                result["frames_capped"] = True
+                result["warnings"] = result.get("warnings", []) + [
+                    f"完整逐帧已按 {FRAME_HARD_LIMIT} 帧上限截断，可分批导出。"
+                ]
             print(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             report(86, "截取封面")
 
@@ -1436,6 +1484,44 @@ def transcode(
                 return result
         else:
             output_key = source_key
+
+        # 5b. 上传其余产物并生成签名链接（不再只有主视频一个出口）
+        def _register_artifact(kind: str, path: Path, filename: str, extra: dict | None = None) -> None:
+            key = obs_key(upload_id, filename, "output")
+            if not upload_to_obs(path, key, bucket=settings.obs_bucket_done):
+                result["warnings"] = result.get("warnings", []) + [f"{kind} 产物上传 OBS 失败：{filename}"]
+                return
+            url = sign_url_autodelete(key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
+            if not url:
+                return
+            item = {
+                "kind": kind,
+                "filename": filename,
+                "obs_key": key,
+                "download_url": url,
+                "size_mb": round(path.stat().st_size / 1024 / 1024, 3),
+            }
+            if extra:
+                item.update(extra)
+            result["artifacts"].append(item)
+
+        if media_artifact and artifact_path is not None and artifact_path.exists():
+            _register_artifact(media_artifact, artifact_path, artifact_filename)
+            if media_artifact == "frames" and result["artifacts"]:
+                result["frames_zip_url"] = result["artifacts"][-1]["download_url"]
+                result["frames_zip_key"] = result["artifacts"][-1]["obs_key"]
+
+        for seg_path, seg in highlight_files:
+            _register_artifact("highlight", seg_path, seg_path.name,
+                               {"start": seg["start"], "end": seg["end"], "reason": seg.get("reason", "")})
+
+        # 处理报告：把 result 写成可下载的 JSON（主下载链接在下一步生成，这里先留空）
+        report_path = tmp / "output" / f"{stem}_report.json"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_payload = {k: v for k, v in result.items() if k != "error"}
+        report_payload["download_url"] = ""
+        report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _register_artifact("report", report_path, report_path.name)
 
         report(96, "上传结果到 OBS")
         # 6. 生成短时签名下载 URL；过期后自动删除成品与源文件

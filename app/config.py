@@ -214,9 +214,13 @@ class Settings:
     obs_bucket_done: str = field(
         default_factory=lambda: (os.getenv("OBS_BUCKET_DONE") or os.getenv("OBS_BUCKET", "")).strip()
     )
-    # 短时签名链接有效期（秒）；过期后若开启自动删除则立即删除对应对象
+    # 短时签名链接有效期（秒）：成品 1 小时（与 terms/privacy 一致）；过期后若开启自动删除则立即删除对应对象
     signed_url_ttl_seconds: int = field(
-        default_factory=lambda: max(60, min(86400, _env_int("SIGNED_URL_TTL_SECONDS", 600)))
+        default_factory=lambda: max(60, min(86400, _env_int("SIGNED_URL_TTL_SECONDS", 3600)))
+    )
+    # 源文件预览链接有效期（秒）：协议承诺「预览 10 分钟」，与成品分开配置
+    preview_url_ttl_seconds: int = field(
+        default_factory=lambda: max(60, min(86400, _env_int("PREVIEW_URL_TTL_SECONDS", 600)))
     )
     auto_delete_after_expiry: bool = field(
         default_factory=lambda: os.getenv("AUTO_DELETE_AFTER_EXPIRY", "1").strip().lower()

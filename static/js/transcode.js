@@ -406,6 +406,39 @@ export async function runTranscode() {
     // 下载按钮文案
     if (dom.downloadOutputText) dom.downloadOutputText.textContent = opMeta.dlText;
 
+    // 产物清单：主视频之外的可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
+    const artifactBox = document.getElementById("artifactLinks");
+    if (artifactBox) {
+      artifactBox.replaceChildren();
+      const artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
+      const seen = new Set();
+      const labelMap = {
+        frames: "下载逐帧 ZIP",
+        gif: "下载 GIF",
+        resize: "下载缩放图",
+        report: "下载处理报告",
+      };
+      artifacts.forEach((a) => {
+        if (!a || !a.download_url || seen.has(a.download_url) || a.download_url === downloadUrl) return;
+        seen.add(a.download_url);
+        const link = document.createElement("a");
+        link.className = "download-button";
+        link.href = a.download_url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.setAttribute("download", a.filename || "artifact");
+        link.textContent = a.kind === "highlight" && typeof a.start === "number"
+          ? `下载高光 ${a.start.toFixed(1)}–${(a.end || 0).toFixed(1)}s`
+          : (labelMap[a.kind] || `下载 ${a.filename || "产物"}`);
+        artifactBox.append(link);
+      });
+      if (result.frames_capped) {
+        const note = document.createElement("small");
+        note.textContent = "完整逐帧已达 300 帧上限，可分批导出。";
+        artifactBox.append(note);
+      }
+    }
+
     // 预览：视频类型用 video 标签，图片类型用 img
     if (downloadUrl) {
       if (isGif || isResize) {
