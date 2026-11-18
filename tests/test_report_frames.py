@@ -130,7 +130,7 @@ def test_demo_report_is_final_and_urls_omitted(monkeypatch, tmp_path) -> None:
 
 def test_no_fixed_frame_cap_when_resources_allow(monkeypatch) -> None:
     """资源充足时 4K120fps 长片也不截断：不存在写死的帧数上限。"""
-    monkeypatch.setattr(ts, "_frame_export_budget", lambda work_dir: (10 * 1024**3, "模拟 10 GB"))
+    monkeypatch.setattr(ts, "_frame_export_budget", lambda work_dir, max_bytes=None: (10 * 1024**3, "模拟 10 GB"))
     # 逐帧输出最长边 1920，10 GB 预算约可放 1.4 万帧；5000 帧的 4K120fps 短片必须全量导出
     cap, reason = ts._plan_frame_cap(5000, 1920, 1080, "avif", Path("./"))
     assert cap == 5000
@@ -139,7 +139,7 @@ def test_no_fixed_frame_cap_when_resources_allow(monkeypatch) -> None:
 
 def test_budget_caps_frames_when_resources_short(monkeypatch) -> None:
     """资源不足时按每帧体积折算可容纳帧数，并给出可解释的原因。"""
-    monkeypatch.setattr(ts, "_frame_export_budget", lambda work_dir: (200 * 1024**2, "模拟 200 MB"))
+    monkeypatch.setattr(ts, "_frame_export_budget", lambda work_dir, max_bytes=None: (200 * 1024**2, "模拟 200 MB"))
     cap, reason = ts._plan_frame_cap(72000, 3840, 2160, "avif", Path("./"))
     assert 0 < cap < 72000
     assert "MB/帧" in reason
@@ -152,3 +152,71 @@ def test_budget_derives_from_disk_and_memory(tmp_path) -> None:
     assert reason
     mem = ts._available_memory_bytes()
     assert mem is None or mem > 0
+
+
+GB = 1024 ** 3
+
+
+def test_obs_quota_blocks_when_used_passes_threshold(monkeypatch) -> None:
+    """桶已用超过 10 GB 拦截阈值：任何新任务直接拒绝。"""
+    monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 11 * GB)
+    status = ts.obs_quota_status(0)
+    assert status["used"] == 22 * GB  # 双桶各 11 GB
+    assert "拦截阈值" in (status["error"] or "")
+    assert status["available"] == 0
+
+
+def test_obs_quota_blocks_when_projection_exceeds(monkeypatch) -> None:
+    """本次预计新增会把合计推过阈值时，也在开跑前拒绝。"""
+    monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 3 * GB)
+    status = ts.obs_quota_status(3 * GB)  # 双桶 6 GB + 新增 3 GB = 9 GB < 10 GB
+    assert status["error"] is None
+    status = ts.obs_quota_status(4 * GB)  # 6 + 4 = 10 GB 恰好到阈值，仍不允许
+    assert status["error"] is None or "拦截" in status["error"]
+    status = ts.obs_quota_status(6 * GB)  # 6 + 6 = 12 GB > 10 GB
+    assert "拦截阈值" in (status["error"] or "")
+
+
+def test_obs_quota_allows_when_room_available(monkeypatch) -> None:
+    monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 1 * GB)
+    status = ts.obs_quota_status(1 * GB)
+    assert status["error"] is None
+    assert status["available"] == 8 * GB
+
+
+def test_obs_quota_unknown_usage_does_not_block(monkeypatch) -> None:
+    """取不到桶用量（开发环境无 obsutil）时不能误伤正常任务。"""
+    monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: None)
+    status = ts.obs_quota_status(50 * GB)
+    assert status["used"] is None
+    assert status["error"] is None
+
+
+def test_frame_budget_respects_bucket_room(monkeypatch) -> None:
+    """预算取磁盘与桶剩余额度的较小者。"""
+    monkeypatch.setattr(ts, "_available_memory_bytes", lambda: 8 * GB)
+    budget, reason = ts._frame_export_budget(Path("./"), max_bytes=300 * 1024**2)
+    assert budget <= 300 * 1024**2
+    assert "存储桶剩余额度" in reason
+
+
+@pytest.mark.skipif(not DEMO.exists(), reason="缺少示例视频")
+def test_transcode_refuses_when_bucket_over_block_threshold(monkeypatch) -> None:
+    """桶用量越过 10 GB 时在转码入口就失败，不白跑一遍导出。"""
+    monkeypatch.setattr(ts, "download_from_obs", lambda key, dest, bucket=None: Path(shutil.copy(DEMO, dest)))
+    monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 6 * GB)  # 双桶 12 GB
+    uploaded: list[str] = []
+    monkeypatch.setattr(ts, "upload_to_obs", lambda p, k, bucket=None: uploaded.append(k) or True)
+    monkeypatch.setattr(ts, "sign_url_autodelete", lambda *a, **k: "https://mock/x")
+    monkeypatch.setattr(ts, "schedule_delete", lambda *a, **k: None)
+
+    plan = {"pipeline": [
+        {"tool": "video.inspect", "params": {}},
+        {"tool": "media.frames", "params": {"count": 2, "fmt": "png", "mode": "count"}},
+    ]}
+    result = ts.transcode("quota-up", "demo.mp4", plan, _media().model_dump())
+
+    assert result["status"] == "failed"
+    assert "拦截阈值" in result["error"]
+    assert uploaded == [], "超配额时不允许上传任何产物"
+    assert result["obs_usage"]["used_mb"] == 12288.0

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import os
+import re
 import subprocess
 import threading
 import time
@@ -155,6 +156,83 @@ def delete_from_obs(obs_object_key: str, bucket: str | None = None) -> bool:
         return True
     print(f"[OBS] delete failed {obs_uri}: {(result.stderr or '')[:150]}")
     return False
+
+
+_SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+_SIZE_RE = re.compile(r"([\d.]+)\s*(B|KB|MB|GB|TB)", re.IGNORECASE)
+
+
+def _parse_obs_total_size(text: str) -> int | None:
+    """从 obsutil du 输出里取"总大小"（中英文两种输出都兼容）。"""
+    for line in text.splitlines():
+        low = line.lower()
+        if "total" not in low and "总大小" not in line and "合计" not in line:
+            continue
+        m = _SIZE_RE.search(line)
+        if m:
+            return int(float(m.group(1)) * _SIZE_UNITS[m.group(2).upper()])
+    return None
+
+
+def _sum_obs_listing_sizes(stdout: str) -> int | None:
+    """回退方案：ls -s 每行带对象大小，逐行累加。"""
+    total = 0
+    seen = False
+    for line in stdout.splitlines():
+        if not line.strip().startswith("obs://"):
+            continue
+        m = _SIZE_RE.search(line)
+        if m:
+            total += int(float(m.group(1)) * _SIZE_UNITS[m.group(2).upper()])
+            seen = True
+    return total if seen else None
+
+
+_usage_cache: dict[str, tuple[float, int | None]] = {}
+_usage_cache_lock = threading.Lock()
+_USAGE_TTL_SECONDS = 30
+
+
+def bucket_usage_bytes(bucket: str | None = None) -> int | None:
+    """统计单个桶的已用字节数；取不到返回 None（调用方不得当成 0）。
+
+    优先 obsutil du；不同版本输出差异较大时回退 ls -s 逐条累加。
+    结果缓存 30 秒：配额闸每次请求都会查，不能让 du 变成新瓶颈。
+    """
+    bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
+    if not bucket:
+        return None
+    now = time.time()
+    with _usage_cache_lock:
+        cached = _usage_cache.get(bucket)
+    if cached and now - cached[0] < _USAGE_TTL_SECONDS:
+        return cached[1]
+    value = _probe_bucket_usage(bucket)
+    with _usage_cache_lock:
+        _usage_cache[bucket] = (now, value)
+    return value
+
+
+def _probe_bucket_usage(bucket: str) -> int | None:
+    try:
+        result = _obsutil("du", f"obs://{bucket}", timeout=90)
+        text = (result.stdout or "") + "\n" + (result.stderr or "")
+        if result.returncode == 0:
+            total = _parse_obs_total_size(text)
+            if total is not None:
+                return total
+        fallback = _obsutil("ls", f"obs://{bucket}", "-s", timeout=120)
+        if fallback.returncode != 0:
+            print(f"[OBS] usage probe failed for {bucket}: {(fallback.stderr or '')[:160]}")
+            return None
+        total = _sum_obs_listing_sizes(fallback.stdout or "")
+        if total is None:
+            print(f"[OBS] usage parse failed for {bucket}")
+        return total
+    except (OSError, subprocess.SubprocessError) as exc:
+        # obsutil 缺失/超时只应让配额闸失效，绝不能把请求打成 500
+        print(f"[OBS] usage probe unavailable for {bucket}: {exc}")
+        return None
 
 
 def list_objects(prefix: str = "", bucket: str | None = None) -> list[str]:

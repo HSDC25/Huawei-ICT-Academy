@@ -219,6 +219,14 @@ class Settings:
     obs_bucket_done: str = field(
         default_factory=lambda: (os.getenv("OBS_BUCKET_DONE") or os.getenv("OBS_BUCKET", "")).strip()
     )
+    # 存储桶容量与拦截阈值：桶总容量 20 GB，累计占用超过 10 GB 就拒绝新任务。
+    # 说明：双桶（上传桶 + 成品桶）合计计算；两值都可按实际套餐调整。
+    obs_quota_mb: int = field(
+        default_factory=lambda: max(1024, _env_int("OBS_QUOTA_MB", 20480))
+    )
+    obs_block_mb: int = field(
+        default_factory=lambda: max(1, _env_int("OBS_BLOCK_MB", 10240))
+    )
     # 短时签名链接有效期（秒）：成品 1 小时（与 terms/privacy 一致）；过期后若开启自动删除则立即删除对应对象
     signed_url_ttl_seconds: int = field(
         default_factory=lambda: max(60, min(86400, _env_int("SIGNED_URL_TTL_SECONDS", 3600)))

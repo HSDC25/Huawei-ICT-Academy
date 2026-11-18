@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
-from .obs import download_from_obs, sign_url, sign_url_autodelete, schedule_delete, upload_to_obs, obs_key
+from .obs import (
+    bucket_usage_bytes,
+    download_from_obs,
+    obs_key,
+    schedule_delete,
+    sign_url,
+    sign_url_autodelete,
+    upload_to_obs,
+)
 from .planner import plan_fingerprint
 
 
@@ -318,7 +326,7 @@ def _available_memory_bytes() -> int | None:
     return None
 
 
-def _frame_export_budget(work_dir: Path) -> tuple[int, str]:
+def _frame_export_budget(work_dir: Path, max_bytes: int | None = None) -> tuple[int, str]:
     """本次逐帧导出可用的字节预算与来源说明。
 
     逐帧是"边解码边落盘"的流式链路，真正的瓶颈是磁盘而不是内存，所以预算
@@ -333,12 +341,79 @@ def _frame_export_budget(work_dir: Path) -> tuple[int, str]:
     except OSError:
         disk_free = 0
     disk_part = int(disk_free * 0.6)
+    source = f"磁盘剩余约 {disk_part // 1024 // 1024} MB"
+    if max_bytes is not None:
+        # 存储桶剩余额度是硬约束：超过拦截阈值前就停下
+        if disk_part > max_bytes:
+            disk_part = int(max_bytes)
+            source = f"存储桶剩余额度约 {disk_part // 1024 // 1024} MB"
     mem = _available_memory_bytes()
     low_mem = 256 * 1024 * 1024
     if mem is not None and mem < low_mem:
         tight = min(disk_part, int(mem * 0.5))
         return max(0, tight), f"可用内存仅 {mem // 1024 // 1024} MB，预算已收缩"
-    return max(0, disk_part), f"磁盘剩余约 {disk_part // 1024 // 1024} MB"
+    return max(0, disk_part), source
+
+
+def _frame_bytes_estimate(width: int, height: int, fmt: str) -> int:
+    """单帧落盘大小的保守估计（含 10-bit / 压缩格式差异）。"""
+    per_px = _FRAME_BYTES_PER_PIXEL.get((fmt or "").lower(), 0.35)
+    w = max(1, int(width or 1920))
+    h = max(1, int(height or 1080))
+    return max(64 * 1024, int(w * h * per_px))
+
+
+def obs_quota_status(projected_bytes: int = 0) -> dict[str, Any]:
+    """存储桶配额快照：双桶合计用量、拦截阈值、剩余额度与拦截原因。
+
+    桶容量 20 GB / 拦截阈值 10 GB 来自 settings.obs_quota_mb / obs_block_mb。
+    取不到用量时 used=None 且不拦截（开发环境无 obsutil），并在日志中说明。
+    """
+    usages = [
+        used for used in (
+            bucket_usage_bytes(settings.obs_bucket_upload),
+            bucket_usage_bytes(settings.obs_bucket_done),
+        ) if used is not None
+    ]
+    block = max(1, settings.obs_block_mb) * 1024 * 1024
+    quota = max(1, settings.obs_quota_mb) * 1024 * 1024
+    if not usages:
+        print("[OBS] quota guard skipped: bucket usage unavailable")
+        return {
+            "used": None, "block": block, "quota": quota,
+            "available": None, "error": None,
+        }
+    used = sum(usages)
+    gb = 1024 ** 3
+    available = max(0, block - used)
+    error: str | None = None
+    if used >= block:
+        error = (
+            f"存储桶已用 {used / gb:.1f} GB，超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值，"
+            "请先清理过期产物再提交。"
+        )
+    elif used + max(0, projected_bytes) > quota:
+        error = (
+            f"存储桶容量不足：已用 {used / gb:.1f} GB，本次预计新增 "
+            f"{projected_bytes / gb:.1f} GB，超过 {settings.obs_quota_mb / 1024:.0f} GB 总容量。"
+        )
+    elif used + max(0, projected_bytes) > block:
+        error = (
+            f"本次预计新增 {projected_bytes / 1024 / 1024:.0f} MB，"
+            f"存储桶合计将达 {(used + projected_bytes) / gb:.1f} GB，"
+            f"超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值"
+            f"（桶容量 {settings.obs_quota_mb / 1024:.0f} GB）。"
+            "请降低分辨率 / 帧数，或先清理产物。"
+        )
+    return {
+        "used": used, "block": block, "quota": quota,
+        "available": available, "error": error,
+    }
+
+
+def obs_quota_error(projected_bytes: int = 0) -> str | None:
+    """兼容入口：只返回拦截文案。"""
+    return obs_quota_status(projected_bytes).get("error")
 
 
 def _plan_frame_cap(
@@ -347,13 +422,11 @@ def _plan_frame_cap(
     height: int,
     fmt: str,
     work_dir: Path,
+    max_bytes: int | None = None,
 ) -> tuple[int, str]:
     """按资源预算折算可导出的帧数；总帧数已知且预算足够时返回全片帧数。"""
-    budget, reason = _frame_export_budget(work_dir)
-    per_px = _FRAME_BYTES_PER_PIXEL.get((fmt or "").lower(), 0.35)
-    w = max(1, int(width or 1920))
-    h = max(1, int(height or 1080))
-    frame_bytes = max(64 * 1024, int(w * h * per_px))
+    budget, reason = _frame_export_budget(work_dir, max_bytes=max_bytes)
+    frame_bytes = _frame_bytes_estimate(width, height, fmt)
     # 帧文件 + ZIP 同时存在，按 1.6 倍占用估算
     cap = max(1, int(budget // (frame_bytes * 1.6)))
     if total_frames and cap >= total_frames:
@@ -1229,6 +1302,34 @@ def transcode(
         else:
             print(f"[Transcode] SDR content (transfer={meta.get('color_transfer', 'unknown')})")
 
+        # 1b. 存储桶配额闸：桶容量 20 GB / 拦截阈值 10 GB（settings.obs_quota_mb / obs_block_mb）
+        # 整段逐帧会批量落盘再上传，必须先把"本次预计新增"算进去，超阈值直接拒绝，
+        # 避免白跑一遍导出再把成品桶撑爆。
+        frames_projection = 0
+        if frames_step and str(frames_step.get("params", {}).get("mode", "")) == "complete":
+            est_total = int(meta.get("total_frames") or 0) or int(
+                duration * float(meta.get("fps") or 30.0))
+            est_fmt = str(frames_step.get("params", {}).get("fmt", "png") or "png")
+            est_fmt = "avif" if est_fmt in ("hdr", "avif", "jxl", "hdr10") else est_fmt
+            src_w = max(1, int(width or 1920))
+            out_w = min(1920, src_w)
+            out_h = max(1, int(round((height or 1080) * out_w / src_w)))
+            frames_projection = int(
+                est_total * _frame_bytes_estimate(out_w, out_h, est_fmt) * 1.6)
+        quota = obs_quota_status(frames_projection)
+        result["obs_usage"] = {
+            "used_mb": round(quota["used"] / 1024 / 1024, 1) if quota["used"] is not None else None,
+            "block_mb": settings.obs_block_mb,
+            "quota_mb": settings.obs_quota_mb,
+            "projected_mb": round(frames_projection / 1024 / 1024, 1),
+        }
+        if quota.get("error"):
+            print(f"[OBS] quota blocked: {quota['error']}")
+            result["status"] = "failed"
+            result["error"] = quota["error"]
+            return result
+        quota_available = quota.get("available")
+
         # 2. 生成水印素材（如有）
         #    style=text（默认）——透明底中文字 PNG；滚动文字走 drawtext
         #    style=image       ——用户上传的图片素材（从 OBS 下载）
@@ -1421,7 +1522,7 @@ def transcode(
                     frame_cap, cap_reason = _plan_frame_cap(
                         total_frames, out_w, out_h,
                         "avif" if want_hdr_frames else (fmt if fmt in ("png", "jpg", "jpeg") else "png"),
-                        out_dir)
+                        out_dir, max_bytes=quota_available)
                     result["frame_budget"] = cap_reason
                     print(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
                 if source_path.suffix.lower() == ".gif":
@@ -1637,7 +1738,8 @@ def transcode(
                 out_h = max(1, int(round((height or 1080) * out_w / src_w)))
                 shot_cap, shot_cap_reason = _plan_frame_cap(
                     shot_total, out_w, out_h,
-                    "avif" if want_hdr else "jpg", frames_dir)
+                    "avif" if want_hdr else "jpg", frames_dir,
+                    max_bytes=quota_available)
                 result["frame_budget"] = shot_cap_reason
             frames = _extract_thumbnails(
                 frames_source, frames_dir, shot_count, duration,

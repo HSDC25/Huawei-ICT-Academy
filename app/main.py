@@ -63,7 +63,15 @@ from .security import (
     verify_scoped_token,
 )
 from .store import UploadStore, probe_video
-from .transcode_service import build_gif, clip_video, extract_gif_frames, probe_metadata, resize_image, transcode
+from .transcode_service import (
+    build_gif,
+    clip_video,
+    extract_gif_frames,
+    obs_quota_error,
+    probe_metadata,
+    resize_image,
+    transcode,
+)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
@@ -1171,6 +1179,11 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         plan = normalized.model_dump()
     except Exception as _e:
         raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}")
+
+    # 存储桶配额闸（桶容量 20 GB / 拦截阈值 10 GB）：超阈值直接 507，不排队白跑
+    quota_err = obs_quota_error(int(float(record.get("size_mb") or 0) * 1024 * 1024))
+    if quota_err:
+        raise HTTPException(status_code=507, detail=quota_err)
 
     fingerprint = _idempotency_fingerprint(request, upload_id, plan)
     replay: dict | None = None
