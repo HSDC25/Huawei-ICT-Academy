@@ -403,3 +403,31 @@
     color: #222;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Accessibility（WCAG 2.2 AA）
+   --------------------------------------------------------------------------- */
+:where(a, button, input, select):focus-visible {
+  outline: 2px solid var(--acid);
+  outline-offset: 2px;
+}
+
+.legal-footer-links a {
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.legal-table th {
+  background: rgba(var(--acid-rgb), 0.06);
+}
+
+@media (max-width: 590px) {
+  .theme-swatch {
+    width: 24px;
+    height: 24px;
+  }
+  .legal-nav {
+    gap: 10px;
+  }
+}

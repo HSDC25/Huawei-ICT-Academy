@@ -40,6 +40,8 @@
   --muted-strong: #c3c8ba;
   --line: rgba(242, 241, 233, 0.12);
   --line-strong: rgba(242, 241, 233, 0.22);
+  /* 表单/按钮等可交互控件的描边：≥3:1（WCAG 2.2 SC 1.4.11） */
+  --control-line: #96968f;
   --acid: #d9ff63;
   --acid-rgb: 217, 255, 99;
   --acid-soft: rgba(var(--acid-rgb), 0.14);
@@ -76,6 +78,7 @@
   --muted-strong: #454c40;
   --line: rgba(32, 36, 31, 0.14);
   --line-strong: rgba(32, 36, 31, 0.24);
+  --control-line: #75766f;
   --acid: #3555e8;
   --acid-rgb: 53, 85, 232;
   --acid-deep: #2a46c8;
@@ -102,6 +105,7 @@
   --muted-strong: #b3c9c2;
   --line: rgba(237, 245, 241, 0.13);
   --line-strong: rgba(237, 245, 241, 0.23);
+  --control-line: #919b9a;
   --acid: #57d8c4;
   --acid-rgb: 87, 216, 196;
   --acid-deep: #3eb8a6;
@@ -430,10 +434,11 @@ summary:focus-visible {
   display: inline-flex;
   align-items: center;
   padding: 6px 12px;
-  border: 1px solid rgba(var(--acid-rgb), 0.35);
+  border: 1px solid rgba(var(--acid-rgb), 0.45);
   border-radius: 999px;
   background: var(--acid-soft);
-  color: var(--acid);
+  /* acid 在浅色主题下只有 4.2:1，改用更深一档，三套主题均 ≥4.5 */
+  color: var(--acid-deep);
   font-family: var(--font-mono);
   font-size: 12px;
   letter-spacing: 0.08em;
@@ -722,7 +727,7 @@ main {
 }
 
 .prompt-shell textarea::placeholder {
-  color: #72796c;
+  color: var(--muted-strong);
 }
 
 .prompt-meta {
@@ -1523,10 +1528,11 @@ main {
   top: 8px;
   left: 8px;
   padding: 3px 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.5);
-  color: var(--paper-dim);
+  /* 该标签始终压在视频封面上，底色固定深色，文字必须固定浅色（0.72 保证 ≥4.5:1） */
+  background: rgba(0, 0, 0, 0.72);
+  color: #f6f5ef;
   font-family: var(--font-mono);
   font-size: 12px;
   letter-spacing: 0.05em;
@@ -3006,7 +3012,7 @@ main {
   background: #e9e5da;
 }
 :root[data-theme="porcelain"] .prompt-shell textarea::placeholder {
-  color: #9ba395;
+  color: var(--muted-strong);
 }
 :root[data-theme="porcelain"] .transcode-panel {
   background: rgba(32, 36, 31, 0.03);
@@ -3156,3 +3162,154 @@ main {
   transform: rotate(180deg);
 }
 .file-retry .hmos { width: 1.3em; height: 1.3em; }
+
+/* ---------------------------------------------------------------------------
+   Accessibility（WCAG 2.2 AA）
+   - 1.4.3 / 1.4.11：正文 4.5:1，控件描边与焦点环 3:1
+   - 2.4.7 / 2.4.11：统一 focus-visible 环，键盘可见
+   - 2.5.8：指针目标 ≥24×24 CSS px
+   --------------------------------------------------------------------------- */
+button.download-button,
+.download-button,
+button,
+input,
+textarea,
+select,
+[role="button"] {
+  border-color: var(--control-line);
+}
+
+textarea::placeholder,
+input::placeholder {
+  color: var(--muted-strong);
+  opacity: 1;
+}
+
+:where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--acid);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.theme-swatch {
+  width: 24px;
+  height: 24px;
+}
+
+.theme-switcher {
+  gap: 6px;
+}
+
+/* 页脚法务链接属于独立链接，补齐 24px 最小点击高度 */
+.footer-legal a,
+.footer-links a {
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(a, button, input, textarea, select) {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* 原生口令弹窗（替代 window.prompt） */
+.access-dialog {
+  border: 1px solid var(--control-line);
+  border-radius: 18px;
+  padding: 0;
+  max-width: min(92vw, 420px);
+  background: var(--panel-solid);
+  color: var(--paper);
+  box-shadow: var(--shadow);
+}
+
+.access-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.access-dialog-form {
+  display: grid;
+  gap: 10px;
+  padding: 22px;
+}
+
+.access-dialog h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.access-dialog p {
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: 15px;
+}
+
+.access-dialog label {
+  font-size: 15px;
+  color: var(--paper-dim);
+}
+
+.access-dialog input {
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--ink-soft);
+  color: var(--paper);
+  font: inherit;
+}
+
+.access-dialog .access-error {
+  color: var(--coral);
+  font-size: 14px;
+}
+
+.access-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.access-actions button {
+  min-height: 44px;
+  padding: 0 18px;
+}
+
+/* 对话框底色比页面亮，按钮文字用 --paper 才能保证 4.5:1 */
+.access-dialog .download-button {
+  color: var(--paper);
+}
+
+/* 移动端排版（≤590px）：正文提一档字号与行距，避免长文在窄屏上过密 */
+@media (max-width: 590px) {
+  body {
+    font-size: 16px;
+  }
+  .hero-lede {
+    font-size: 16px;
+    line-height: 1.7;
+  }
+  .hero h1 {
+    line-height: 1.06;
+  }
+  .how-section p,
+  .how-section li,
+  .result-section p {
+    font-size: 15px;
+    line-height: 1.72;
+  }
+  .drop-zone {
+    min-height: 132px;
+  }
+  /* 隐私说明属于必读信息，窄屏提到 13px 并放宽行距 */
+  .privacy-note {
+    font-size: 13px;
+    line-height: 1.65;
+  }
+}

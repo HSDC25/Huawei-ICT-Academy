@@ -7,8 +7,8 @@
   <meta name="theme-color" content="#0b0d0a">
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261118f"">
-  <script type="module" src="/static/app.js?v=20261118f"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261118l"">
+  <script type="module" src="/static/app.js?v=20261118g"></script>
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
@@ -451,24 +451,26 @@
       <a href="/minors.html">未成年人协议</a>
       <a href="/fonts.html">字体许可</a>
       <a href="/licenses.html">开源许可</a>
+      <a href="#" id="accessLink" role="button">访问口令</a>
       <span class="footer-legal-note">本站采用 HarmonyOS Sans SC 字体 · <a href="/fonts.html">查看声明</a> · 参赛 Demo · 非商用</span>
     </div>
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script>
-    // 捕获 ES module 加载错误
-    window.addEventListener("error", function(e) {
-      if (e.target && e.target.tagName === "SCRIPT") {
-        var d = document.createElement("div");
-        d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#c00;color:#fff;padding:12px;font:14px monospace;z-index:99999";
-        d.textContent = "JS 加载失败: " + (e.target.src || "unknown");
-        document.body.prepend(d);
-      }
-    }, true);
-    window.addEventListener("unhandledrejection", function(e) {
-      console.error("Unhandled rejection:", e.reason);
-    });
-  </script>
+  <script src="/static/js/boot-guard.js?v=20261118a" defer></script>
+
+  <dialog id="accessDialog" class="access-dialog" aria-labelledby="accessDialogTitle" aria-describedby="accessDialogDesc">
+    <form method="dialog" class="access-dialog-form">
+      <h2 id="accessDialogTitle">需要访问口令</h2>
+      <p id="accessDialogDesc">上传与转码需要访问口令，口令只保存在本标签页，关闭页面即失效。</p>
+      <label for="accessInput">访问口令</label>
+      <input id="accessInput" name="token" type="password" autocomplete="current-password" enterkeyhint="done" required>
+      <p class="access-error" id="accessError" role="alert" hidden>口令不能为空。</p>
+      <div class="access-actions">
+        <button type="submit" value="cancel" class="download-button">取消</button>
+        <button type="submit" value="ok" class="download-button">继续</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

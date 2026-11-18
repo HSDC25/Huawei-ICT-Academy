@@ -8,7 +8,8 @@ import {
   state,
   toast,
 } from "./core.js?v=20261118f";
-import { fetchJson } from "./api.js?v=20261118f";
+import { bindAccessTrigger } from "./access.js?v=20261118g";
+import { fetchJson } from "./api.js?v=20261118g";
 import { applyMedia, waitForMetadata } from "./media.js?v=20261118f";
 import { setupVideoPlayers } from "./player.js?v=20261118f";
 import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261118f";
@@ -478,17 +479,9 @@ async function init() {
     dom.systemStatus.textContent = "后端未连接";
   }
 
-  // 主动检查口令：如果没有 access token，提前提示用户输入
-  // 这样选文件上传时不会因为 401 失败
-  try {
-    const existing = window.sessionStorage.getItem(ACCESS_KEY);
-    if (!existing) {
-      const entered = window.prompt("请输入演示访问口令（上传和转码需要）");
-      if (entered && entered.trim()) {
-        window.sessionStorage.setItem(ACCESS_KEY, entered.trim());
-      }
-    }
-  } catch {}
+  // 口令改为按需触发：首屏不再弹窗（window.prompt 会阻塞且读屏不可用），
+  // 用户点「访问口令」或接口返回 401 时再打开可访问对话框（见 access.js）。
+  bindAccessTrigger("#accessLink");
 
   try {
     state.sample = await fetchJson("/api/media/sample");

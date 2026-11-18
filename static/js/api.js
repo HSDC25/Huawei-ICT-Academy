@@ -1,4 +1,5 @@
 import { ACCESS_KEY } from "./core.js?v=20261118f";
+import { requestAccessToken } from "./access.js?v=20261118a";
 
 async function requestJson(url, options = {}) {
   const headers = new Headers(options.headers || {});
@@ -22,13 +23,8 @@ export async function fetchJson(url, options = {}) {
     } catch {
       // Private mode: prompt only for this request.
     }
-    const entered = window.prompt("请输入演示访问口令");
-    if (entered && entered.trim()) {
-      try {
-        window.sessionStorage.setItem(ACCESS_KEY, entered.trim());
-      } catch {
-        // Keep the token only for the retry below.
-      }
+    const entered = await requestAccessToken("上传与转码需要访问口令，输入后仅保存在本标签页。");
+    if (entered) {
       return fetchJson(url, { ...fetchOptions, _accessRetry: true });
     }
   }
