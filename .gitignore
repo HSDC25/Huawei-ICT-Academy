@@ -71,3 +71,7 @@ Thumbs.db
 
 # 内部材料（计划书/分析/草稿）—— 本地留存，不入库，开源前不含
 /docs/internal/
+
+# 本地 agent 运行时数据
+.opencode/
+
