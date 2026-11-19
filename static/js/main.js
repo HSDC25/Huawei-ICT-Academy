@@ -7,13 +7,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261118r";
-import { bindAccessTrigger } from "./access.js?v=20261118g";
-import { fetchJson } from "./api.js?v=20261118g";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261118f";
-import { setupVideoPlayers } from "./player.js?v=20261118f";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261118p";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261118f";
+} from "./core.js?v=20261118s";
+import { bindAccessTrigger } from "./access.js?v=20261118s";
+import { fetchJson } from "./api.js?v=20261118s";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261118s";
+import { setupVideoPlayers } from "./player.js?v=20261118s";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261118s";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261118s";
 
 function setButtonLoading(loading) {
   state.busy = loading;

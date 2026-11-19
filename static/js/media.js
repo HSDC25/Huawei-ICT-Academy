@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261118f";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261118s";
 
 export function applyMedia(media) {
   if (!media) return;
