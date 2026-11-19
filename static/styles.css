@@ -10,14 +10,25 @@
 .hmos {
   width: 1.15em;
   height: 1.15em;
-  vertical-align: -0.2em;
+  display: inline-block;
+  vertical-align: -0.16em;
+  /* SVG 内为 currentColor（img 中解析为黑色），深色主题反相成浅色 */
   filter: invert(1) brightness(0.88);
   opacity: 0.9;
   pointer-events: none;
+  flex: 0 0 auto;
 }
 .hmos[src*="check"] { filter: invert(1) brightness(1.2); }
+
+/* 浅色主题：不反相，图标保持深色（黑 on 白 ≈ 12:1），避免"白图标贴白底" */
+:root[data-theme="porcelain"] .hmos,
+:root[data-theme="porcelain"] .hmos[src*="check"],
+:root[data-theme="porcelain"] .report-check .hmos {
+  filter: none;
+  opacity: 0.82;
+}
 .drop-action .hmos { width: 2em; height: 2em; opacity: 0.7; }
-.file-remove .hmos { width: 1.4em; height: 1.4em; }
+.file-remove .hmos, .file-retry .hmos { width: 16px; height: 16px; }
 .run-arrow .hmos { width: 1.3em; height: 1.3em; }
 .report-check .hmos { width: 1.2em; height: 1.2em; filter: invert(1) brightness(1.3); }
 @font-face {
@@ -50,6 +61,7 @@
   --acid-deep: #b9df47;
   --coral: #ff7650;
   --coral-soft: rgba(255, 118, 80, 0.14);
+  --warn: #f0b64a;
   --blue: #a8b9ff;
   --font-sans: "HarmonyOS Sans SC Web", "HarmonyOS Sans SC", "HarmonyOS Sans", "Aptos", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-serif: "HarmonyOS Sans SC Web", "HarmonyOS Sans SC", "Aptos", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -84,6 +96,8 @@
   --acid-deep: #2a46c8;
   --coral: #b54f2c;
   --coral-soft: rgba(181, 79, 44, 0.12);
+  /* 浅色主题下 #e8a730 对白底仅 2.1:1，改用深琥珀保证 ≥3:1 */
+  --warn: #8a5300;
   --glow-a: rgba(73, 107, 254, 0.1);
   --glow-b: rgba(217, 107, 67, 0.08);
   --player-fg: #20241f;
@@ -111,6 +125,7 @@
   --acid-deep: #3eb8a6;
   --coral: #ffb86b;
   --coral-soft: rgba(255, 184, 107, 0.13);
+  --warn: #f0b64a;
   --glow-a: rgba(20, 100, 95, 0.25);
   --glow-b: rgba(255, 184, 107, 0.08);
 }
@@ -905,6 +920,10 @@ main {
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
+  /* 与 .file-retry 保持一致：网格居中，两个圆环图标才在同一水平/垂直中线上 */
+  display: grid;
+  place-items: center;
+  padding: 0;
 }
 
 .run-button {
@@ -3160,13 +3179,14 @@ main {
   cursor: pointer;
   display: grid;
   place-items: center;
+  padding: 0;
   transition: background 0.2s, transform 0.2s;
 }
 .file-retry:hover {
   background: rgba(232, 167, 48, 0.12);
   transform: rotate(180deg);
 }
-.file-retry .hmos { width: 1.3em; height: 1.3em; }
+.file-retry .hmos { width: 16px; height: 16px; }
 
 /* ---------------------------------------------------------------------------
    Accessibility（WCAG 2.2 AA）

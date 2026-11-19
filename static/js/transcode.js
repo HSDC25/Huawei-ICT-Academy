@@ -432,14 +432,22 @@ export async function runTranscode() {
         link.target = "_blank";
         link.rel = "noopener";
         link.setAttribute("download", a.filename || "artifact");
-        link.textContent = a.kind === "highlight" && typeof a.start === "number"
+        const icon = document.createElement("img");
+        icon.className = "hmos";
+        icon.src = "/static/icons/download.svg?v=20261118f";
+        icon.alt = "";
+        link.append(icon);
+        const text = a.kind === "highlight" && typeof a.start === "number"
           ? `下载高光 ${a.start.toFixed(1)}–${(a.end || 0).toFixed(1)}s`
           : (labelMap[a.kind] || `下载 ${a.filename || "产物"}`);
+        link.append(document.createTextNode(" " + text));
         artifactBox.append(link);
       });
       if (result.frames_capped) {
         const note = document.createElement("small");
-        note.textContent = "完整逐帧已达 300 帧上限，可分批导出。";
+        // 上限由磁盘/内存预算动态决定，不再是固定 300 帧
+        const budget = result.frame_budget ? `（${result.frame_budget}）` : "";
+        note.textContent = `完整逐帧受资源预算限制${budget}，本次导出 ${result.screenshot_count || 0} 帧。`;
         artifactBox.append(note);
       }
     }
