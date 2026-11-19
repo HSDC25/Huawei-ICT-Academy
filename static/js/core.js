@@ -1,4 +1,5 @@
 export const state = {
+  composerState: "idle",
   file: null,
   objectUrl: null,
   uploadedMedia: null,

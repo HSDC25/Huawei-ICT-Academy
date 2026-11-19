@@ -3338,3 +3338,12 @@ input::placeholder {
     line-height: 1.65;
   }
 }
+
+/* 上传状态与主按钮联动：失败/上传中时按钮明确"不可用"，不再保持主行动色 */
+.run-button.is-blocked {
+  opacity: 0.55;
+  filter: saturate(0.6);
+}
+.run-button.is-blocked:disabled {
+  cursor: not-allowed;
+}

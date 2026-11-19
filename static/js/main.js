@@ -7,7 +7,7 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261118f";
+} from "./core.js?v=20261118r";
 import { bindAccessTrigger } from "./access.js?v=20261118g";
 import { fetchJson } from "./api.js?v=20261118g";
 import { applyMedia, waitForMetadata } from "./media.js?v=20261118f";
@@ -203,6 +203,53 @@ function promptWithWatermarkAsset(prompt) {
   return `${prompt} 图片水印素材 upload_id=${upload_id} filename=${filename}`;
 }
 
+
+// 上传卡片状态机：标题/提示/主按钮三者必须同时切换，避免"素材已就位 + 上传失败"并存
+const COMPOSER_STATES = {
+  idle: {
+    title: "拖入一段视频，或点击选择",
+    hint: "视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB",
+    label: "生成执行计划",
+    disabled: false,
+    retry: false,
+  },
+  uploading: {
+    title: "正在上传素材…",
+    hint: "上传完成前无法生成计划，请稍候",
+    label: "上传中…",
+    disabled: true,
+    retry: false,
+  },
+  uploaded: {
+    title: "素材已就位",
+    hint: "点击可替换；视频已上传至 OBS",
+    label: "生成执行计划",
+    disabled: false,
+    retry: false,
+  },
+  failed: {
+    title: "上传失败",
+    hint: "点右侧重试图标重新上传，或重新选择文件",
+    label: "上传失败，请先重试",
+    disabled: true,
+    retry: true,
+  },
+};
+
+function setComposerState(name) {
+  const conf = COMPOSER_STATES[name] || COMPOSER_STATES.idle;
+  state.composerState = name;
+  if (dom.dropTitle) dom.dropTitle.textContent = conf.title;
+  if (dom.dropHint) dom.dropHint.textContent = conf.hint;
+  if (dom.runLabel) dom.runLabel.textContent = conf.label;
+  if (dom.runButton) {
+    dom.runButton.disabled = conf.disabled;
+    dom.runButton.classList.toggle("is-blocked", conf.disabled);
+    dom.runButton.setAttribute("aria-disabled", String(conf.disabled));
+  }
+  if (dom.fileRetry) dom.fileRetry.classList.toggle("is-hidden", !conf.retry);
+}
+
 async function selectFile(file) {
   const allowed = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-m4v",
     "image/png", "image/jpeg", "image/webp"];
@@ -228,8 +275,7 @@ async function selectFile(file) {
   dom.fileCard.classList.remove("is-hidden");
   dom.fileName.textContent = file.name;
   dom.fileMeta.textContent = `${formatSize(file.size / 1024 / 1024)} MB · 上传中…`;
-  dom.dropTitle.textContent = "素材已就位";
-  dom.dropHint.textContent = "点击可替换；视频将上传至 OBS";
+  setComposerState("uploading");
   applyMedia({
     kind: "local",
     filename: file.name,
@@ -246,7 +292,7 @@ async function selectFile(file) {
 async function performUpload(file) {
   const total = file.size;
   dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传中…`;
-  if (dom.fileRetry) dom.fileRetry.classList.add("is-hidden");
+  setComposerState("uploading");
 
   try {
     const result = await uploadFileChunked(file);
@@ -275,7 +321,7 @@ async function performUpload(file) {
     }
 
     dom.fileMeta.textContent = `${formatSize(result.size_mb)} MB · 已上传至 OBS`;
-    if (dom.fileRetry) dom.fileRetry.classList.add("is-hidden");
+    setComposerState("uploaded");
 
     // 更新媒体元数据
     if (result.duration_seconds && result.width && result.height) {
@@ -286,8 +332,8 @@ async function performUpload(file) {
     toast(`视频已上传至 OBS：${formatSize(result.size_mb)} MB`);
   } catch (error) {
     console.error("upload failed", error);
-    dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传失败，点重试`;
-    if (dom.fileRetry) dom.fileRetry.classList.remove("is-hidden");
+    dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传失败，点右侧图标重试`;
+    setComposerState("failed");
     toast(error instanceof Error ? error.message : "视频上传失败，点重试按钮再试一次。");
     state.uploadId = null;
   }
@@ -302,10 +348,8 @@ function clearFile(event) {
   state.uploadId = null;
   state.uploadedMedia = null;
   dom.fileInput.value = "";
-  if (dom.fileRetry) dom.fileRetry.classList.add("is-hidden");
   dom.fileCard.classList.add("is-hidden");
-  dom.dropTitle.textContent = "拖入一段视频，或点击选择";
-  dom.dropHint.textContent = "视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB";
+  setComposerState("idle");
   if (state.sample) applyMedia(state.sample);
 }
 
@@ -376,9 +420,11 @@ async function handleSubmit(event) {
     return;
   }
 
-  // 如果选了文件但还没上传成功
+  // 选了文件但还没有 upload_id：区分"上传中"与"上传失败"，避免拿示例素材偷偷代替
   if (state.file && !state.uploadId) {
-    toast("视频还在上传中，请稍候再提交。");
+    toast(state.composerState === "failed"
+      ? "视频上传失败，请先点重试或重新选择文件。"
+      : "视频还在上传中，请稍候再提交。");
     return;
   }
 
