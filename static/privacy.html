@@ -7,8 +7,8 @@
   <meta name="theme-color" content="#0b0d0a">
   <title>隐私协议 · 靠谱的不靠谱工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261118l">
-  <link rel="stylesheet" href="/static/legal.css?v=20261118l">
+  <link rel="stylesheet" href="/static/styles.css?v=20261118n">
+  <link rel="stylesheet" href="/static/legal.css?v=20261118n">
   <script src="/static/theme.js?v=20261118a" defer></script>
   <script src="/static/js/theme-switch.js?v=20261118a" type="module"></script>
 </head>
@@ -85,54 +85,54 @@
             </thead>
             <tbody>
               <tr>
-                <td>您选择的视频或图片文件</td>
-                <td><strong>是。</strong>上传至华为云 OBS 对象存储（cn-south-1 区域），支持分块上传，单文件最大 2 GB。</td>
-                <td>服务端 FFmpeg 9.0 从 OBS 拉取源文件，执行转码、水印、截帧、GIF 合成、裁剪等处理；处理结果传回 OBS。</td>
+                <td data-label="信息类型">您选择的视频或图片文件</td>
+                <td data-label="是否上传至云端"><strong>是。</strong>上传至华为云 OBS 对象存储（cn-south-1 区域），支持分块上传，单文件最大 2 GB。</td>
+                <td data-label="用途">服务端 FFmpeg 9.0 从 OBS 拉取源文件，执行转码、水印、截帧、GIF 合成、裁剪等处理；处理结果传回 OBS。</td>
               </tr>
               <tr>
-                <td>转码产物</td>
-                <td><strong>是。</strong>转码成功后写入华为云 OBS「成品桶」，生成短时签名下载链接。</td>
-                <td>供您下载和预览处理结果。产物包括 MP4 视频、AVIF（10-bit）、JXL（10-bit）、JPEG 截帧、GIF 动图、ZIP 逐帧包等。成品下载链接 1 小时后自动删除产物。</td>
+                <td data-label="信息类型">转码产物</td>
+                <td data-label="是否上传至云端"><strong>是。</strong>转码成功后写入华为云 OBS「成品桶」，生成短时签名下载链接。</td>
+                <td data-label="用途">供您下载和预览处理结果。产物包括 MP4 视频、AVIF（10-bit）、JXL（10-bit）、JPEG 截帧、GIF 动图、ZIP 逐帧包等。成品下载链接 1 小时后自动删除产物。</td>
               </tr>
               <tr>
-                <td>邮箱地址（登录用）</td>
-                <td>是。用于发送一次性访问口令。</td>
-                <td>验证您有权访问本服务。口令发送后不在服务端长期留存；登录后的 session token 有效期 30 分钟（可复用链接）至 12 小时（常规登录）。</td>
+                <td data-label="信息类型">邮箱地址（登录用）</td>
+                <td data-label="是否上传至云端">是。用于发送一次性访问口令。</td>
+                <td data-label="用途">验证您有权访问本服务。口令发送后不在服务端长期留存；登录后的 session token 有效期 30 分钟（可复用链接）至 12 小时（常规登录）。</td>
               </tr>
               <tr>
-                <td>自然语言需求</td>
-                <td>是。发送到本服务的 <code>/api/plans</code> 接口。</td>
-                <td>理解您想完成的媒体处理动作，生成受约束的执行计划。</td>
+                <td data-label="信息类型">自然语言需求</td>
+                <td data-label="是否上传至云端">是。发送到本服务的 <code>/api/plans</code> 接口。</td>
+                <td data-label="用途">理解您想完成的媒体处理动作，生成受约束的执行计划。</td>
               </tr>
               <tr>
-                <td>媒体元数据</td>
-                <td>是。包括文件名、文件类型、体积、时长、分辨率、编码标识、HDR 色彩标记。</td>
-                <td>校验计划参数；文件名可能包含您自行命名的信息，请避免写入敏感内容。</td>
+                <td data-label="信息类型">媒体元数据</td>
+                <td data-label="是否上传至云端">是。包括文件名、文件类型、体积、时长、分辨率、编码标识、HDR 色彩标记。</td>
+                <td data-label="用途">校验计划参数；文件名可能包含您自行命名的信息，请避免写入敏感内容。</td>
               </tr>
               <tr>
-                <td>访问日志</td>
-                <td>是。Caddy 反代和服务器会记录 IP、时间、请求方法、路径、状态码、User-Agent 等（日志级别 INFO，不记录请求体）。</td>
-                <td>保障服务安全、排查故障、识别滥用行为。</td>
+                <td data-label="信息类型">访问日志</td>
+                <td data-label="是否上传至云端">是。Caddy 反代和服务器会记录 IP、时间、请求方法、路径、状态码、User-Agent 等（日志级别 INFO，不记录请求体）。</td>
+                <td data-label="用途">保障服务安全、排查故障、识别滥用行为。</td>
               </tr>
               <tr>
-                <td>LLM 规划请求</td>
-                <td>是。当前配置了华为云 MaaS API Key，文字需求和媒体元数据会发送到华为云 MaaS（DeepSeek，模型 deepseek-v4.1-flash-1017）OpenAI 兼容接口。视频文件不发送给模型服务。</td>
-                <td>由大模型生成计划。高光自动裁剪功能会从视频中抽帧并转为 base64 图片发送给模型做视觉理解，但原始视频文件不发送。</td>
+                <td data-label="信息类型">LLM 规划请求</td>
+                <td data-label="是否上传至云端">是。当前配置了华为云 MaaS API Key，文字需求和媒体元数据会发送到华为云 MaaS（DeepSeek，模型 deepseek-v4.1-flash-1017）OpenAI 兼容接口。视频文件不发送给模型服务。</td>
+                <td data-label="用途">由大模型生成计划。高光自动裁剪功能会从视频中抽帧并转为 base64 图片发送给模型做视觉理解，但原始视频文件不发送。</td>
               </tr>
               <tr>
-                <td>Session Token（sessionStorage）</td>
-                <td>否。登录后 token 仅保存在您的浏览器 sessionStorage，不上传服务器。</td>
-                <td>维持登录状态。关闭标签页即清除。服务端仅保存 token 的签名记录用于主动吊销，不保存 token 明文。</td>
+                <td data-label="信息类型">Session Token（sessionStorage）</td>
+                <td data-label="是否上传至云端">否。登录后 token 仅保存在您的浏览器 sessionStorage，不上传服务器。</td>
+                <td data-label="用途">维持登录状态。关闭标签页即清除。服务端仅保存 token 的签名记录用于主动吊销，不保存 token 明文。</td>
               </tr>
               <tr>
-                <td>主题偏好（localStorage）</td>
-                <td>否。仅保存在您的浏览器，键名为 <code>yanlink-theme</code>，不上传服务器。</td>
-                <td>记住您选择的配色。</td>
+                <td data-label="信息类型">主题偏好（localStorage）</td>
+                <td data-label="是否上传至云端">否。仅保存在您的浏览器，键名为 <code>yanlink-theme</code>，不上传服务器。</td>
+                <td data-label="用途">记住您选择的配色。</td>
               </tr>
               <tr>
-                <td>Cookie、广告标识</td>
-                <td><strong>否。</strong>当前版本不使用 Cookie 或广告追踪。</td>
-                <td>不适用。</td>
+                <td data-label="信息类型">Cookie、广告标识</td>
+                <td data-label="是否上传至云端"><strong>否。</strong>当前版本不使用 Cookie 或广告追踪。</td>
+                <td data-label="用途">不适用。</td>
               </tr>
             </tbody>
           </table>
@@ -181,39 +181,39 @@
             </thead>
             <tbody>
               <tr>
-                <td><strong>华为云 OBS</strong>（对象存储，cn-south-1 区域）</td>
-                <td>受托处理者</td>
-                <td>您上传的视频 / 图片源文件；转码产物（MP4、AVIF、JXL、JPEG 截帧、GIF、ZIP 逐帧包、处理报告等）</td>
-                <td>源文件存储与服务端拉取处理；产物存储与临时下载</td>
-                <td>成品下载链接 1 小时有效，<strong>过期后自动删除产物</strong>；预览链接 10 分钟有效（不删源）；详见第 04 节</td>
+                <td data-label="第三方服务"><strong>华为云 OBS</strong>（对象存储，cn-south-1 区域）</td>
+                <td data-label="角色">受托处理者</td>
+                <td data-label="涉及的信息">您上传的视频 / 图片源文件；转码产物（MP4、AVIF、JXL、JPEG 截帧、GIF、ZIP 逐帧包、处理报告等）</td>
+                <td data-label="用途">源文件存储与服务端拉取处理；产物存储与临时下载</td>
+                <td data-label="期限与区域">成品下载链接 1 小时有效，<strong>过期后自动删除产物</strong>；预览链接 10 分钟有效（不删源）；详见第 04 节</td>
               </tr>
               <tr>
-                <td><strong>华为云 MaaS</strong>（大模型推理，DeepSeek <code>deepseek-v4.1-flash-1017</code>，OpenAI 兼容接口）</td>
-                <td>受托处理者</td>
-                <td>您的自然语言需求；媒体元数据（时长、分辨率、体积、编码标识等）；高光自动裁剪时抽帧后的 base64 图片。<strong>原始视频文件不发送给模型服务</strong></td>
-                <td>把需求解析为受约束的处理计划；对高光候选片段做视觉理解</td>
-                <td>请求内容随调用结束处理完毕，我们不另行长期保存；模型侧的留存与使用以其服务条款与隐私政策为准</td>
+                <td data-label="第三方服务"><strong>华为云 MaaS</strong>（大模型推理，DeepSeek <code>deepseek-v4.1-flash-1017</code>，OpenAI 兼容接口）</td>
+                <td data-label="角色">受托处理者</td>
+                <td data-label="涉及的信息">您的自然语言需求；媒体元数据（时长、分辨率、体积、编码标识等）；高光自动裁剪时抽帧后的 base64 图片。<strong>原始视频文件不发送给模型服务</strong></td>
+                <td data-label="用途">把需求解析为受约束的处理计划；对高光候选片段做视觉理解</td>
+                <td data-label="期限与区域">请求内容随调用结束处理完毕，我们不另行长期保存；模型侧的留存与使用以其服务条款与隐私政策为准</td>
               </tr>
               <tr>
-                <td><strong>邮件服务（SMTP）</strong></td>
-                <td>受托处理者</td>
-                <td>收件邮箱地址、口令邮件内容</td>
-                <td>发送一次性访问口令 / 可复用登录链接</td>
-                <td>口令送达即完成用途，邮箱地址不在服务端长期留存</td>
+                <td data-label="第三方服务"><strong>邮件服务（SMTP）</strong></td>
+                <td data-label="角色">受托处理者</td>
+                <td data-label="涉及的信息">收件邮箱地址、口令邮件内容</td>
+                <td data-label="用途">发送一次性访问口令 / 可复用登录链接</td>
+                <td data-label="期限与区域">口令送达即完成用途，邮箱地址不在服务端长期留存</td>
               </tr>
               <tr>
-                <td><strong>云服务器与日志服务</strong>（华为云 ECS、Caddy 反代）</td>
-                <td>受托处理者</td>
-                <td>访问日志：IP、时间、请求方法、路径、状态码、User-Agent（不记录请求体）</td>
-                <td>提供网页与接口、保障安全、排查故障</td>
-                <td>按当前配置滚动保存</td>
+                <td data-label="第三方服务"><strong>云服务器与日志服务</strong>（华为云 ECS、Caddy 反代）</td>
+                <td data-label="角色">受托处理者</td>
+                <td data-label="涉及的信息">访问日志：IP、时间、请求方法、路径、状态码、User-Agent（不记录请求体）</td>
+                <td data-label="用途">提供网页与接口、保障安全、排查故障</td>
+                <td data-label="期限与区域">按当前配置滚动保存</td>
               </tr>
               <tr>
-                <td><strong>执法或监管要求</strong></td>
-                <td>法定共享</td>
-                <td>依法必须提供的最小必要信息</td>
-                <td>配合法律法规、司法机关或主管部门的合法要求</td>
-                <td>依法律要求确定</td>
+                <td data-label="第三方服务"><strong>执法或监管要求</strong></td>
+                <td data-label="角色">法定共享</td>
+                <td data-label="涉及的信息">依法必须提供的最小必要信息</td>
+                <td data-label="用途">配合法律法规、司法机关或主管部门的合法要求</td>
+                <td data-label="期限与区域">依法律要求确定</td>
               </tr>
             </tbody>
           </table>
@@ -286,28 +286,28 @@
             </thead>
             <tbody>
               <tr>
-                <td>模型</td>
-                <td>DeepSeek（<code>deepseek-v4.1-flash-1017</code>），经华为云 MaaS 的 OpenAI 兼容接口调用</td>
+                <td data-label="项目">模型</td>
+                <td data-label="内容">DeepSeek（<code>deepseek-v4.1-flash-1017</code>），经华为云 MaaS 的 OpenAI 兼容接口调用</td>
               </tr>
               <tr>
-                <td>备案单位</td>
-                <td>北京深度求索人工智能基础技术研究有限公司</td>
+                <td data-label="项目">备案单位</td>
+                <td data-label="内容">北京深度求索人工智能基础技术研究有限公司</td>
               </tr>
               <tr>
-                <td>备案号</td>
-                <td>网信算备110108970550101240011号</td>
+                <td data-label="项目">备案号</td>
+                <td data-label="内容">网信算备110108970550101240011号</td>
               </tr>
               <tr>
-                <td>备案时间</td>
-                <td>2024/04/12</td>
+                <td data-label="项目">备案时间</td>
+                <td data-label="内容">2024/04/12</td>
               </tr>
               <tr>
-                <td>许可</td>
-                <td>使用该模型时，您需要遵守 MIT 许可协议的相关条款；MIT 许可针对模型权重与代码，不替代 DeepSeek 或华为云的平台服务条款</td>
+                <td data-label="项目">许可</td>
+                <td data-label="内容">使用该模型时，您需要遵守 MIT 许可协议的相关条款；MIT 许可针对模型权重与代码，不替代 DeepSeek 或华为云的平台服务条款</td>
               </tr>
               <tr>
-                <td>协议关系</td>
-                <td>本服务以团队自有华为云账号调用 MaaS，您不是与华为云直接缔约的用户；您与本团队之间适用本协议与用户协议</td>
+                <td data-label="项目">协议关系</td>
+                <td data-label="内容">本服务以团队自有华为云账号调用 MaaS，您不是与华为云直接缔约的用户；您与本团队之间适用本协议与用户协议</td>
               </tr>
             </tbody>
           </table>

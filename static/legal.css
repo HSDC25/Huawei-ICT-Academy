@@ -431,3 +431,56 @@
     gap: 10px;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   窄屏表格改为纵向卡片：避免手指在表格上左右滑动（WCAG 1.4.10 重排）
+   --------------------------------------------------------------------------- */
+@media (max-width: 590px) {
+  .legal-table {
+    display: block;
+    width: 100%;
+    overflow: visible;
+    border-collapse: collapse;
+  }
+  .legal-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .legal-table tbody,
+  .legal-table tr,
+  .legal-table td {
+    display: block;
+    width: 100%;
+  }
+  .legal-table tr {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+  }
+  .legal-table td {
+    padding: 6px 0;
+    border: 0;
+    border-bottom: 1px dashed var(--line);
+  }
+  .legal-table tr td:last-child {
+    border-bottom: 0;
+  }
+  .legal-table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--muted-strong);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.06em;
+  }
+}
