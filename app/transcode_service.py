@@ -209,11 +209,25 @@ def _run_ffmpeg_progress(
     return True, "".join(tail)[-500:]
 
 
+def _bulk_encode_timeout(frames: int, per_frame: float = 1.2, minimum: int = 180) -> int:
+    """批量编码超时：按帧数折算，避免固定 180s 把整段逐帧直接判死。"""
+    return max(int(minimum), int(max(1, frames) * per_frame) + 60)
+
+
 def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
-    """执行 ffmpeg 命令，返回 (成功, 输出)。"""
+    """执行 ffmpeg 命令，返回 (成功, 输出)。
+
+    TimeoutExpired / ffmpeg 缺失都必须降级为 (False, 原因)：
+    否则异常会穿透到 transcode 顶层，整条任务失败（例如 AVIF 序列超时）。
+    """
     cmd = [settings.ffmpeg_path, *args]
     print(f"[FFmpeg] {' '.join(cmd[:8])}...")
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return False, f"ffmpeg 超时（{timeout}s）"
+    except OSError as exc:
+        return False, f"ffmpeg 无法执行：{exc}"
     output = result.stderr[-500:] if result.stderr else ""
     if result.returncode != 0:
         return False, f"ffmpeg 返回 {result.returncode}: {output}"
@@ -1120,7 +1134,8 @@ def _extract_thumbnails(
         if cap:
             jxl_args += ["-frames:v", str(cap)]
         jxl_args += ["-y", jxl_pattern]
-        ok, err = _run_ffmpeg(jxl_args, timeout=timeout)
+        jxl_timeout = _bulk_encode_timeout(cap, per_frame=1.0, minimum=timeout) if cap else timeout
+        ok, err = _run_ffmpeg(jxl_args, timeout=jxl_timeout)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jxl"))
             frames.extend(gen)
@@ -1133,13 +1148,20 @@ def _extract_thumbnails(
         avif_limit = cap or _plan_frame_cap(
             0, ml, int(ml * 9 / 16), "avif", output_dir)[0]
         avif_pattern = str(output_dir / "frame_%05d.avif")
+        # 逐帧档量很大：cpu-used 8 + row-mt 多线程，比默认 4 快数倍；
+        # 超时按帧数动态折算（1075 帧 ≈ 22 分钟），不再固定 180s。
+        avif_cpu = 8 if cap else 4
         avif_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
                      "-f", "image2", "-frames:v", str(avif_limit),
-                     "-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
+                     "-c:v", "libaom-av1", "-cpu-used", str(avif_cpu), "-crf", "30",
+                     "-row-mt", "1", "-threads", "0",
                      "-pix_fmt", "yuv420p10le",
                      "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                      "-color_range", "tv", "-y", avif_pattern]
-        ok, err = _run_ffmpeg(avif_args, timeout=180)
+        ok, err = _run_ffmpeg(
+            avif_args,
+            timeout=_bulk_encode_timeout(avif_limit, per_frame=1.2, minimum=180),
+        )
         if ok:
             gen = sorted(output_dir.glob("frame_*.avif"))
             frames.extend(gen)

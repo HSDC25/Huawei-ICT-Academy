@@ -57,3 +57,37 @@ def test_explicit_count_is_not_overridden() -> None:
     frames = _frames(plan)
     assert frames.params["mode"] == "count"
     assert frames.params["count"] == 2
+
+def test_run_ffmpeg_timeout_is_graceful(monkeypatch):
+    """超时不能抛异常穿透——必须降级为 (False, 原因)。"""
+    import subprocess as sp
+
+    from app import transcode_service as ts
+
+    def boom(*a, **kw):
+        raise sp.TimeoutExpired(cmd="ffmpeg", timeout=kw.get("timeout", 0))
+
+    monkeypatch.setattr(ts.subprocess, "run", boom)
+    ok, err = ts._run_ffmpeg(["-version"], timeout=180)
+    assert ok is False
+    assert "超时" in err
+
+
+def test_run_ffmpeg_missing_binary_is_graceful(monkeypatch):
+    from app import transcode_service as ts
+
+    def boom(*a, **kw):
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr(ts.subprocess, "run", boom)
+    ok, err = ts._run_ffmpeg(["-version"], timeout=10)
+    assert ok is False
+    assert "无法执行" in err
+
+
+def test_bulk_encode_timeout_scales_with_frames():
+    from app import transcode_service as ts
+
+    assert ts._bulk_encode_timeout(10) == 180          # 小批量走下限
+    assert ts._bulk_encode_timeout(1075) >= 1200       # 大批量必须放大
+    assert ts._bulk_encode_timeout(2000) > ts._bulk_encode_timeout(1000)
