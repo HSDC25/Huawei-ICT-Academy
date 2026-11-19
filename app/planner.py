@@ -164,8 +164,22 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
                 "frames": int(_number(source.get("frames", defaults.get("frames", 12)), 12, 2, 60)),
                 "start": _number(source.get("start", defaults.get("start", 0)), 0, 0, 100000)}
     if base_tool == "frames":
-        return {"count": int(_number(source.get("count", defaults.get("count", 12)), 12, 2, 120)),
-                "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg") else "png"}
+        # mode 必须保留：旧实现只回填 count/fmt，把 mode=complete 丢掉；
+        # count 又被 clamp 到最小 2，于是"完整逐帧"永远只剩 2 张。
+        mode = str(source.get("mode", defaults.get("mode", "count")) or "count").strip().lower()
+        if mode not in ("count", "fps", "interval", "complete"):
+            mode = "count"
+        raw_count = source.get("count", defaults.get("count", 12))
+        count = 0 if mode == "complete" else int(_number(raw_count, 12, 1, 120))
+        fmt = str(source.get("fmt", defaults.get("fmt", "png")) or "png").strip().lower()
+        if fmt not in ("png", "jpg", "jpeg", "hdr", "avif", "jxl", "hdr10"):
+            fmt = "png"
+        params = {"count": count, "fmt": fmt, "mode": mode}
+        if mode in ("fps", "interval"):
+            params["fps_value"] = _number(
+                source.get("fps_value", defaults.get("fps_value", 0)), 0, 0, 30
+            )
+        return params
     if base_tool == "resize":
         return {"width": int(_number(source.get("width", defaults.get("width", 0)), 0, 0, 8192)),
                 "max_length": int(_number(source.get("max_length", defaults.get("max_length", 0)), 0, 0, 8192)),
@@ -361,6 +375,7 @@ def normalize_plan(
     # HDR 截图意图覆盖：prompt 含 HDR/AVIF/JXL 截图关键词时，
     # 强制 thumbnail format=hdr（LLM 可能不知道 HDR 格式选项，返回了 jpg）
     prompt_lower = prompt.lower()
+    prompt_tight = re.sub(r"\s+", "", prompt_lower)
     if any(kw in prompt_lower for kw in (
         "hdr 截图", "hdr截图", "hdr 截帧", "hdr截帧",
         "保留 hdr", "hdr 原样", "hdr原样",
@@ -373,6 +388,38 @@ def normalize_plan(
                 step.params["fmt"] = "hdr"
             if step.tool == "media.resize":
                 step.params["fmt"] = "hdr"
+
+    # 「完整逐帧」意图覆盖：LLM 常把"逐帧截图"理解成 count=2/12，
+    # 用户明确说完整/每一帧时必须落成 mode=complete、count=0，
+    # 缺步骤时用兜底计划里的 media.frames 补上（否则 ZIP 里只有 2 帧）。
+    wants_complete = any(kw in prompt_tight for kw in (
+        "完整逐帧", "逐帧完整", "每一帧", "所有帧", "全部帧", "全片逐帧", "整段逐帧", "截完",
+    ))
+    explicit_count = bool(re.search(r"(\d+)\s*(?:帧|张)", prompt))
+    if wants_complete and not explicit_count:
+        frames_step = next((step for step in middle if step.tool == "media.frames"), None)
+        if frames_step is None:
+            fallback_frames = fallback_by_tool.get("media.frames")
+            if fallback_frames is not None:
+                frames_step = fallback_frames.model_copy(deep=True)
+                middle.append(frames_step)
+            else:
+                # 兜底计划也没识别出逐帧意图时，按"完整逐帧"直接补一步
+                frames_step = ActionStep(
+                    id="frames",
+                    tool="media.frames",
+                    title="视频逐帧导出图片",
+                    description="完整逐帧：导出整段视频的每一帧。",
+                    params={"count": 0, "fmt": "png", "mode": "complete"},
+                )
+                middle.append(frames_step)
+        if frames_step is not None:
+            frames_step.params["mode"] = "complete"
+            frames_step.params["count"] = 0
+            if any(kw in prompt_tight for kw in ("hdr", "10bit", "10位", "avif", "jxl")):
+                frames_step.params["fmt"] = "hdr"
+            elif not frames_step.params.get("fmt"):
+                frames_step.params["fmt"] = "png"
 
     # 水印类型意图覆盖：LLM 可能忽略 style 字段，按 prompt 关键词强制校正
     _style_from_prompt = None

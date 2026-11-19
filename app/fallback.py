@@ -258,7 +258,10 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     # compact 只把连续空白压成一个空格，直接匹配 "做成gif" 会漏掉。
     tight = re.sub(r"\s+", "", prompt.lower())
     _wants_gif = any(kw in tight for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图"))
-    _wants_frames = any(kw in tight for kw in ("逐帧截图", "逐帧导出", "拆成图片", "逐帧图片")) and "高光" not in tight
+    _wants_frames = any(kw in tight for kw in (
+        "逐帧截图", "逐帧导出", "拆成图片", "逐帧图片",
+        "完整逐帧", "每一帧", "所有帧", "全部帧", "全片逐帧", "整段逐帧", "截完",
+    )) and "高光" not in tight
     _wants_resize = any(kw in tight for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半", "缩小视频", "放大视频", "视频缩放", "缩放视频")) or (
         "缩放" in tight and "截图" not in tight and "转码" not in tight)
     if _wants_gif or _wants_frames or _wants_resize:
