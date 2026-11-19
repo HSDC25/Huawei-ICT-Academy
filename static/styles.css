@@ -27,7 +27,8 @@
   filter: none;
   opacity: 0.82;
 }
-.drop-action .hmos { width: 2em; height: 2em; opacity: 0.7; }
+/* 24px 圆环内放 2em(26px) 图标会溢出 2px 并偏移，改为 14px 居中 */
+.drop-action .hmos { width: 14px; height: 14px; opacity: 1; }
 .file-remove .hmos, .file-retry .hmos { width: 16px; height: 16px; }
 .run-arrow .hmos { width: 1.3em; height: 1.3em; }
 .report-check .hmos { width: 1.2em; height: 1.2em; filter: invert(1) brightness(1.3); }
