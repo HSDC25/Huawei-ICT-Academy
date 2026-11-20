@@ -41,6 +41,7 @@ dist/
 build/
 
 # 备份与补丁
+*.bak
 *.bak-*
 patch*.py
 
