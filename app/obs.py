@@ -38,9 +38,20 @@ def _obsutil(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
     with _obs_lock:
         env.update(_obs_env)
     cmd = ["obsutil", *args]
-    return subprocess.run(
-        cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env
-    )
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env
+        )
+    except FileNotFoundError as exc:
+        # obsutil 未安装/不在 PATH：按普通 OBS 失败处理（127 = command not found），
+        # 避免上层端点因未捕获异常直接 500。
+        return subprocess.CompletedProcess(
+            cmd, 127, stdout="", stderr=f"obsutil not found: {exc}"
+        )
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(
+            cmd, 124, stdout="", stderr=f"obsutil timeout after {timeout}s: {exc}"
+        )
 
 
 def _write_obs_config(ak: str, sk: str, token: str) -> None:
