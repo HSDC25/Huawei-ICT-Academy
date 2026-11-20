@@ -377,6 +377,65 @@ def _frame_bytes_estimate(width: int, height: int, fmt: str) -> int:
     return max(64 * 1024, int(w * h * per_px))
 
 
+def _measure_frame_bytes(
+    video_path: Path,
+    color_meta: dict | None,
+    *,
+    want_hdr: bool,
+    duration: float = 0,
+    max_length: int = 1920,
+    samples: int = 3,
+) -> int | None:
+    """真实编码少量分散帧，测平均落盘字节数（配额投影用，替代拍脑袋的像素系数）。
+
+    用与 _extract_thumbnails 批量路径完全相同的滤镜链与编码参数：
+      - HDR 主文件：JXL distance=1.0 / yuv420p10le / CICP 标签 / scale_vf
+      - SDR 兜底：_shot_vf（tone map + 降噪 + 缩放）/ mjpeg q:v 2
+    按 duration 比例在视频前中后各取一帧，取中位数；任一帧失败则该样本作废，
+    全部失败返回 None，调用方回退到 _frame_bytes_estimate。
+    duration<=0 时退化为按采样序号取秒（短片段兜底）。
+    """
+    cm = color_meta or {}
+    ml = max(64, int(max_length or 1920))
+    scale_vf = f"scale='min({ml},iw)':-2:flags=lanczos"
+    is_hdr = bool(cm.get("color_transfer") or cm.get("color_primaries"))
+
+    if want_hdr and is_hdr:
+        prim = str(cm.get("color_primaries") or "bt2020")
+        trc = str(cm.get("color_transfer") or "arib-std-b67")
+        matrix = str(cm.get("color_space") or "bt2020nc")
+        codec_args = [
+            "-c:v", "libjxl", "-distance", "1.0", "-pix_fmt", "yuv420p10le",
+            "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
+            "-color_range", "tv",
+        ]
+        vf = scale_vf  # HDR 基础层不做 tone map，与批量导出一致
+        ext = "jxl"
+    else:
+        codec_args = ["-q:v", "2"]
+        vf = _shot_vf(cm, is_hdr, ml)
+        ext = "jpg"
+
+    sizes: list[int] = []
+    with tempfile.TemporaryDirectory(prefix="frame-probe-") as td:
+        td_path = Path(td)
+        for i in range(samples):
+            frac = (i + 1) / (samples + 1)
+            t = frac * duration if duration > 0 else float(i + 1)
+            fp = td_path / f"probe_{i}.{ext}"
+            args = [
+                "-y", "-v", "error", "-ss", f"{t:.4f}", "-i", str(video_path),
+                "-frames:v", "1", "-vf", vf, *codec_args, str(fp),
+            ]
+            ok, _ = _run_ffmpeg(args, timeout=90)
+            if ok and fp.exists() and fp.stat().st_size > 0:
+                sizes.append(fp.stat().st_size)
+    if not sizes:
+        return None
+    sizes.sort()
+    return sizes[len(sizes) // 2]
+
+
 def obs_quota_status(projected_bytes: int = 0) -> dict[str, Any]:
     """存储桶配额快照：双桶合计用量、拦截阈值、剩余额度与拦截原因。
 
@@ -1319,8 +1378,22 @@ def transcode(
             src_w = max(1, int(width or 1920))
             out_w = min(1920, src_w)
             out_h = max(1, int(round((height or 1080) * out_w / src_w)))
-            frames_projection = int(
-                est_total * _frame_bytes_estimate(out_w, out_h, est_fmt) * 1.6)
+
+            # 方案 B：真实编码 3 帧测平均大小，替代拍脑袋的 w*h*per_px。
+            # 批量路径只产 JXL 一种 HDR 主文件（AVIF 已停产），不再需要 1.6 冗余。
+            # 采样失败（编码器缺失等）则回退到保守估算，不阻塞任务。
+            measured = _measure_frame_bytes(
+                source_path, meta, want_hdr=(est_fmt == "avif"),
+                duration=float(meta.get("duration_seconds") or duration), max_length=1920)
+            if measured:
+                frames_projection = est_total * measured
+                print(f"[OBS] quota projection: measured {measured // 1024}KB/frame "
+                      f"x {est_total} frames = {frames_projection / 1024 / 1024:.0f} MB")
+            else:
+                frames_projection = int(
+                    est_total * _frame_bytes_estimate(out_w, out_h, est_fmt) * 1.6)
+                print(f"[OBS] quota projection: sampling failed, fallback estimate "
+                      f"{frames_projection / 1024 / 1024:.0f} MB")
         quota = obs_quota_status(frames_projection)
         result["obs_usage"] = {
             "used_mb": round(quota["used"] / 1024 / 1024, 1) if quota["used"] is not None else None,
