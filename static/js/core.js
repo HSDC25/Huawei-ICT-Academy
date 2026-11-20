@@ -165,6 +165,31 @@ export function element(tag, className, text) {
   return node;
 }
 
+/**
+ * 等平滑滚动结束。
+ *
+ * 平滑滚动由主线程驱动，滚动期间任何长任务（fetch 回调、DOM 重建、逐帧 seek）
+ * 都会把动画卡成一段一段。调用方应在发起 scrollIntoView 后 await 本函数，
+ * 再做重活；`scrollend` 不支持的浏览器用超时兜底。
+ */
+export function scrollSettled(timeout = 800) {
+  if (reduceMotion) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("scrollend", finish);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeout);
+    if ("onscrollend" in window) {
+      window.addEventListener("scrollend", finish, { once: true });
+    }
+  });
+}
+
 export function wait(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, reduceMotion ? 0 : ms));
 }

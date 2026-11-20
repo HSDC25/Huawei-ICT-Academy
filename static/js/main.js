@@ -4,16 +4,17 @@ import {
   formatDuration,
   formatSize,
   reduceMotion,
+  scrollSettled,
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261118s";
-import { bindAccessTrigger } from "./access.js?v=20261118s";
-import { fetchJson } from "./api.js?v=20261118s";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261118s";
-import { setupVideoPlayers } from "./player.js?v=20261118s";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261118s";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261118s";
+} from "./core.js?v=20261120a";
+import { bindAccessTrigger } from "./access.js?v=20261120a";
+import { fetchJson } from "./api.js?v=20261120a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261120a";
+import { setupVideoPlayers } from "./player.js?v=20261120a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261120a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261120a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -430,18 +431,25 @@ async function handleSubmit(event) {
 
   setButtonLoading(true);
   setAgentStatus("THINKING", "is-running");
-  dom.workspace.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
   showThinking();
 
   try {
     const media = await buildLocalMedia();
     const finalPrompt = promptWithWatermarkAsset(prompt);
     const startedAt = performance.now();
-    const plan = await fetchJson("/api/plans", {
+
+    // 平滑滚动是主线程动画：先发请求（网络等待不占主线程），
+    // 发起滚动并等它落定后再渲染。否则 fetch 回调 + renderRun 的
+    // DOM 重建会和滚动动画抢主线程，表现就是一跳一顿。
+    const planPromise = fetchJson("/api/plans", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: finalPrompt, media }),
     });
+    dom.workspace.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+    await scrollSettled();
+
+    const plan = await planPromise;
     state.planElapsedMs = performance.now() - startedAt;
     state.job = plan;
     if (state.file) dom.fileMeta.textContent = `${formatSize(media.size_mb)} MB · 已上传至 OBS`;

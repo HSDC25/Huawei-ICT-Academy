@@ -249,7 +249,9 @@ summary:focus-visible {
   background-image:
     repeating-radial-gradient(circle at 17% 32%, transparent 0, rgba(255, 255, 255, 0.1) 1px, transparent 2px, transparent 5px);
   background-size: 6px 6px;
-  mix-blend-mode: soft-light;
+  /* 不再用 mix-blend-mode：全视口 fixed + 混合模式会强制整屏合成组，
+     平滑滚动时每帧都要重新混合一遍，是移动端"滑一下就卡"的主因之一。
+     7% 不透明度下视觉差异可忽略。 */
 }
 
 /* Top navigation */
@@ -643,7 +645,8 @@ main {
     linear-gradient(145deg, rgba(36, 43, 31, 0.9), rgba(16, 19, 15, 0.92) 62%),
     var(--panel);
   box-shadow: var(--shadow);
-  backdrop-filter: blur(22px) saturate(120%);
+  /* 底色不透明度 0.9~0.92，22px 模糊几乎不可见；去掉整块 backdrop-filter，
+     避免滚动时对大面积背景反复重采样。 */
 }
 
 .composer::before {
@@ -1141,8 +1144,9 @@ main {
 .agent-panel,
 .inspector {
   border: 1px solid var(--line);
-  background: rgba(18, 22, 17, 0.76);
-  backdrop-filter: blur(18px);
+  /* 提高底色不透明度替代 18px 模糊：面板内有 shimmer / dots 等持续动画，
+     一旦保留 backdrop-filter，动画每帧都会让整块面板的模糊重算一次。 */
+  background: rgba(18, 22, 17, 0.88);
 }
 
 .agent-panel {
@@ -2569,7 +2573,7 @@ main {
   pointer-events: none;
   transform: translateY(8px);
   transition: opacity 180ms ease, transform 180ms ease;
-  backdrop-filter: blur(16px);
+  /* 底色 0.94 已接近不透明，去掉 16px 模糊 */
 }
 
 .toast.is-visible {

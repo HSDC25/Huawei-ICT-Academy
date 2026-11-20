@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, state, wait } from "./core.js?v=20261118s";
-import { applyMedia, captureFrames } from "./media.js?v=20261118s";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261118s";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261120a";
+import { applyMedia, captureFrames } from "./media.js?v=20261120a";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261120a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -188,10 +188,15 @@ async function renderResult(job) {
     dom.plannerMode.title = job.planner.reason;
   }
 
-  captureFrames(media, shotCount);
-  window.setTimeout(() => {
-    dom.resultSection.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
-  }, 280);
+  // 顺序很重要：captureFrames 内部会反复 seek + drawImage + toBlob（主线程重活），
+  // 与平滑滚动并行时会把动画卡成一段一段。先发起滚动，落定后再截帧。
+  dom.resultSection.scrollIntoView({
+    behavior: reduceMotion ? "auto" : "smooth",
+    block: "start",
+  });
+  scrollSettled()
+    .then(() => captureFrames(media, shotCount))
+    .catch((err) => console.warn("captureFrames failed", err));
 }
 
 export function setAgentStatus(label, tone) {
