@@ -296,11 +296,15 @@ def _report_payload(result: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-# 不同格式的每像素字节数（保守估计，用于把资源预算折算成帧数）
+# 不同格式的每像素字节数（用于把资源预算折算成帧数 / 配额回退估算）。
+# 2026-11-21 实测校准：FFmpeg 9.0 libjxl distance=1.0 在 1920x1080 单帧
+# 302KB(1080p 源) / 367KB(4K 缩 1080p)，约 0.15 / 0.18 B/px。
+# 旧值 jxl=0.35 / avif=0.22 高估 2-3 倍，会把完整逐帧误判超配额拦截；
+# 这里取 0.15（配合配额回退的 ×1.6 冗余后仍略高于实测，不低估）。
 _FRAME_BYTES_PER_PIXEL = {
     "png": 4.0,
-    "jxl": 0.35,
-    "avif": 0.22,
+    "jxl": 0.15,
+    "avif": 0.15,
     "jpg": 0.30,
     "jpeg": 0.30,
     "webp": 0.25,
