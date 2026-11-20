@@ -1007,10 +1007,11 @@ def _extract_thumbnails(
       "complete" — 截完整个视频每一帧
 
     is_hdr   : 源片是否 HDR —— 决定 SDR 输出前是否必须 tone map。
-    want_hdr : 是否额外产出 HDR 主文件（AVIF/JXL）。默认 False，只出 SDR JPEG；
+    want_hdr : 是否额外产出 HDR 主文件（JXL）。默认 False，只出 SDR JPEG；
                由计划层 mpc.thumbnail.params.format = "hdr" 打开。
-               HDR 源 + want_hdr：AVIF+JXL（CICP 9/18/9，不做 tone map）+
+               HDR 源 + want_hdr：JXL 基础层（CICP 9/18/9，不做 tone map）+
                一份 tone map 后的 SDR JPEG 兜底；批量只给前 FRAME_PREVIEW_LIMIT 帧。
+               批量不产 AVIF（libaom image2 序列仅首帧可靠）；count 模式仍逐帧产 AVIF。
                HDR 源 + 不要 HDR：只出 tone map 后的 SDR JPEG（任何设备都能打开）。
     SDR 源：输出 JPG。
     """
@@ -1025,7 +1026,7 @@ def _extract_thumbnails(
         trc = cm.get("color_transfer") or "arib-std-b67"
         matrix = cm.get("color_space") or "bt2020nc"
         print(f"[Frames] HDR src (CICP {prim}/{trc}/{matrix}); want_hdr={want_hdr} -> "
-              f"{'AVIF+JXL + SDR JPEG' if want_hdr else 'SDR JPEG only (tone mapped)'}")
+              f"{'JXL + SDR JPEG' if want_hdr else 'SDR JPEG only (tone mapped)'}")
     else:
         prim = trc = matrix = None
 
@@ -1117,6 +1118,7 @@ def _extract_thumbnails(
     # 默认（want_hdr=False）：只出 SDR JPEG 序列（一次 tone map + hqdn3d 降噪），任何设备都能打开。
     # 降噪只加在截图链：提亮会放大暗部噪点（实测噪点指标 6.65->21.20），主视频链路不加。
     # want_hdr=True：HDR 主文件 JXL 序列 + 前 N 帧 SDR JPEG 兜底（供 <picture> 回退）。
+    # 批量路径不产 AVIF：libaom image2 序列只有首帧可靠，其余是空壳（见文档结论）。
     # 上限由调用方按"磁盘/内存预算"算好后传入（max_frames=0 表示不限制）
     timeout = 600 if mode == "complete" else 300
     cap = max_frames if mode == "complete" else 0
@@ -1143,31 +1145,10 @@ def _extract_thumbnails(
         else:
             print(f"[Frames]   jxl FAILED: {err[:120]}")
 
-        # 1b) AVIF 序列（HDR 基础层的兜底：AVIF 10-bit 解码支持面比 JXL 广，
-        #     JXL 编码器缺失/失败时仍能拿到完整 HDR 帧集）
-        avif_limit = cap or _plan_frame_cap(
-            0, ml, int(ml * 9 / 16), "avif", output_dir)[0]
-        avif_pattern = str(output_dir / "frame_%05d.avif")
-        # 逐帧档量很大：cpu-used 8 + row-mt 多线程，比默认 4 快数倍；
-        # 超时按帧数动态折算（1075 帧 ≈ 22 分钟），不再固定 180s。
-        avif_cpu = 8 if cap else 4
-        avif_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
-                     "-f", "image2", "-frames:v", str(avif_limit),
-                     "-c:v", "libaom-av1", "-cpu-used", str(avif_cpu), "-crf", "30",
-                     "-row-mt", "1", "-threads", "0",
-                     "-pix_fmt", "yuv420p10le",
-                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
-                     "-color_range", "tv", "-y", avif_pattern]
-        ok, err = _run_ffmpeg(
-            avif_args,
-            timeout=_bulk_encode_timeout(avif_limit, per_frame=1.2, minimum=180),
-        )
-        if ok:
-            gen = sorted(output_dir.glob("frame_*.avif"))
-            frames.extend(gen)
-            print(f"[Frames]   avif(preview): {len(gen)} files")
-        else:
-            print(f"[Frames]   avif FAILED: {err[:120]}")
+        # 1b) 批量路径不再产 AVIF：libaom 的 image2 序列只有第 1 帧可靠，
+        #     其余大量空壳帧（实测 1075 帧中 92.7% 的 mdat 异常）。
+        #     见 docs/HDR_PIPELINE_PLAN.md:307「批量改用 JXL」的既有结论。
+        #     AVIF 只保留在 count 模式（逐帧独立 -frames:v 1，单帧可靠）。
 
         # 2) SDR JPEG 兜底（一次 tone map；只生成前 N 帧，用于预览回退）
         jpg_vf = ((fps_filter + ",") if fps_filter else "") + _shot_vf(cm, True, ml)
@@ -1543,7 +1524,7 @@ def transcode(
                     out_h = max(1, int(round((height or 1080) * out_w / src_w)))
                     frame_cap, cap_reason = _plan_frame_cap(
                         total_frames, out_w, out_h,
-                        "avif" if want_hdr_frames else (fmt if fmt in ("png", "jpg", "jpeg") else "png"),
+                        "jxl" if want_hdr_frames else (fmt if fmt in ("png", "jpg", "jpeg") else "png"),
                         out_dir, max_bytes=quota_available)
                     result["frame_budget"] = cap_reason
                     print(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
@@ -1555,7 +1536,8 @@ def transcode(
                         result["status"] = "failed"; result["error"] = fr["error"]; return result
                     frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
                 elif want_hdr_frames:
-                    # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径，产出 10-bit AVIF+JXL
+                    # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径；
+                    # count 模式产 10-bit AVIF+JXL，批量模式只产 10-bit JXL + SDR JPG
                     print(f"[Frames] HDR mode: fmt={fmt} count={cnt} mode={frames_mode} src_hdr={is_hdr}")
                     frames_out = _extract_thumbnails(
                         source_path, seq2, count=max(1, cnt), duration=duration,
@@ -1585,10 +1567,13 @@ def transcode(
                 frames_total = len({f.stem for f in frame_files})
                 if is_hdr and want_hdr_frames and frame_files and not any(
                         f.suffix.lower() == ".jxl" for f in frame_files):
-                    # JXL 编码器缺失时 AVIF 仍然给出完整 10-bit 帧集，但必须如实告知
-                    result["warnings"] = result.get("warnings", []) + [
-                        "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧已改用 10-bit AVIF 输出。"
-                    ]
+                    # JXL 缺失时按实际产物如实告知：count 模式有 AVIF 兜底，
+                    # 批量模式已停掉 AVIF，只剩 tone map 后的 SDR JPEG。
+                    if any(f.suffix.lower() == ".avif" for f in frame_files):
+                        warn = "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧已改用 10-bit AVIF 输出。"
+                    else:
+                        warn = "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧仅提供 tone map 后的 SDR JPEG。"
+                    result["warnings"] = result.get("warnings", []) + [warn]
                 if frames_mode == "complete" and frame_cap and total_frames > frame_cap \
                         and frames_total >= frame_cap:
                     result["frames_capped"] = True
@@ -1768,7 +1753,8 @@ def transcode(
                 is_hdr=is_hdr, want_hdr=want_hdr, max_length=max_len, color_meta=meta,
                 mode=shot_mode, fps_value=shot_fps, max_frames=shot_cap,
             )
-            # 帧数 = 去重后的帧号数量（count 模式 HDR 有 avif+jxl 同 stem；bulk 模式仅一个后缀）
+            # 帧数 = 去重后的帧号数量（同帧号可能多后缀：count 有 avif+jxl+jpg；
+            # 批量 HDR 有 jxl+jpg；SDR 仅 jpg），按 stem 去重才是真实帧数
             screenshot_count = len({f.stem for f in frames})
             if shot_mode == "complete" and shot_cap and shot_total > shot_cap \
                     and screenshot_count >= shot_cap:
@@ -1794,7 +1780,7 @@ def transcode(
 
             # 单帧 URL：帧数多时只给前 50 张做预览，其余在 ZIP 里
             # 预览：按帧号（stem）取前 FRAME_PREVIEW_LIMIT 帧的「所有格式」一起上传
-            # （count: avif+jxl；批量 HDR: jxl+jpg；SDR: jpg），保证 <picture> 有回退源
+            # （count: avif+jxl+jpg；批量 HDR: jxl+jpg；SDR: jpg），保证 <picture> 有回退源
             stems_in_order = []
             _seen = set()
             for f in frames:
@@ -1807,7 +1793,7 @@ def transcode(
                 print(f"[Frames] {len(stems_in_order)} frames total, uploading first {FRAME_PREVIEW_LIMIT} for preview + ZIP for all")
 
             if is_hdr and want_hdr:
-                # 按帧号配对 avif + jxl
+                # 按帧号配对所有 HDR 后缀（count: avif+jxl+jpg；批量: jxl+jpg）
                 pair_map: dict[str, dict] = {}
                 for frame in preview_frames:
                     stem_f = frame.stem  # e.g. "frame_00001"
