@@ -98,3 +98,73 @@ def test_injected_asset_prompt_parsed() -> None:
     assert step is not None
     assert step.params["style"] == "image"
     assert step.params["image_upload_id"] == "abcdef0123456789"
+
+
+# --- 2026-11-20 回归：纯截图/逐帧不得被误加水印 ---
+NO_WATERMARK_PROMPTS = [
+    "逐帧截图",
+    "提取全部帧",
+    "把视频逐帧导出",
+    "完整逐帧",
+    "截 3 张封面",
+    "裁剪第 2 到第 8 秒",
+    "剪出高光片段",
+    "压缩到 50MB 发微信",
+]
+
+
+def test_pure_media_intent_has_no_watermark() -> None:
+    """未提水印的需求一律不得注入水印步骤。"""
+    for prompt in NO_WATERMARK_PROMPTS:
+        step = _wm_step(prompt)
+        assert step is None, f"{prompt!r} 被误加水印: {step.params if step else None}"
+
+
+def test_explicit_negative_watermark_intent() -> None:
+    """明确否定水印时也不得注入（连‘不要水印’都不能反向加上）。"""
+    for prompt in [
+        "逐帧截图，不要水印",
+        "截封面，无需水印",
+        "导出逐帧图，去掉水印",
+        "压缩视频，移除水印",
+        "截 3 张，不加水印",
+        "frames, no watermark",
+    ]:
+        step = _wm_step(prompt)
+        assert step is None, f"{prompt!r} 被误加水印: {step.params if step else None}"
+
+
+def test_watermark_intent_without_text_uses_default() -> None:
+    """确有水印意图但没给文字时，才回退到默认水印文字。"""
+    step = _wm_step("给视频加个水印")
+    assert step is not None
+    assert step.params["text"] == "靠谱的不靠谱工坊"
+
+
+def test_llm_hallucinated_watermark_is_stripped() -> None:
+    """LLM 幻觉出水印步骤但用户没要求时，normalize_plan 必须剥掉。"""
+    raw = {
+        "plan": {
+            "title": "逐帧",
+            "summary": "逐帧截图",
+            "preset": "custom",
+            "confidence": 0.8,
+            "pipeline": [
+                {"tool": "video.inspect", "title": "读", "description": "", "params": {}},
+                {"tool": "mpc.watermark", "title": "水印", "description": "",
+                 "params": {"text": "靠谱的不靠谱工坊", "position": "BottomRight", "style": "text"}},
+                {"tool": "mpc.thumbnail", "title": "截帧", "description": "",
+                 "params": {"count": 120, "format": "jpg", "max_length": 1920}},
+                {"tool": "mpc.report", "title": "报告", "description": "", "params": {}},
+            ],
+            "warnings": [],
+            "assumptions": [],
+        }
+    }
+    for prompt in ("逐帧截图", "截 3 张封面", "逐帧截图，不要水印"):
+        step = _wm_step(prompt, raw=raw)
+        assert step is None, f"{prompt!r}: LLM 幻觉的水印未被剥掉"
+
+    # 用户明确要水印时，同样的 LLM 计划应保留水印步骤
+    step = _wm_step("给视频加上靠谱工坊水印", raw=raw)
+    assert step is not None, "明确要水印时不应被剥掉"

@@ -1041,7 +1041,7 @@ def _extract_thumbnails(
                 for ext, enc_args in [
                     ("avif", ["-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
                               "-pix_fmt", "yuv420p10le"]),
-                    ("jxl",  ["-c:v", "libjxl", "-distance", "7",
+                    ("jxl",  ["-c:v", "libjxl", "-distance", "1.0",
                               "-pix_fmt", "yuv420p10le"]),
                 ]:
                     fp = output_dir / f"frame-{i+1:04d}.{ext}"
@@ -1128,8 +1128,10 @@ def _extract_thumbnails(
     if is_hdr and want_hdr:
         # 1) JXL 序列（HDR 基础层；CICP 由 -color_* 写入码流）
         jxl_pattern = str(output_dir / "frame_%05d.jxl")
+        # distance=1.0 ≈ libjpeg q90（视觉无损，libjxl 官方默认 / 推荐区间 0.5-3.0）。
+        # 旧值 7 相当于 q30 以下，属于低质量有损，用户反馈"图片被压得很低"（2026-11-20）。
         jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
-                    "-f", "image2", "-c:v", "libjxl", "-distance", "7",
+                    "-f", "image2", "-c:v", "libjxl", "-distance", "1.0",
                     "-pix_fmt", "yuv420p10le",
                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                     "-color_range", "tv"]

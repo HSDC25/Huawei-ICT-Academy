@@ -92,10 +92,18 @@ def test_local_plan_download() -> None:
         json={"prompt": "截 2 帧封面", "media": LOCAL_MEDIA},
     )
     plan_id = plan.json()["plan_id"]
-    response = client.get(f"/api/plans/{plan_id}/plan")
+    # 计划下载端点要求带 HMAC 签名：必须用响应里的 plan_download_url，
+    # 裸路径应被 _require_download 拒绝（403）。2026-11-20 修正测试写法。
+    signed_url = plan.json()["plan_download_url"]
+    response = client.get(signed_url)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
     assert "attachment" in response.headers["content-disposition"]
+    # 裸路径：生产配了 secret 时应 403；测试环境免鉴权时为 200。
+    bare = client.get(f"/api/plans/{plan_id}/plan")
+    from app.config import settings as _s
+
+    assert bare.status_code == (403 if _s.download_secret else 200)
 
 
 def test_all_legal_pages_are_reachable() -> None:

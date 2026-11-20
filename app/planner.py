@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .fallback import build_fallback_plan
+from .fallback import _extract_watermark, build_fallback_plan
 from .models import ActionStep, AgentPlan, MediaInfo
 
 
@@ -335,6 +335,13 @@ def normalize_plan(
     media_actions = [step for step in steps if step.tool not in {"video.inspect", report_tool}]
     if not media_actions:
         return fallback
+
+    # 2026-11-20 代码层保险：LLM 即使幻觉出水印步骤，也要按 prompt 的真实意图过滤。
+    # 纯截图/逐帧/裁剪需求或明确不要水印时，剥掉所有 watermark 步骤，
+    # 避免"没要求却被加水印"（此前 system prompt 的 few-shot 示例会诱导模型照抄）。
+    _wm_text, _, _, _, _ = _extract_watermark(prompt)
+    if not _wm_text:
+        steps = [s for s in steps if not s.tool.endswith(".watermark")]
 
     inspect = next((step for step in steps if step.tool == "video.inspect"), None)
     report = next((step for step in steps if step.tool == report_tool), None)

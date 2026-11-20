@@ -122,6 +122,9 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     返回 (text, position, style, extra_params, warning)：
       style ∈ text / image / tiled / invisible
       extra_params 含 image_upload_id / opacity / angle / spacing / color
+
+    只有用户明确表达水印意图时才返回非空 text；纯截图 / 逐帧 / 裁剪等
+    未提水印的需求一律返回空。否定表达（不要 / 无需 / 去掉水印）也返回空。
     """
     text = ""
     position = "BottomRight"
@@ -130,8 +133,25 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     style = "text"
     extra: dict = {}
 
-    # 先匹配「加(上) XXX 水印」（文字在水印前面）。
-    # 旧正则从"加"后直接吃字符，导致"加上不靠谱队的水印"被解析成"上不靠谱队的"。
+    # 0. 否定意图优先：明确不要水印 → 直接不叠加。
+    negative_markers = (
+        "不要水印", "不用水印", "不需要水印", "无需水印", "无水印",
+        "不加水印", "不添加水印", "别加水印", "别添加水印", "不接受水印",
+        "去掉水印", "移除水印", "去除水印", "删除水印", "取消水印", "不带水印",
+        "不要加水印", "不用加水印", "不需要加水印",
+        "no watermark", "without watermark", "remove watermark",
+    )
+    if any(marker in lower for marker in negative_markers):
+        return "", position, style, extra, None
+
+    # 1. 水印意图门槛：必须先出现水印字样才继续。
+    #    旧实现无条件把 text 填成默认值，导致"逐帧截图""截 3 张封面"
+    #    等纯截图需求也被注入水印步骤（见 2026-11-20 的排查）。
+    if "水印" not in prompt and "watermark" not in lower:
+        return "", position, style, extra, None
+
+    # 2. 提取水印文字。
+    #    先匹配「加(上) XXX 水印」（文字在水印前面）。
     match = re.search(r"加(?:上|入|进)?\s*[「『\"']?(.+?)[」』\"']?\s*水印", prompt)
     if match:
         text = match.group(1).strip()
@@ -141,16 +161,18 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         text = re.sub(r"^(?:一个|一下|个)\s*", "", text).strip()
         text = re.sub(r"(?:的|字样)$", "", text).strip()
     else:
-        match = re.search(r"水印[：:\s]*[「『\"']?(.+?)[」』\"']?", prompt)
+        # 「水印：XXX」/「水印 XXX」：锚定到句尾，避免旧正则只取首字符
+        match = re.search(r"水印[：:\s]*[「『\"']?(.+?)[」』\"']?\s*$", prompt)
         if match:
             text = match.group(1).strip()
 
     # 滚动方向
-    scroll_dir = "rtl"  # 默认从右到左
     if "从左到右" in prompt or "左到右" in prompt:
         scroll_dir = "ltr"
     elif "从右到左" in prompt or "右到左" in prompt:
         scroll_dir = "rtl"
+    else:
+        scroll_dir = "rtl"  # 默认从右到左
 
     if "左上" in prompt:
         position = "TopLeft"
@@ -189,6 +211,7 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         if not extra.get("image_upload_id"):
             warning = "图片水印需提供已上传的图片素材 upload_id；未指定时不会叠加图片。"
 
+    # 3. 确有水印意图但没给文字 → 才用默认文字（不再是无条件填充）
     if not text:
         text = "靠谱的不靠谱工坊"
     return text[:24], position, style, extra, warning
