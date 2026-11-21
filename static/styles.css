@@ -492,10 +492,17 @@ main {
 
 .section-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 40px;
+  gap: 18px 40px;
   margin-bottom: 28px;
+}
+
+/* 标题块保证最小可读宽度：结果区右侧按钮多时不再把标题挤成两三行碎字 */
+.section-heading > :first-child {
+  flex: 1 1 380px;
+  min-width: 0;
 }
 
 .section-heading h2 {
@@ -1768,6 +1775,16 @@ main {
   align-items: center;
   gap: 9px;
   flex-wrap: wrap;
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+/* 产物按钮容器：原来是裸 span（inline），按钮和说明文字混在一条内联流里随意折行 */
+.artifact-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
 }
 
 .simulation-chip {
@@ -1934,18 +1951,23 @@ main {
   font-size: 12px;
 }
 
+/* accent 底的标签/单位要跟随主题 ink 取色：
+   此前硬编码 rgba(11,13,10,.6) 是给 lime（黄绿底）配的深色，
+   在 porcelain（蓝底 #3555e8）和 teal（青底）上深字压深底，几乎读不出来。 */
 .metric-accent > span,
-.metric-accent small {
-  color: rgba(11, 13, 10, 0.6);
+.metric.metric-accent small {
+  color: inherit;
+  opacity: 0.82;
 }
 
 .metric strong {
-  margin: 11px 0 2px;
+  margin: 11px 0 4px;
   font-family: var(--font-mono);
   font-size: clamp(26px, 3.2vw, 42px);
   font-weight: 450;
   letter-spacing: -0.07em;
-  line-height: 1.05;
+  /* 1.05 的行盒装不住中文全角字形，下缘会压到下方单位标签上 */
+  line-height: 1.15;
 }
 
 .metric small {

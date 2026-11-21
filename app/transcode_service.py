@@ -1928,20 +1928,33 @@ def transcode(
                 item.update(extra)
             result["artifacts"].append(item)
 
+        media_item: dict | None = None
         if media_artifact and artifact_path is not None and artifact_path.exists():
+            before_artifacts = len(result["artifacts"])
             _register_artifact(media_artifact, artifact_path, artifact_filename)
-            if media_artifact == "frames" and result["artifacts"]:
-                result["frames_zip_url"] = result["artifacts"][-1]["download_url"]
-                result["frames_zip_key"] = result["artifacts"][-1]["obs_key"]
+            if len(result["artifacts"]) > before_artifacts:
+                media_item = result["artifacts"][-1]
+            if media_artifact == "frames" and media_item:
+                result["frames_zip_url"] = media_item["download_url"]
+                result["frames_zip_key"] = media_item["obs_key"]
 
         for seg_path, seg in highlight_files:
             _register_artifact("highlight", seg_path, seg_path.name,
                                {"start": seg["start"], "end": seg["end"], "reason": seg.get("reason", "")})
 
         report(96, "上传结果到 OBS")
-        # 6. 生成短时签名下载 URL；过期后自动删除成品与源文件
-        output_bucket = settings.obs_bucket_done if needs_video_encode else settings.obs_bucket_upload
-        download_url = sign_url_autodelete(output_key, settings.signed_url_ttl_seconds, bucket=output_bucket)
+        # 纯图片/动图任务（无转码、无水印、无裁剪）的主产物就是该产物本身。
+        # 旧实现把源视频换个签名当成"输出"，页面上就多出一个下载原片的按钮——
+        # 用户没有要求视频产物时它没有任何意义，还会让前端误判主产物是视频。
+        if media_item and not needs_video_encode:
+            output_filename = media_item["filename"]
+            output_size_mb = media_item["size_mb"]
+            output_key = media_item["obs_key"]
+            download_url = media_item["download_url"]
+        else:
+            # 6. 生成短时签名下载 URL；过期后自动删除成品与源文件
+            output_bucket = settings.obs_bucket_done if needs_video_encode else settings.obs_bucket_upload
+            download_url = sign_url_autodelete(output_key, settings.signed_url_ttl_seconds, bucket=output_bucket)
         # 源文件（上传桶）在短时链接过期后也自动删除
         schedule_delete(settings.obs_bucket_upload, source_key, settings.signed_url_ttl_seconds)
 

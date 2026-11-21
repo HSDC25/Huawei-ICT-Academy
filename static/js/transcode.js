@@ -403,12 +403,14 @@ export async function runTranscode() {
     dom.resultOverlayLabel.textContent = opMeta.overlay;
     dom.resultOverlayNote.textContent = `FFmpeg 已${opMeta.verb} ${formatSize(outputMb)} MB · 已存入 OBS`;
 
-    // 下载按钮文案：逐帧 + 叠加水印时主产物是视频，不能仍写"下载图集"
+    // 下载按钮文案：只有真的叠加了水印、且主产物是视频时才叫"下载水印视频"。
+    // 旧实现只看"逐帧 + 主产物是视频 + 有 ZIP"，纯逐帧任务的主产物一直是源视频，
+    // 于是没要求水印的用户也会看到一个"下载水印视频"按钮，点开还是原片。
     if (dom.downloadOutputText) {
+      const hasWatermark = Boolean(String(result.watermark_text || "").trim());
       const primaryIsVideo = /\.(mp4|mov|webm)$/i.test(outputFilename || "");
-      dom.downloadOutputText.textContent = (isFrames && primaryIsVideo && result.frames_zip_url)
-        ? "下载水印视频"
-        : opMeta.dlText;
+      const watermarkedPrimary = isFrames && hasWatermark && primaryIsVideo && Boolean(result.frames_zip_url);
+      dom.downloadOutputText.textContent = watermarkedPrimary ? "下载水印视频" : opMeta.dlText;
     }
 
     // 产物清单：主视频之外的可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
@@ -444,11 +446,13 @@ export async function runTranscode() {
         artifactBox.append(link);
       });
       if (result.frames_capped) {
-        const note = document.createElement("small");
-        // 上限由磁盘/内存预算动态决定，不再是固定 300 帧
+        // 预算说明是"导出结果说明"，不是可下载产物：旧实现把它塞进按钮容器，
+        // 长句和下载按钮挤在同一内联流里，才出现按钮区错行、文字压边的情况。
         const budget = result.frame_budget ? `（${result.frame_budget}）` : "";
-        note.textContent = `完整逐帧受资源预算限制${budget}，本次导出 ${result.screenshot_count || 0} 帧。`;
-        artifactBox.append(note);
+        const shown = frameItems.length;
+        const total = result.screenshot_count || shown;
+        dom.shotNote.textContent =
+          `共 ${total} 帧（完整逐帧受资源预算限制${budget}），此处展示前 ${shown} 张，完整集请下载 ZIP。`;
       }
     }
 
