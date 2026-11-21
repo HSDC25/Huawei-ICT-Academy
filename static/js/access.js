@@ -5,7 +5,7 @@
  * 而且页面一加载就强制弹窗对「只想看看」的用户很不友好（WCAG 2.4.3 / 3.3.1 / 3.3.2）。
  * 现在改成：按需触发（接口 401 或用户点「访问口令」），带 label、错误提示与焦点管理。
  */
-import { ACCESS_KEY } from "./core.js?v=20261121d";
+import { ACCESS_KEY } from "./core.js?v=20261121e";
 
 let dialogEl = null;
 let inputEl = null;

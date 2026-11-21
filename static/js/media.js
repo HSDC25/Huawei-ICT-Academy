@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261121d";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261121e";
 
 const IMAGE_MEDIA_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 

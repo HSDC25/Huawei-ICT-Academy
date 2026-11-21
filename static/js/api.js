@@ -1,5 +1,5 @@
-import { ACCESS_KEY } from "./core.js?v=20261121d";
-import { requestAccessToken } from "./access.js?v=20261121d";
+import { ACCESS_KEY } from "./core.js?v=20261121e";
+import { requestAccessToken } from "./access.js?v=20261121e";
 
 async function requestJson(url, options = {}) {
   const headers = new Headers(options.headers || {});
@@ -12,6 +12,30 @@ async function requestJson(url, options = {}) {
   if (access) headers.set("X-Access-Token", access);
 
   return fetch(url, { ...options, headers });
+}
+
+/**
+ * 把 FastAPI 的 detail 压成一句人话。
+ *
+ * 422 的 detail 是**数组**（pydantic 校验错误列表），旧实现只认字符串，
+ * 于是所有参数问题在界面上都显示成"请求失败（HTTP 422）"——完全看不出是哪个字段。
+ */
+function describeDetail(detail) {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const lines = detail.slice(0, 4).map((item) => {
+      if (!item || typeof item !== "object") return String(item);
+      const loc = Array.isArray(item.loc)
+        ? item.loc.filter((part) => part !== "body" && part !== "query" && part !== "path").join(".")
+        : "";
+      const msg = item.msg || item.type || "校验失败";
+      return loc ? `${loc}：${msg}` : msg;
+    });
+    return `请求参数不被接受（${lines.join("；")}）`;
+  }
+  if (typeof detail === "object") return detail.msg || detail.message || JSON.stringify(detail);
+  return String(detail);
 }
 
 export async function fetchJson(url, options = {}) {
@@ -33,7 +57,8 @@ export async function fetchJson(url, options = {}) {
     let message = `请求失败（HTTP ${response.status}）`;
     try {
       const body = await response.json();
-      if (body && typeof body.detail === "string") message = body.detail;
+      const described = describeDetail(body && body.detail);
+      if (described) message = described;
     } catch {
       // 保留状态码提示
     }
