@@ -196,3 +196,40 @@
 - 无头 Chrome 实测：单图上传后 `imageMode=true`、`video` 无 src 且不可见、控制条不可见、
   `<img>` 可见且 `naturalWidth` 回填到"规格"；无 console error / exception。
   移除素材切回示例视频后 `imageMode=false`、video 与自定义控制条**都恢复可见**（无回归）。
+
+## 13. 下载不再弹"是否离开该网站"：改为同源票据下载（2026-11-21）
+
+**现象**：点「下载 GIF」弹"是否离开该网站？"。点取消什么也没下到，点确定则跳走、页面里的上传素材与结果全丢。
+
+**根因**（两件事叠加）：
+1. 结果里的 `download_url` 是 **OBS 跨域签名 URL**。浏览器只对**同源**链接兑现 `<a download>`；
+   跨域链接上 download 属性被忽略，点击就退化成"当前页导航到那个 URL"。
+2. 页面有 `beforeunload` 守卫（素材与结果只在内存里，离开就丢），于是这次导航被拦下来问话。
+
+也就是说，弹窗不是 bug 的起因，而是**跨域链接无法直接下载**这件事被守卫暴露了出来。
+同一个坑对"下载 MP4 / 下载图片 / 逐帧 ZIP / 各产物链接"都成立（MP4 那个之前靠 `target="_blank"`
+遮住了，实际是新开标签而不是下载）。
+
+**修法**：
+- 后端新增 **一次性下载票据**：`_ticket_url(obs_key, filename, media_type)` 登记
+  `{key, bucket, filename, media_type}`，返回**同源**地址 `/api/files/{token}`。
+  桶按对象键前缀判定（`output/` → 成品桶，其余 → 上传桶），避免签名签到错误的桶上。
+- `/api/files/{token}` 用 `download_from_obs` 取回对象，`FileResponse(filename=...)`
+  自带 `Content-Disposition: attachment`，响应结束后用 `BackgroundTask` 清临时目录。
+- **鉴权走路径签名而不是口令头**：下载是普通 `<a>` 导航，带不上 `X-Access-Token`，
+  所以复用仓库已有的 `_download_url()`（与 `/api/plans/{id}/plan` 同一套机制），
+  路由里用 `_require_download()` 验签 —— 否则链接会 401。
+- 覆盖点：GIF 合成、GIF 拆帧 ZIP、裁剪、高光、图片缩放，以及转码结果
+  （`_attach_download_tickets()` 给主产物 / 各产物 / 逐帧 ZIP 补 `file_url`，
+  用浅拷贝避免每次轮询都签发新票据）。
+- 前端优先用同源地址：`file_url` 存在时去掉 `target`，让下载原地落盘；
+  旧结果没有票据时才回退到跨域 URL + `target="_blank"`（至少不带走当前页）。
+
+**验证**：
+- `tests/test_same_origin_download.py`（4 条）：结果带同源 `file_url`、票据能把文件流成
+  `attachment`、未知票据被拒、前端四处下载点都优先 `file_url`。
+- 全量 `145 passed / 5 skipped`。
+- 无头 Chrome 实测（真实拖 2 张图 → 合成 GIF → 点下载）：
+  `href=/api/files/{token}?exp=…&sig=…`（同源 + 带签名）、`target` 为空、`download` 属性在、
+  **点击前后 `Page.frameNavigated` 计数不变（没有发生导航）**、下载目录里真的出现
+  `animation.gif`、页面 URL 仍是应用本身。

@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261121e";
-import { fetchJson } from "./api.js?v=20261121e";
-import { paintPreview } from "./media.js?v=20261121e";
+import { dom, formatSize, state, toast } from "./core.js?v=20261121f";
+import { fetchJson } from "./api.js?v=20261121f";
+import { paintPreview } from "./media.js?v=20261121f";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -239,10 +239,14 @@ export async function runTranscode() {
     setTranscodeProgress(90, "UPLOAD / 结果已传回 OBS，生成下载链接…");
 
     const downloadUrl = result.download_url;
-    if (downloadUrl) {
-      dom.downloadOutput.href = downloadUrl;
+    // 同源下载优先：OBS 签名 URL 跨域，`download` 属性会被浏览器忽略，点击变成
+    // 当前页跳转并触发 beforeunload 拦截。file_url 是后端票据换来的同源地址。
+    const downloadHref = result.file_url || downloadUrl;
+    if (downloadHref) {
+      dom.downloadOutput.href = downloadHref;
       dom.downloadOutput.setAttribute("download", outputFilename);
-      dom.downloadOutput.target = "_blank";
+      if (result.file_url) dom.downloadOutput.removeAttribute("target");
+      else dom.downloadOutput.target = "_blank";
       dom.downloadOutput.classList.remove("is-hidden");
     }
 
@@ -302,9 +306,12 @@ export async function runTranscode() {
         dom.shotGrid.append(link);
       });
       dom.shotKind.textContent = "服务端截取封面";
-      if (result.frames_zip_url) {
-        dom.downloadFrames.href = result.frames_zip_url;
+      const zipHref = result.frames_zip_file_url || result.frames_zip_url;
+      if (zipHref) {
+        dom.downloadFrames.href = zipHref;
         dom.downloadFrames.setAttribute("download", "frames.zip");
+        if (result.frames_zip_file_url) dom.downloadFrames.removeAttribute("target");
+        else dom.downloadFrames.target = "_blank";
         dom.downloadFrames.textContent = "下载全部封面 (ZIP)";
         dom.downloadFrames.classList.remove("is-hidden");
       }
@@ -442,9 +449,12 @@ export async function runTranscode() {
         seen.add(a.download_url);
         const link = document.createElement("a");
         link.className = "download-button";
-        link.href = a.download_url;
-        link.target = "_blank";
-        link.rel = "noopener";
+        // 同源票据优先；没有票据（旧结果）时才回落到跨域签名 URL + 新标签
+        link.href = a.file_url || a.download_url;
+        if (!a.file_url) {
+          link.target = "_blank";
+          link.rel = "noopener";
+        }
         link.setAttribute("download", a.filename || "artifact");
         const icon = document.createElement("img");
         icon.className = "hmos";

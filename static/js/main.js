@@ -8,13 +8,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261121e";
-import { bindAccessTrigger } from "./access.js?v=20261121e";
-import { fetchJson } from "./api.js?v=20261121e";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261121e";
-import { setupVideoPlayers } from "./player.js?v=20261121e";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121e";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121e";
+} from "./core.js?v=20261121f";
+import { bindAccessTrigger } from "./access.js?v=20261121f";
+import { fetchJson } from "./api.js?v=20261121f";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261121f";
+import { setupVideoPlayers } from "./player.js?v=20261121f";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121f";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121f";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -726,9 +726,16 @@ function renderGifResult(result) {
       `${result.width || "?"}×${result.height || "?"} · ${result.frames || 0} 帧 · ${formatSize(mb)} MB`;
   }
   if (dom.gifDownload) {
-    dom.gifDownload.href = result.download_url || "#";
+    // 同源地址优先：OBS 签名 URL 跨域，浏览器会忽略跨域链接上的 download 属性，
+    // 点击变成"当前页跳转"，进而触发 beforeunload 的"是否离开该网站"。
+    // file_url 由后端票据换取，是真正能落盘的下载。
+    const href = result.file_url || result.download_url || "";
+    dom.gifDownload.href = href || "#";
     dom.gifDownload.setAttribute("download", "animation.gif");
-    dom.gifDownload.classList.toggle("is-hidden", !result.download_url);
+    // 跨域回落时开新标签，至少不会把当前页带走
+    if (href && !result.file_url) dom.gifDownload.target = "_blank";
+    else dom.gifDownload.removeAttribute("target");
+    dom.gifDownload.classList.toggle("is-hidden", !href);
   }
   dom.gifResult.classList.remove("is-hidden");
 }

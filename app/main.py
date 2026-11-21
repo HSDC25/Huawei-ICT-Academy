@@ -23,6 +23,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .config import STATIC_DIR, settings
@@ -149,6 +150,69 @@ def _recall(store: OrderedDict, key: str):
         store.pop(key, None)
         return None
     return value
+
+
+# 同源下载票据。
+#
+# OBS 签名 URL 是**跨域**的，而浏览器只对同源链接兑现 <a download>；跨域链接上
+# download 属性被忽略，点击会变成"当前页跳转"——于是页面的 beforeunload 守卫
+# 弹出"是否离开该网站"，用户点取消就什么也没下到，点确定则丢失页面状态。
+# 这里改为签发一次性票据，由 /api/files/{token} 同源流式回传。
+download_tickets: OrderedDict[str, object] = OrderedDict()
+
+
+def _bucket_for_key(obs_object_key: str) -> str:
+    """按对象键前缀判断落在哪个桶：产物 output/ 走成品桶，其余走上传桶。"""
+    if obs_object_key.startswith("output/"):
+        return settings.obs_bucket_done
+    return settings.obs_bucket_upload
+
+
+def _ticket_url(obs_object_key: str, filename: str, media_type: str = "application/octet-stream") -> str:
+    """在结果里附一个同源下载地址；没有对象键时返回空串，前端回落到签名 URL。
+
+    地址用 `_download_url()` 签名（与 `/api/plans/{id}/plan` 同一套机制）：
+    下载是普通 `<a>` 导航，带不上 X-Access-Token 头，只能靠路径签名放行。
+    """
+    if not obs_object_key:
+        return ""
+    token = uuid.uuid4().hex
+    _remember(
+        download_tickets,
+        token,
+        {
+            "key": obs_object_key,
+            "filename": Path(filename).name or "download",
+            "bucket": _bucket_for_key(obs_object_key),
+            "media_type": media_type,
+        },
+    )
+    return _download_url(f"/api/files/{token}")
+
+
+def _attach_download_tickets(result: dict) -> dict:
+    """给转码结果补同源下载地址（主产物、各产物、逐帧 ZIP）。
+
+    返回浅拷贝，避免把票据写回已存储的结果——那样每次轮询都会签发一批新票据。
+    """
+    if not isinstance(result, dict) or not result:
+        return result
+    decorated = dict(result)
+    main_key = decorated.get("obs_output_key") or ""
+    if main_key:
+        decorated["file_url"] = _ticket_url(main_key, decorated.get("output_filename") or "output")
+    artifacts = decorated.get("artifacts")
+    if isinstance(artifacts, list) and artifacts:
+        decorated["artifacts"] = [
+            {**item, "file_url": _ticket_url(item.get("obs_key", ""), item.get("filename") or "artifact")}
+            if isinstance(item, dict) and item.get("obs_key")
+            else item
+            for item in artifacts
+        ]
+    zip_key = decorated.get("frames_zip_key") or ""
+    if zip_key:
+        decorated["frames_zip_file_url"] = _ticket_url(zip_key, "frames.zip", "application/zip")
+    return decorated
 
 
 used_login_tickets: OrderedDict[str, float] = OrderedDict()
@@ -802,6 +866,7 @@ def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
         "bytes": info.get("bytes"),
         "format": ext,
         "download_url": url,
+        "file_url": _ticket_url(out_key, out_name),
         "obs_key": out_key,
     })
 
@@ -834,6 +899,7 @@ def media_build_gif(payload: GifBuildRequest, request: Request) -> Response:
             raise HTTPException(status_code=502, detail="GIF 上传 OBS 失败。")
     url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
+                                 "file_url": _ticket_url(out_key, "animation.gif", "image/gif"),
                                  "width": info.get("width"), "height": info.get("height"),
                                  "bytes": info.get("bytes"), "frames": len(imgs)})
 
@@ -861,6 +927,7 @@ def media_gif_frames(payload: GifFramesRequest, request: Request) -> Response:
             raise HTTPException(status_code=502, detail="逐帧 ZIP 上传 OBS 失败。")
     url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
+                                 "file_url": _ticket_url(out_key, "gif_frames.zip", "application/zip"),
                                  "frames": info["frames"], "format": info["format"]})
 
 
@@ -897,6 +964,7 @@ def media_clip(payload: ClipRequest, request: Request) -> Response:
             raise HTTPException(status_code=502, detail="裁剪结果上传 OBS 失败。")
     url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
     return JSONResponse(content={"obs_key": out_key, "download_url": url,
+                                 "file_url": _ticket_url(out_key, "clip.mp4", "video/mp4"),
                                  "start": payload.start, "end": end, "precise": payload.precise,
                                  "duration_seconds": info.get("duration_seconds"),
                                  "is_hdr": info.get("is_hdr"), "bytes": info.get("bytes")})
@@ -968,6 +1036,7 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
             if upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
                 results.append({"start": s, "end": e, "reason": h.get("reason", ""),
                                 "download_url": sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or "",
+                                "file_url": _ticket_url(out_key, f"highlight_{idx+1}.mp4", "video/mp4"),
                                 "obs_key": out_key, "bytes": ci.get("bytes")})
         if not results:
             raise HTTPException(status_code=422, detail="高光裁剪未产出文件。")
@@ -993,6 +1062,32 @@ def uploaded_content(upload_id: str, request: Request) -> Response:
     if not url:
         raise HTTPException(status_code=502, detail="生成 OBS 下载链接失败。")
     return JSONResponse(content={"preview_url": url})
+
+
+@app.get("/api/files/{token}")
+def download_by_ticket(token: str, request: Request) -> Response:
+    """按票据同源回传产物。
+
+    OBS 签名 URL 跨域，`<a download>` 在跨域链接上会被浏览器忽略，点击变成当前页
+    跳转，触发 beforeunload 的"是否离开该网站"。同源接口 + Content-Disposition
+    才能让下载真的落到磁盘，且不打断页面状态。
+    """
+    # 只校验路径签名，不校验访问口令头：下载是普通 <a> 导航，带不上自定义头
+    _require_download(request)
+    ticket = _recall(download_tickets, token)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="下载链接已失效，请重新生成。")
+    tmp = tempfile.mkdtemp(prefix="dl_")
+    path = download_from_obs(ticket["key"], tmp, bucket=ticket["bucket"])
+    if not path:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise HTTPException(status_code=404, detail="产物不存在或已过期。")
+    return FileResponse(
+        path,
+        filename=ticket["filename"],
+        media_type=ticket["media_type"],
+        background=BackgroundTask(shutil.rmtree, tmp, ignore_errors=True),
+    )
 
 
 @app.get("/api/media/sample")
@@ -1292,11 +1387,11 @@ async def transcode_job_status(job_id: str, request: Request) -> JSONResponse:
         "poll_interval_ms": state.get("poll_interval_ms", _transcode_poll_interval_ms()),
     }
     if state["status"] == "succeeded":
-        content["result"] = state.get("result")
+        content["result"] = _attach_download_tickets(state.get("result") or {})
     elif state["status"] == "failed":
         content["error"] = state.get("error", "转码失败。")
         if state.get("result"):
-            content["result"] = state["result"]
+            content["result"] = _attach_download_tickets(state["result"])
     return JSONResponse(content=content)
 
 
@@ -1310,8 +1405,13 @@ async def download_result(result_id: str, request: Request) -> Response:
     url = result.get("download_url", "")
     if not url:
         raise HTTPException(status_code=404, detail="下载链接缺失。")
+    main_key = result.get("obs_output_key") or ""
     return JSONResponse(
-        content={"download_url": url, "filename": result.get("output_filename", "")}
+        content={
+            "download_url": url,
+            "filename": result.get("output_filename", ""),
+            "file_url": _ticket_url(main_key, result.get("output_filename") or "output") if main_key else "",
+        }
     )
 
 

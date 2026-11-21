@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261121e";
-import { applyMedia, captureFrames } from "./media.js?v=20261121e";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261121e";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261121f";
+import { applyMedia, captureFrames } from "./media.js?v=20261121f";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261121f";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
