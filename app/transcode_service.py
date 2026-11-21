@@ -30,6 +30,22 @@ from .obs import (
 )
 from .planner import plan_fingerprint
 
+# 单张图片源支持的扩展名（上传白名单只放行这三类）
+STILL_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
+
+
+def _is_deep_pix_fmt(pix_fmt: str) -> bool:
+    """判断像素格式是否高于 8 bit（16-bit PNG / 10-bit 等）。
+
+    单图水印若统一按 8 bit 处理，16-bit PNG 会被静默降位深。
+    overlay 默认 format=auto 实测直接退成 rgba，必须显式用 rgba64 工作位深。
+    """
+    pf = (pix_fmt or "").lower()
+    if not pf:
+        return False
+    return any(token in pf for token in ("48", "64", "16le", "16be", "p10", "p12", "p16"))
+
+
 
 def _image_pattern(first: Path) -> tuple[str, int]:
     """从首张图片名推出 image2 序列 pattern 与起始序号。
@@ -967,11 +983,18 @@ def _create_pattern_tile(
     spacing: int = 24,
     color: str = "0xFFFFFF",
     alpha: int = 90,
+    width: int = 0,
+    height: int = 0,
 ) -> None:
-    """生成可平铺的水印图案 tile（PNG/RGBA）。
+    """生成可平铺的水印图案（PNG/RGBA）。
 
     style=tiled     —— 全屏斜纹，较明显的低对比斜线
     style=invisible —— 弱可见水印，极低 alpha 的细密斜线（肉眼几乎不可见）
+
+    传入 width/height 时直接按整幅画面尺寸生成：旧实现只生成 spacing×4 的
+    小 tile，overlay 放在 0:0，结果"全屏斜纹"实际只有左上角一小块
+    （2026-11-21 实测 PSNR：角落 34 dB / 其余 46 dB）。整幅 geq 在 1080p
+    约 0.2 s、4K 约 0.3 s，一次性生成远比重编码期间逐帧计算划算。
 
     geq 表达式必须写全 r/g/b 四通道，否则 ffmpeg 报
     'A luminance or RGB expression is mandatory'（实测）。
@@ -998,8 +1021,11 @@ def _create_pattern_tile(
         import math
         phase = f"X+{math.tan(math.radians(a)):.4f}*Y"
 
-    # tile 尺寸取 spacing 的整数倍，保证平铺无缝
-    tile = max(32, int(spacing) * 4)
+    if width > 0 and height > 0:
+        tile_w, tile_h = int(width), int(height)
+    else:
+        # 未给画面尺寸时退回小 tile（仅用于需要平铺的旧调用）
+        tile_w = tile_h = max(32, int(spacing) * 4)
     line_w = 3 if style == "tiled" else 2
     # alpha：斜纹用传入值，隐形压到很低
     a_hi = int(alpha) if style == "tiled" else 20
@@ -1010,7 +1036,7 @@ def _create_pattern_tile(
         f"a='if(lt(mod({phase}\\,{spacing})\\,{line_w})\\,{a_hi}\\,0)'"
     )
     args = [
-        "-f", "lavfi", "-i", f"color=c=black@{0}:s={tile}x{tile}:d=0.04,format=rgba",
+        "-f", "lavfi", "-i", f"color=c=black@{0}:s={tile_w}x{tile_h}:d=0.04,format=rgba",
         "-vf", ge + ",format=rgba",
         "-frames:v", "1", "-y", str(output_path),
     ]
@@ -1046,6 +1072,92 @@ def _create_watermark_png(
     ok, msg = _run_ffmpeg(args, timeout=30)
     if not ok:
         print(f"[Watermark] generate failed: {msg[:300]}")
+
+
+def watermark_image(
+    src: Path,
+    out: Path,
+    *,
+    watermark_path: Path | None = None,
+    position: str = "BottomRight",
+    text: str = "",
+    style: str = "text",
+    opacity: float = 0.0,
+    extra: dict | None = None,
+    width: int = 0,
+    height: int = 0,
+    pix_fmt: str = "",
+) -> dict[str, Any]:
+    """给单张图片叠加水印，产物仍是图片（不是视频）。
+
+    单图源没有"帧"和"时长"概念：旧实现直接走视频编码链，实测产出一个
+    nb_frames=1、duration=0.04 的 mp4，还把 RGB 压成 yuv420p，等于把 4K 图
+    变成一段 0.04 秒的废片。这里按图片重编码：
+      - tiled / invisible —— 整幅平铺（tile 由调用方按画面尺寸生成）
+      - text / image      —— 按 position 常量叠加
+    位深高于 8 bit 时用 rgba64 工作格式，避免 16-bit PNG 被静默降位深。
+    """
+    deep = _is_deep_pix_fmt(pix_fmt)
+    work_fmt = "rgba64" if deep else "rgba"
+    ext = out.suffix.lower()
+    wpos = str(position or "").lower().replace("-", "")
+    wm_style = str(style or "text").lower()
+    wm_extra = extra or {}
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    args = ["-i", str(src)]
+    vf = ""
+    if watermark_path is not None and watermark_path.exists():
+        if wm_style in ("tiled", "invisible"):
+            op = opacity if 0 < opacity <= 1 else (0.35 if wm_style == "tiled" else 0.08)
+            graph = (
+                f"[0:v]format={work_fmt}[base];"
+                f"[1:v]format={work_fmt},colorchannelmixer=aa={op:.4f}[wm];"
+                f"[base][wm]overlay=0:0:format=auto[v]"
+            )
+        else:
+            margin = max(16, round((width or 1280) * 0.022))
+            if "center" in wpos:
+                x, y = "(W-w)/2", "(H-h)/2"
+            else:
+                x = f"W-w-{margin}" if "right" in wpos else f"{margin}"
+                y = f"H-h-{margin}" if "bottom" in wpos else f"{margin}"
+            graph = (
+                f"[0:v]format={work_fmt}[base];"
+                f"[1:v]format={work_fmt}[wm];"
+                f"[base][wm]overlay={x}:{y}:format=auto[v]"
+            )
+        args += ["-i", str(watermark_path), "-filter_complex", graph, "-map", "[v]"]
+    elif text:
+        # 没有 PNG 素材（例如滚动文字样式落在静图上）：滚动对单图无意义，落成静态文字
+        fontfile = _resolve_cjk_font()
+        font_size = max(22, round(max(width or 1280, height or 720) * 0.036))
+        margin = max(16, round((height or 720) * 0.05))
+        txt = out.parent / "_still_wm.txt"
+        txt.write_text(text, encoding="utf-8")
+        drawtext = (
+            f"drawtext=textfile='{_ffmpeg_filter_path(txt)}':fontcolor=0xB0B0B0"
+            f":fontsize={font_size}:borderw=2:bordercolor=black@0.55"
+            f":x=(w-text_w)/2:y=h-text_h-{margin}"
+        )
+        if fontfile:
+            drawtext += f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
+        vf = drawtext
+
+    codec_args = {
+        ".png": ["-c:v", "png", "-pix_fmt", "rgba64be" if deep else "rgba"],
+        ".jpg": ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p"],
+        ".jpeg": ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p"],
+        ".webp": ["-c:v", "libwebp", "-quality", "92", "-pix_fmt", "yuva420p"],
+    }.get(ext, ["-c:v", "png", "-pix_fmt", "rgba64be" if deep else "rgba"])
+    if vf:
+        args += ["-vf", vf]
+    args += ["-frames:v", "1", *codec_args, "-y", str(out)]
+
+    ok, msg = _run_ffmpeg(args, timeout=180)
+    if not ok or not out.exists():
+        return {"error": f"图片水印处理失败: {msg[-300:]}"}
+    return {"ok": True, "bytes": out.stat().st_size}
 
 
 def _extract_thumbnails(
@@ -1370,6 +1482,15 @@ def transcode(
         else:
             print(f"[Transcode] SDR content (transfer={meta.get('color_transfer', 'unknown')})")
 
+        # 单张图片源：没有帧/时长概念，水印要叠在图上，不能走视频编码。
+        # 判定用 media.is_image（上传时已标）或扩展名 + 无时长双保险。
+        src_ext = source_path.suffix.lower().lstrip(".")
+        is_still_source = bool(media.get("is_image")) or (
+            src_ext in STILL_IMAGE_EXTS and not meta.get("duration_seconds")
+        )
+        if is_still_source:
+            print(f"[Transcode] still image source detected (ext={src_ext})")
+
         # 1b. 存储桶配额闸：桶容量 20 GB / 拦截阈值 10 GB（settings.obs_quota_mb / obs_block_mb）
         # 整段逐帧会批量落盘再上传，必须先把"本次预计新增"算进去，超阈值直接拒绝，
         # 避免白跑一遍导出再把成品桶撑爆。
@@ -1463,7 +1584,8 @@ def transcode(
                 watermark_path = tmp / f"wm_{wm_style}.png"
                 _create_pattern_tile(watermark_path, style=wm_style, angle_deg=angle,
                                      spacing=spacing, color=color,
-                                     alpha=int(wm_opacity * 255) if wm_opacity > 0 else 90)
+                                     alpha=int(wm_opacity * 255) if wm_opacity > 0 else 90,
+                                     width=width, height=height)
                 if not watermark_path.exists():
                     watermark_path = None
             elif "scroll" in wm_pos.lower():
@@ -1756,6 +1878,36 @@ def transcode(
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = output_path  # 从裁剪结果截帧
             report(70, "片段裁剪完成")
+        elif needs_video_encode and is_still_source:
+            # 单图源：叠水印后仍输出图片，绝不产出 0.04 秒的假视频
+            suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
+            out_ext = src_ext if src_ext in STILL_IMAGE_EXTS else "png"
+            output_filename = f"{stem}{suffix}.{out_ext}"
+            output_path = tmp / "output" / output_filename
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            _wm_pos = watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight"
+            _wm_text = str(watermark_step.get("params", {}).get("text", "")) if watermark_step else ""
+            print(f"[Transcode] watermarking still image -> {output_filename}")
+            wi = watermark_image(
+                source_path, output_path,
+                watermark_path=watermark_path,
+                position=_wm_pos,
+                text=_wm_text,
+                style=wm_style,
+                opacity=wm_opacity,
+                extra=wm_extra,
+                width=width,
+                height=height,
+                pix_fmt=str(meta.get("pix_fmt") or ""),
+            )
+            report(80, "图片水印完成")
+            if "error" in wi:
+                result["status"] = "failed"
+                result["error"] = wi["error"]
+                return result
+            output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
+            frames_source = source_path
+            result["output_kind"] = "image"
         elif needs_video_encode:
             suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
             output_filename = f"{stem}{suffix}.mp4"

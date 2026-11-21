@@ -1,5 +1,5 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261121a";
-import { fetchJson } from "./api.js?v=20261121a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261121b";
+import { fetchJson } from "./api.js?v=20261121b";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -321,6 +321,8 @@ export async function runTranscode() {
     const isResize = artifact === "resize" || planSteps.includes("media.resize");
     const isClip = planSteps.includes("media.clip");
     const isHighlight = planSteps.includes("media.highlight");
+    // 单图源产物是图片：不能沿用默认分支的"下载 MP4"文案
+    const isImageOutput = /\.(png|jpe?g|webp)$/i.test(outputFilename || "");
 
     // 操作类型元数据：标签、按钮文案、overlay 文本
     const opMeta = isGif ? {
@@ -338,6 +340,11 @@ export async function runTranscode() {
         overlay: "IMAGE OUTPUT", chip: "服务端图片缩放",
         compressionLabel: "输出尺寸", sizesLabel: "源帧 → 缩放",
         shotsLabel: "图片数", dlText: "下载图片",
+    } : isImageOutput ? {
+        label: "图片处理", verb: "处理", button: "重新处理图片",
+        overlay: "IMAGE OUTPUT", chip: "服务端图片处理",
+        compressionLabel: "输出体积", sizesLabel: "源图 → 输出",
+        shotsLabel: "输出图片", dlText: "下载图片",
     } : isClip ? {
         label: "裁剪片段", verb: "生成", button: "重新裁剪",
         overlay: "CLIP OUTPUT", chip: "服务端视频裁剪",
@@ -394,8 +401,12 @@ export async function runTranscode() {
 
     // disclaimer
     const wmText = result.watermark_text;
+    const wmStyle = String(result.watermark_style || "text").toLowerCase();
+    const wmLabel = wmStyle === "invisible" ? "隐形水印"
+      : wmStyle === "tiled" ? "全屏斜纹水印"
+      : wmStyle === "image" ? "图片水印" : "文字水印";
     dom.disclaimer.textContent = wmText
-      ? `由服务端 FFmpeg ${opMeta.verb}；已叠加"${wmText}"文字水印；结果已上传至 OBS；下载链接 1 小时内有效。`
+      ? `由服务端 FFmpeg ${opMeta.verb}；已叠加"${wmText}"${wmLabel}；结果已上传至 OBS；下载链接 1 小时内有效。`
       : `由服务端 FFmpeg ${opMeta.verb}；结果已上传至 OBS；下载链接 1 小时内有效。`;
 
     // overlay

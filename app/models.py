@@ -23,7 +23,10 @@ ToolName = Literal[
 
 
 class MediaInfo(BaseModel):
-    kind: Literal["upload", "sample", "local"] = "sample"
+    # kind / probe_status 都要容纳 "image"：上传单张图片时服务端就是这么标的，
+    # 前端把上传响应原样回传过来。曾经 Literal 只认 ok/unknown，单图用户
+    # 一提交计划就被 pydantic 拦成 422（2026-11-21 定位）。
+    kind: Literal["upload", "sample", "local", "image"] = "sample"
     upload_id: str | None = None
     filename: str = "yanlian-demo.mp4"
     content_type: str = "video/mp4"
@@ -34,7 +37,8 @@ class MediaInfo(BaseModel):
     height: int | None = None
     codec: str | None = None
     preview_url: str | None = None
-    probe_status: Literal["ok", "unknown"] = "unknown"
+    probe_status: Literal["ok", "unknown", "image"] = "unknown"
+    is_image: bool = False
     is_hdr: bool | None = None
     hdr_type: str | None = None
     color_primaries: str | None = None

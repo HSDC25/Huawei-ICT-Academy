@@ -76,3 +76,42 @@
   温和降噪（噪点 -6.7%，细节 -5.0%）。降噪只作用于截图，主视频不降噪。
 - **新增上限**：`complete` 逐帧最多 `FRAME_HARD_LIMIT = 300` 帧，避免 GB 级 ZIP 与超长编码。
 - 相关提交：`379db32b`（默认 SDR + tone map 修正）、`3b6229e3`（1920 + 降噪）。
+
+## 10. 单图 + 隐形水印：422 / 无水印 / 0.04 秒假视频 三个连环 bug（2026-11-21）
+
+用户操作路径：只上传一张 PNG，在需求里写"给这张图片加隐形水印"。当时一提交就回 422。
+
+**10.1 422 的根因是契约不对齐，不是用户输入问题**
+- 上传单张图片时服务端把记录标成 `probe_status="image"`、`kind="image"`（`app/main.py` 分块与整文件两个上传入口），
+  而 `MediaInfo.probe_status` 的 `Literal` 只允许 `ok/unknown`。
+- 前端 `buildLocalMedia()` 又把上传响应的 `probe_status` 原样回传，pydantic 校验直接失败 → 422
+  （`detail` 是数组，前端只显示"请求失败（HTTP 422）"，所以看起来毫无线索）。
+- 修法：`MediaInfo` 接受 `image` 并新增 `is_image` 字段；前端加 `safeProbeStatus()` 白名单收敛，
+  任何未知取值都不再整单 422。
+
+**10.2 /api/transcode 复校验把水印步骤剥掉了**
+- `normalize_plan(raw_plan, "", media, mode="local")` 传入空 prompt，而按意图过滤水印的守卫写成
+  "`_extract_watermark(prompt)` 为空就删掉所有 watermark 步骤"——空 prompt 被当成"用户不要水印"，
+  于是**每个水印请求在转码阶段都被静默降级成无水转码**（这也是此前"明明要了水印却没有水印"的真因）。
+- 修法：只在 prompt 非空时做意图过滤；空 prompt 表示调用方没有意图信息，直接信任已校验过的计划。
+
+**10.3 单图源被塞进视频链，产出 0.04 秒 mp4**
+- `needs_video_encode` 只看有没有 watermark/transcode 步骤，图片源也走 `libx264 → yuv420p`，
+  实测产物 `nb_frames=1, duration=0.04`，且 RGB 被压成 4:2:0，画质白扔。
+- 修法：
+  - 计划层：`media.is_image` 时只出 `watermark`（可选 `resize`）+ `report`，不再拼 `local.transcode`
+    （`normalize_plan` 也不再为图片补 transcode 兜底）。
+  - 执行层：新增 `watermark_image()`，按图片重编码（PNG 无损 / JPEG q:v 2 / WebP 92）；
+    16-bit 源用 `rgba64` 工作格式，避免 PNG 被静默降位深（实测 `rgb48be` 源输出仍是 `rgba64be`）。
+  - 前端：结果页对图片产物用"图片处理 / 下载图片"，不再标成"下载 MP4"；水印口径按
+    `watermark_style` 区分文字/图片/斜纹/隐形。
+
+**10.4 顺带修掉的：全屏斜纹 / 隐形水印其实只盖了左上角 96×96**
+- `_create_pattern_tile` 只生成 `spacing×4` 的小 tile，`overlay=0:0` 贴在原点，
+  所以"全屏斜纹"实际是左上角一小块（PSNR 实测：角落 34 dB、其余 46 dB）。
+- 修法：按整幅画面尺寸生成图案（1080p 约 0.2 s、4K 约 0.3 s，一次性），再整幅 overlay。
+  修后视频四角 + 中心 PSNR 都在 39~45 dB，图片源四个角落全部有差异（PNG 无损，未覆盖区域会是 inf）。
+
+**验证**：`tests/test_image_watermark.py`（6 条：契约、计划、复校验、产物格式、全幅覆盖）+ 全量
+`131 passed / 5 skipped`。真实 ffmpeg 产物另做人工核验：文字水印落在右下角且可读、隐形斜纹整幅铺满、
+视频 2.000 s / 50 帧时长不变。

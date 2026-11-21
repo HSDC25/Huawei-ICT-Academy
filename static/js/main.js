@@ -8,13 +8,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261121a";
-import { bindAccessTrigger } from "./access.js?v=20261121a";
-import { fetchJson } from "./api.js?v=20261121a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261121a";
-import { setupVideoPlayers } from "./player.js?v=20261121a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121a";
+} from "./core.js?v=20261121b";
+import { bindAccessTrigger } from "./access.js?v=20261121b";
+import { fetchJson } from "./api.js?v=20261121b";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261121b";
+import { setupVideoPlayers } from "./player.js?v=20261121b";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121b";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121b";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -220,8 +220,8 @@ function promptWithWatermarkAsset(prompt) {
 // 上传卡片状态机：标题/提示/主按钮三者必须同时切换，避免"素材已就位 + 上传失败"并存
 const COMPOSER_STATES = {
   idle: {
-    title: "拖入一段视频，或点击选择",
-    hint: "视频将上传至 OBS · 服务端 FFmpeg 转码 · 最大 2 GB",
+    title: "拖入视频或图片，或点击选择",
+    hint: "视频最大 2 GB · 图片（PNG/JPG/WEBP）最大 32 MB · 统一上传至 OBS",
     label: "生成执行计划",
     disabled: false,
     retry: false,
@@ -403,6 +403,16 @@ function clearFile(event) {
   if (wasUploading) toast("已取消本次上传。");
 }
 
+// 服务端返回的 probe_status 必须收敛到契约内的取值再回传。
+// 单图上传时服务端标的是 "image"，早期 MediaInfo 只认 ok/unknown，
+// 原样回传会让 /api/plans 直接 422（前端只看到"请求失败（HTTP 422）"）。
+const PROBE_STATUSES = new Set(["ok", "unknown", "image"]);
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
+function safeProbeStatus(value, fallback = "unknown") {
+  const text = String(value || "").trim();
+  return PROBE_STATUSES.has(text) ? text : fallback;
+}
+
 async function buildLocalMedia() {
   if (!state.file) {
     const sample = state.sample || {};
@@ -416,7 +426,7 @@ async function buildLocalMedia() {
       width: sample.width ?? null,
       height: sample.height ?? null,
       codec: sample.codec ?? null,
-      probe_status: sample.probe_status || "unknown",
+      probe_status: safeProbeStatus(sample.probe_status),
     };
   }
 
@@ -432,7 +442,9 @@ async function buildLocalMedia() {
       width: state.uploadedMedia.width ?? null,
       height: state.uploadedMedia.height ?? null,
       codec: state.uploadedMedia.codec ?? null,
-      probe_status: state.uploadedMedia.probe_status || "unknown",
+      probe_status: safeProbeStatus(state.uploadedMedia.probe_status),
+      // 单图源要显式带上去：服务端据此走"图片水印"而非"视频转码"分支
+      is_image: Boolean(state.uploadedMedia.is_image),
       upload_id: state.uploadId,
       // fix-2: 双保险，发给 /api/plans 的 media 自带 preview_url，服务端回传后自然不丢
       preview_url: state.objectUrl || state.uploadedMedia?.preview_url || null,
@@ -441,10 +453,28 @@ async function buildLocalMedia() {
 
 
   // 回退到浏览器元数据
+  const extension = (state.file.name.split(".").pop() || "video").toLowerCase();
+  const looksLikeImage = IMAGE_EXTENSIONS.has(extension) || (state.file.type || "").startsWith("image/");
+  if (looksLikeImage) {
+    // 图片没有 video 元数据可等，直接按图片上报
+    return {
+      kind: "local",
+      filename: state.file.name,
+      content_type: state.file.type || `image/${extension === "jpg" ? "jpeg" : extension}`,
+      size_bytes: state.file.size,
+      size_mb: state.file.size / 1024 / 1024,
+      duration_seconds: null,
+      width: null,
+      height: null,
+      codec: extension,
+      probe_status: "image",
+      is_image: true,
+      upload_id: state.uploadId,
+    };
+  }
   await waitForMetadata(dom.sourceVideo);
   const video = dom.sourceVideo;
   const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
-  const extension = (state.file.name.split(".").pop() || "video").toLowerCase();
   return {
     kind: "local",
     filename: state.file.name,

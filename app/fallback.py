@@ -232,6 +232,86 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         "未指定编码时默认使用 H.264 + MP4，优先保证微信与浏览器兼容性。",
     ]
 
+    # ── 单张图片源：只叠水印 / 缩放，不进视频转码链 ──
+    # 图片没有帧和时长，塞进 local.transcode 只会得到一个 0.04 秒的 mp4。
+    if media.is_image:
+        _img_tight = re.sub(r"\s+", "", compact.lower())
+        wm_text, wm_pos, wm_style, wm_extra, wm_warn = _extract_watermark(compact)
+        if wm_warn:
+            warnings.append(wm_warn)
+        img_steps: list[ActionStep] = [
+            ActionStep(
+                id="inspect",
+                tool="video.inspect",
+                title="读取图片素材",
+                description="确认图片分辨率与色彩信息。",
+                params={"filename": media.filename, "width": media.width, "height": media.height},
+            )
+        ]
+        if wm_text:
+            img_steps.append(
+                ActionStep(
+                    id="watermark",
+                    tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
+                    title={
+                        "text": "叠加文字水印",
+                        "image": "叠加图片水印",
+                        "tiled": "叠加全屏斜纹",
+                        "invisible": "叠加隐形水印",
+                    }.get(wm_style, "叠加水印"),
+                    description={
+                        "text": f"将“{wm_text}”叠在图片 {wm_pos}，输出保持原格式。",
+                        "image": f"将上传的图片素材叠在图片 {wm_pos}（若未指定素材则跳过）。",
+                        "tiled": "整幅图片平铺低对比斜纹水印。",
+                        "invisible": "整幅图片平铺低可见度水印（仅供演示，不具备防提取能力）。",
+                    }.get(wm_style, f"叠加水印（{wm_pos}）。"),
+                    params={
+                        "text": wm_text,
+                        "position": wm_pos,
+                        "style": wm_style,
+                        "text_context_base64": None,
+                        **wm_extra,
+                    },
+                )
+            )
+        _img_resize = any(
+            kw in _img_tight
+            for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半")
+        ) or ("缩放" in _img_tight and "截图" not in _img_tight)
+        if _img_resize and not wm_text:
+            m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
+            img_steps.append(
+                ActionStep(
+                    id="resize",
+                    tool="media.resize",
+                    title="调整图片尺寸",
+                    description="按指定宽度缩放图片，保持宽高比输出。",
+                    params={"width": int(m.group(1)) if m else 1280, "max_length": 0,
+                            "percent": 0, "fmt": ""},
+                )
+            )
+        img_steps.append(
+            ActionStep(
+                id="report",
+                tool=f"{tool_prefix}.report",  # type: ignore[arg-type]
+                title="生成处理报告",
+                description="输出图片分辨率与体积信息。",
+                params={"include": ["size"]},
+            )
+        )
+        if not (wm_text or _img_resize):
+            warnings.append("只识别到一张图片，没有明确的水印或缩放需求；图片将原样回传，不重编码。")
+        _img_title = "图片水印" if wm_text else ("图片缩放" if _img_resize else "图片素材")
+        return AgentPlan(
+            title=_img_title,
+            summary="识别到单张图片：服务端 FFmpeg 直接在图片上处理，输出同格式图片，不上视频转码链。",
+            preset="image",
+            confidence=0.86 if (wm_text or _img_resize) else 0.55,
+            pipeline=img_steps,
+            warnings=warnings,
+            assumptions=["图片按原格式输出：PNG 无损、JPEG q2、WebP 质量 92；不产生视频文件。"],
+        )
+
     # ── 视频片段操作（裁剪 / 高光）：作为独立主任务，优先于常规转码链 ──
     clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
     wants_highlight = ("高光" in compact or ("精彩" in compact and "片段" in compact) or "最精彩的" in compact)

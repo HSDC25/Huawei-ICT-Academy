@@ -339,8 +339,12 @@ def normalize_plan(
     # 2026-11-20 代码层保险：LLM 即使幻觉出水印步骤，也要按 prompt 的真实意图过滤。
     # 纯截图/逐帧/裁剪需求或明确不要水印时，剥掉所有 watermark 步骤，
     # 避免"没要求却被加水印"（此前 system prompt 的 few-shot 示例会诱导模型照抄）。
+    #
+    # 2026-11-21 修正：prompt 为空时不代表"没要求水印"，而是"调用方没有意图信息"。
+    # /api/transcode 复校验计划时从来不传 prompt，旧逻辑于是把每个水印请求都剥成
+    # 无水的转码——用户明明要水印，成品却没有水印。意图过滤只在拿到 prompt 时生效。
     _wm_text, _, _, _, _ = _extract_watermark(prompt)
-    if not _wm_text:
+    if prompt.strip() and not _wm_text:
         steps = [s for s in steps if not s.tool.endswith(".watermark")]
 
     inspect = next((step for step in steps if step.tool == "video.inspect"), None)
@@ -358,8 +362,12 @@ def normalize_plan(
         )
     if report is None:
         report = fallback.pipeline[-1]
-    if any(step.tool == f"{tool_prefix}.watermark" for step in middle) and not any(
-        step.tool == f"{tool_prefix}.transcode" for step in middle
+    if (
+        any(step.tool == f"{tool_prefix}.watermark" for step in middle)
+        and not any(step.tool == f"{tool_prefix}.transcode" for step in middle)
+        # 单图源的"水印"不需要容器转码兜底：直接重编码图片即可，
+        # 补一个 local.transcode 会把静图变成 0.04 秒的 mp4。
+        and not media.is_image
     ):
         fallback_transcode = fallback_by_tool.get(f"{tool_prefix}.transcode")
         if fallback_transcode:
