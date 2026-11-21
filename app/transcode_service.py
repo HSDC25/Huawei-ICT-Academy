@@ -786,11 +786,11 @@ def _build_transcode_args(
     _style = str(wm_style or "text").lower()
     wm_extra = wm_extra or {}
 
-    # 平铺类水印（全屏斜纹 / 隐形弱可见）：tile 循环铺满整屏，无位置概念
-    if _style in ("tiled", "invisible") and watermark_path:
-        # 强度只在这里乘一次（tile 是不透明遮罩）。隐形取 4%：仍属"弱可见"，
-        # 但能在纯色区域留下 2~3 个灰阶的差，可被 scripts/verify_invisible_watermark.py 检出。
-        opacity = wm_opacity if 0 < wm_opacity <= 1 else (0.12 if _style == "tiled" else 0.04)
+    # 全屏斜纹水印：tile 循环铺满整屏，无位置概念。
+    # （invisible 不再走这里：图片走盲水印，视频跳过，压根没有 tile。）
+    if _style == "tiled" and watermark_path:
+        # 强度只在这里乘一次（tile 是不透明遮罩）
+        opacity = wm_opacity if 0 < wm_opacity <= 1 else 0.12
         _pre = f"[0:v]{_tonemap}[vtm];" if _tonemap else ""
         _src = "[vtm]" if _tonemap else "[0:v]"
         overlay = (
@@ -1114,6 +1114,19 @@ def watermark_image(
     wm_style = str(style or "text").lower()
     wm_extra = extra or {}
     out.parent.mkdir(parents=True, exist_ok=True)
+
+    # 隐形水印走 DWT-DCT 盲水印，不再叠图案。
+    # 图案在 8-bit 图上做不到"既看不见又测得出"：<3% 会被舍入抹平，≥3% 已能看出条纹。
+    if wm_style == "invisible":
+        from .invisible_wm import embed as _embed_blind
+
+        blind = _embed_blind(src, out, text)
+        if "error" in blind:
+            return {"error": blind["error"]}
+        blind["bytes"] = out.stat().st_size
+        if not blind.get("warnings"):
+            blind.pop("warnings", None)  # 空列表不要往下传，免得前端显示空提示
+        return blind
 
     args = ["-i", str(src)]
     vf = ""
@@ -1547,8 +1560,8 @@ def transcode(
         # 2. 生成水印素材（如有）
         #    style=text（默认）——透明底中文字 PNG；滚动文字走 drawtext
         #    style=image       ——用户上传的图片素材（从 OBS 下载）
-        #    style=tiled       ——全屏斜纹 tile
-        #    style=invisible   ——弱可见水印 tile（低 alpha，不可提取）
+        #    style=tiled       ——全屏斜纹 tile（可见水印）
+        #    style=invisible   ——不生成素材：图片走 DWT-DCT 盲水印，视频跳过
         watermark_path = None
         wm_style = "text"
         wm_opacity = 1.0
@@ -1587,13 +1600,21 @@ def transcode(
                         result["warnings"] = result.get("warnings", []) + ["图片水印素材下载失败，已跳过水印。"]
                 else:
                     result["warnings"] = result.get("warnings", []) + ["未指定图片水印素材 upload_id，已跳过。"]
-            elif wm_style in ("tiled", "invisible"):
-                # 全屏斜纹 / 隐形弱可见水印
+            elif wm_style == "invisible":
+                # 隐形水印只做图片（走 DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 的 8 核
+                # 机器上太慢，H.264 量化又会削弱系数，所以这里明确跳过，
+                # 而不是退回"看得见的斜纹"——那与"隐形"名实不符。
+                # 图片源不走这条分支（下面 is_still_source 会单独处理），别给它挂这条告警。
+                if not is_still_source:
+                    result["warnings"] = result.get("warnings", []) + [
+                        "隐形水印仅支持图片，本次视频未叠加水印。"
+                    ]
+            elif wm_style == "tiled":
+                # 全屏斜纹（本来就是可见水印）
                 spacing = int(wm_params.get("spacing", 24) or 24)
                 angle = float(wm_params.get("angle", 45) or 45)
                 color = str(wm_params.get("color", "0xFFFFFF") or "0xFFFFFF")
                 watermark_path = tmp / f"wm_{wm_style}.png"
-                # alpha 不再写入 tile：遮罩恒不透明，强度由叠加时的 opacity 决定一次
                 _create_pattern_tile(watermark_path, style=wm_style, angle_deg=angle,
                                      spacing=spacing, color=color,
                                      width=width, height=height)
@@ -1916,6 +1937,8 @@ def transcode(
                 result["status"] = "failed"
                 result["error"] = wi["error"]
                 return result
+            if wi.get("warnings"):
+                result["warnings"] = result.get("warnings", []) + list(wi["warnings"])
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path
             result["output_kind"] = "image"

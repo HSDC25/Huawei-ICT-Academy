@@ -193,7 +193,11 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     if "隐形水印" in prompt or "不可见水印" in prompt or "暗水印" in prompt:
         style = "invisible"
         extra["opacity"] = 0.08
-        warning = "低可见度水印仅供演示，不具备防提取能力，有损压缩后会失真。"
+        # 从"弱可见图案"改成 DWT-DCT 盲水印后，这句老告警（不具备防提取能力）已经不成立
+        warning = (
+            "隐形水印为 DWT-DCT 盲水印：肉眼不可见、按口令可提取；"
+            "仅图片支持，强裁剪或极端压缩后可能取不回。"
+        )
     elif "全屏斜纹" in prompt or "斜纹水印" in prompt or "斜纹" in prompt or "tiled" in lower:
         style = "tiled"
         extra["opacity"] = 0.35
@@ -263,7 +267,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                         "text": f"将“{wm_text}”叠在图片 {wm_pos}，输出保持原格式。",
                         "image": f"将上传的图片素材叠在图片 {wm_pos}（若未指定素材则跳过）。",
                         "tiled": "整幅图片平铺低对比斜纹水印。",
-                        "invisible": "整幅图片平铺低可见度水印（仅供演示，不具备防提取能力）。",
+                        "invisible": "在 DWT-DCT 变换域嵌入盲水印：肉眼不可见，可按口令提取。",
                     }.get(wm_style, f"叠加水印（{wm_pos}）。"),
                     params={
                         "text": wm_text,
@@ -430,6 +434,12 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     watermark_text, watermark_position, watermark_style, watermark_extra, watermark_warning = _extract_watermark(compact)
     if watermark_warning:
         warnings.append(watermark_warning)
+    if watermark_text and watermark_style == "invisible":
+        # 隐形水印只有图片能做（DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 机器上太慢，
+        # H.264 量化也会削弱系数——所以提前告知，别让用户等到跑完才看到没加水印。
+        warnings.append(
+            "隐形水印仅支持图片：本次视频不会叠加水印，可改用文字水印或全屏斜纹。"
+        )
 
     wants_transcode = any(
         word in compact
@@ -515,7 +525,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             "text": f"将“{watermark_text}”放在画面 {watermark_position}，随转码一并下发。",
             "image": f"将上传的图片素材放在画面 {watermark_position}（若未指定素材则跳过）。",
             "tiled": f"全屏平铺斜纹水印（低对比），随转码一并下发。",
-            "invisible": f"全屏叠加低可见度水印（仅供演示，不具备防提取能力）。",
+            "invisible": f"嵌入 DWT-DCT 盲水印（肉眼不可见，可按口令提取）。",
         }.get(watermark_style, f"叠加水印（{watermark_position}）。")
         _wm_params = {
             "text": watermark_text,

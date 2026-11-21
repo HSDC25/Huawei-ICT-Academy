@@ -60,7 +60,22 @@ def test_invisible_watermark_has_warning() -> None:
     assert step.params["style"] == "invisible"
     assert step.params["opacity"] == 0.08
     plan = build_fallback_plan("加隐形水印", media())
-    assert any("不具备防提取能力" in w for w in plan.warnings)
+    # 口径已从"弱可见图案、不可提取"改为"DWT-DCT 盲水印、可提取"
+    assert any("DWT-DCT" in w for w in plan.warnings), plan.warnings
+
+
+def test_invisible_watermark_warns_video_is_unsupported() -> None:
+    """视频 + 隐形水印要在计划阶段就告知做不到，而不是跑完才发现没加水印。"""
+    plan = build_fallback_plan("给这个视频加隐形水印", media())
+    assert any("仅支持图片" in w for w in plan.warnings), plan.warnings
+
+
+def test_invisible_watermark_does_not_warn_for_image() -> None:
+    image = MediaInfo(kind="image", upload_id="img" + "0" * 13, filename="solo.png",
+                      content_type="image/png", width=1600, height=900, codec="png",
+                      probe_status="image", is_image=True)
+    plan = build_fallback_plan("给这张图片加隐形水印", image)
+    assert not any("仅支持图片" in w for w in plan.warnings), plan.warnings
 
 
 def test_scroll_position_reused_for_image() -> None:

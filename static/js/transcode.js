@@ -413,9 +413,15 @@ export async function runTranscode() {
     const wmLabel = wmStyle === "invisible" ? "隐形水印"
       : wmStyle === "tiled" ? "全屏斜纹水印"
       : wmStyle === "image" ? "图片水印" : "文字水印";
-    dom.disclaimer.textContent = wmText
-      ? `由服务端 FFmpeg ${opMeta.verb}；已叠加"${wmText}"${wmLabel}；结果已上传至 OBS；下载链接 1 小时内有效。`
-      : `由服务端 FFmpeg ${opMeta.verb}；结果已上传至 OBS；下载链接 1 小时内有效。`;
+    // 视频选了隐形水印时服务端会跳过（只支持图片），别在这里谎称"已叠加"
+    const wmSkipped = (result.warnings || []).some((w) => String(w).includes("仅支持图片"));
+    if (wmSkipped) {
+      dom.disclaimer.textContent = `由服务端 FFmpeg ${opMeta.verb}；隐形水印仅支持图片，本次视频未叠加水印；结果已上传至 OBS；下载链接 1 小时内有效。`;
+    } else {
+      dom.disclaimer.textContent = wmText
+        ? `由服务端 FFmpeg ${opMeta.verb}；已叠加"${wmText}"${wmLabel}；结果已上传至 OBS；下载链接 1 小时内有效。`
+        : `由服务端 FFmpeg ${opMeta.verb}；结果已上传至 OBS；下载链接 1 小时内有效。`;
+    }
 
     // overlay
     dom.resultOverlay.classList.add("is-success");

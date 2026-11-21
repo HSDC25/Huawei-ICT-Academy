@@ -37,9 +37,9 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 2. mpc.transcode：转码。参数：max_size_mb(1-4096)、container 固定 mp4、codec 固定 h264、
    resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。可压缩视频。
 3. mpc.watermark：水印。参数：text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
-   style(text 文字/image 图片/tiled 全屏斜纹/invisible 隐形弱可见，默认 text)、
+   style(text 文字/image 图片/tiled 全屏斜纹/invisible 盲水印，默认 text)、
    图片水印需 image_upload_id(已上传图片素材的 upload_id)与 image_filename；
-   tiled/invisible 可用 opacity(0-1)、angle(0-180)、spacing(4-200)、color(0xRRGGBB)。
+   tiled 可用 opacity(0-1)、angle(0-180)、spacing(4-200)、color(0xRRGGBB)；invisible 走 DWT-DCT 盲水印，只用 text 作载荷，仅对图片生效（视频会跳过）。
    text_context_base64 固定 null。后端会将它合并进转码请求，不要单独声称执行了第二次转码。
 4. mpc.thumbnail：截图。参数：count(1-120)、format 固定 jpg、max_length(240-4096)。
 5. mpc.report：生成处理报告。必须作为最后一步。
@@ -96,7 +96,7 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
    codec 固定 h264、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
 3. local.watermark：水印，参数 text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
    style(text/image/tiled/invisible，默认 text)；图片水印需 image_upload_id 与 image_filename；
-   tiled/invisible 可用 opacity、angle、spacing、color。
+   tiled 可用 opacity、angle、spacing、color；invisible 为 DWT-DCT 盲水印，仅图片生效、视频跳过。
 4. local.thumbnail：服务端截帧，参数 count(1-120，支持最高 120fps 逐帧)、format 固定 jpg、max_length(240-4096)。
 5. local.report：生成处理报告，必须最后一步。
 

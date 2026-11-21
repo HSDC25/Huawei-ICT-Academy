@@ -1,31 +1,29 @@
-"""验证一张图片是否带本项目的隐形水印（45° 细斜线图案）。
+"""验证一张图片是否带本项目的隐形水印。
 
-原理
-----
-隐形水印是整幅平铺的斜线（默认线宽 2px、间距 24px、45°），相位条件是
-`(x + y) % 24 < 2` 的像素被按 opacity 提亮。若图片带这种水印，按相位分组求灰度均值，
-**线相位（0、1）会系统性偏高**——这就是一次匹配滤波。
+现在的隐形水印是 DWT-DCT 盲水印（`app/invisible_wm.py`），所以验证方式变了：
+不再是"找条纹"，而是**按口令真的把载荷提取出来**。载荷定长 12 字节
+（≤10 字节文案 + CRC8 校验位 + 保留位），一次提取就够。
 
-两种模式
---------
-1. 装了 numpy/opencv 时（推荐）：**盲扫** spacing 6~64 × 两个方向，不预设间距；
-   再用 2D FFT 在该间距对应频率上找谱峰，给出相对中位数的 dB 信噪比作为旁证。
-   `uv run --with opencv-python-headless --with numpy python scripts/verify_invisible_watermark.py x.png`
-2. 没装时：退回纯 Python，只在默认间距上算两个方向的相位分。
+三档判定：
+  - 提取成功且 CRC 通过 → **有水印**
+  - 正文可读但 CRC 不通过 → **疑似**（多半是重压缩把校验位压坏了，建议拿原图复核）
+  - 其余 → **无水印**（无水印的图也能读出 12 字节噪声，靠 CRC 把误报压到 1/256 量级）
+
+`--pattern` 保留旧的 45° 斜纹扫描，用来验证**可见**的 tiled 水印（那类仍是图案）。
 
 用法
 ----
     uv run python scripts/verify_invisible_watermark.py photo.png
     uv run python scripts/verify_invisible_watermark.py photo.png --control
+    uv run python scripts/verify_invisible_watermark.py tiled.png --pattern
 
-`--control` 会现场给这张图加一次水印（走流水线默认强度）再测一遍。**只有对照能测出、
-待检测文件测不出，"没有水印"这个结论才成立。**
-
-判定：匹配分 ≥1.0 有水印 / 0.4~1.0 疑似 / <0.4 无水印
+`--control` 会现场给这张图嵌一次盲水印再提取。**只有对照能提取出来、待检测文件
+提取不出来，"没有水印"这个结论才成立。**
 """
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,23 +31,39 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import invisible_wm  # noqa: E402
 from app.config import settings  # noqa: E402
 
-try:  # 可选加速：盲扫 + FFT 需要 numpy
+try:  # 可选：图案扫描需要 numpy/opencv
     import cv2
     import numpy as np
 
     HAVE_NUMPY = True
-except Exception:  # pragma: no cover - 依赖缺失时走纯 Python
+except Exception:  # pragma: no cover - 依赖缺失时跳过图案扫描
     HAVE_NUMPY = False
 
 VERDICT_HIT = 1.0
 VERDICT_MAYBE = 0.4
 
 
+def _ffprobe() -> str:
+    """配置里没写就退到 PATH，再退到"和 ffmpeg 同目录"。"""
+    configured = str(getattr(settings, "ffprobe_path", "") or "")
+    if configured and Path(configured).exists():
+        return configured
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    ff = str(getattr(settings, "ffmpeg_path", "") or "") or shutil.which("ffmpeg") or ""
+    if not ff:
+        raise SystemExit("找不到 ffprobe：请在 .env 里配置，或把 ffmpeg 放进 PATH")
+    path = Path(ff)
+    return str(path.with_name(path.name.replace("ffmpeg", "ffprobe")))
+
+
 def _size(path: Path) -> tuple[int, int, str]:
     out = subprocess.run(
-        [settings.ffprobe_path, "-v", "error", "-select_streams", "v:0",
+        [_ffprobe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=width,height,pix_fmt", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     ).stdout.strip()
@@ -57,49 +71,28 @@ def _size(path: Path) -> tuple[int, int, str]:
     return int(parts[0]), int(parts[1]), (parts[2] if len(parts) > 2 else "?")
 
 
-def _grey(path: Path) -> tuple[bytes, int, int]:
-    proc = subprocess.run(
-        [settings.ffmpeg_path, "-v", "error", "-i", str(path), "-vf", "format=gray",
-         "-f", "rawvideo", "-"],
-        capture_output=True,
-    )
-    if not proc.stdout:
-        raise SystemExit(f"取像素失败：{path}")
+# ---------------------------------------------------------------- 盲水印提取
+def show_blind(tag: str, path: Path) -> dict:
     width, height, _ = _size(path)
-    return proc.stdout, width, height
+    got = invisible_wm.looks_like_text(path)
+    print(f"\n=== {tag}（盲水印 / {width}×{height}）===")
+    if "error" in got:
+        print(f"  提取失败：{got['error']}")
+        print("  判定：无法判断")
+        return got
+    if got["ok"] and got["verified"]:
+        print(f"  提取成功、CRC 校验通过：{got['payload']!r}")
+        print("  判定：有水印")
+    elif got["ok"]:
+        print(f"  正文可读但校验位未通过：{got['payload']!r}")
+        print("  判定：疑似（多半是重压缩把校验位压坏了，建议拿原图复核）")
+    else:
+        print(f"  提取结果为噪声（{got['raw'][:12]!r}），不是文案")
+        print("  判定：无水印")
+    return got
 
 
-def verdict(score: float) -> str:
-    if score >= VERDICT_HIT:
-        return "有水印"
-    if score >= VERDICT_MAYBE:
-        return "疑似"
-    return "无水印"
-
-
-# ---------------------------------------------------------------- 纯 Python 退化路径
-def _phase_score_py(data: bytes, width: int, height: int, sign: int,
-                    spacing: int, line_w: int, step: int = 8) -> float:
-    total = [0] * spacing
-    count = [0] * spacing
-    for y in range(0, height, step):
-        row = y * width
-        for x in range(width):
-            phase = (x + sign * y) % spacing
-            total[phase] += data[row + x]
-            count[phase] += 1
-    means = [total[i] / count[i] if count[i] else 0.0 for i in range(spacing)]
-    line = sum(means[:line_w]) / line_w
-    other = sum(means[line_w:]) / (len(means) - line_w)
-    return line - other
-
-
-# ---------------------------------------------------------------- numpy 路径
-def _high_pass(img: "np.ndarray", sigma: float = 3.0) -> "np.ndarray":
-    blur = cv2.GaussianBlur(img.astype(np.float32), (0, 0), sigma)
-    return img.astype(np.float32) - blur
-
-
+# ---------------------------------------------------------------- 图案（tiled）
 def _matched(res: "np.ndarray", spacing: int, sign: int, line_w: int = 2) -> float:
     h, w = res.shape
     yy, xx = np.mgrid[0:h, 0:w]
@@ -122,77 +115,64 @@ def _fft_snr(res: "np.ndarray", spacing: int, angle: int) -> float:
     return float(20 * np.log10(patch.max() / median))
 
 
-def analyse(path: Path, spacing: int, line_w: int) -> dict:
-    if HAVE_NUMPY:
-        img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            raise SystemExit(f"读不到图片：{path}")
-        res = _high_pass(img)
-        best = {"score": 0.0, "spacing": 0, "angle": 0}
-        for s in range(6, 65):
-            for sign, angle in ((1, 45), (-1, 135)):
-                score = _matched(res, s, sign, line_w)
-                if score > best["score"]:
-                    best = {"score": score, "spacing": s, "angle": angle}
-        best["snr_db"] = _fft_snr(res, best["spacing"], best["angle"]) if best["spacing"] else 0.0
-        best["mode"] = "盲扫 + FFT"
-        return best
-
-    data, width, height = _grey(path)
-    best = {"score": 0.0, "spacing": spacing, "angle": 0}
-    for sign, angle in ((1, 45), (-1, 135)):
-        score = _phase_score_py(data, width, height, sign, spacing, line_w)
-        if score > best["score"]:
-            best = {"score": score, "spacing": spacing, "angle": angle}
-    best["snr_db"] = None
-    best["mode"] = f"相位统计（固定间距 {spacing}）"
+def scan_pattern(path: Path, line_w: int = 2) -> dict:
+    """盲扫 spacing 6~64 × 两个方向，给最强匹配与频谱 SNR。"""
+    if not HAVE_NUMPY:
+        return {"unsupported": True}
+    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        return {"unsupported": True}
+    res = img.astype(np.float32) - cv2.GaussianBlur(img.astype(np.float32), (0, 0), 3.0)
+    best = {"score": 0.0, "spacing": 0, "angle": 0}
+    for spacing in range(6, 65):
+        for sign, angle in ((1, 45), (-1, 135)):
+            score = _matched(res, spacing, sign, line_w)
+            if score > best["score"]:
+                best = {"score": score, "spacing": spacing, "angle": angle}
+    best["snr_db"] = _fft_snr(res, best["spacing"], best["angle"]) if best["spacing"] else 0.0
     return best
 
 
-def show(tag: str, path: Path, spacing: int, line_w: int) -> dict:
-    width, height, _ = _size(path)
-    m = analyse(path, spacing, line_w)
-    print(f"\n=== {tag} ({width}×{height}) ===")
-    print(f"  方式：{m['mode']}")
-    print(f"  最强匹配：spacing={m['spacing']} 方向={m['angle']}° 分数={m['score']:+.3f}")
-    if m["snr_db"] is not None:
-        print(f"  频谱峰 SNR = {m['snr_db']:+.2f} dB（相对全谱中位数）")
-    print(f"  判定：{verdict(m['score'])}")
-    return m
+def show_pattern(path: Path) -> None:
+    best = scan_pattern(path)
+    print("\n--- 45° 斜纹扫描（可见的 tiled 水印）---")
+    if best.get("unsupported"):
+        print("  跳过：需要 numpy + opencv")
+        return
+    text = ("有水印" if best["score"] >= VERDICT_HIT
+            else "疑似" if best["score"] >= VERDICT_MAYBE else "无水印")
+    print(f"  最强匹配：spacing={best['spacing']} 方向={best['angle']}° 分数={best['score']:+.3f}")
+    print(f"  频谱峰 SNR = {best['snr_db']:+.2f} dB（相对全谱中位数）")
+    print(f"  判定：{text}")
 
 
+# ---------------------------------------------------------------- 入口
 def main() -> None:
-    ap = argparse.ArgumentParser(description="检测图片是否带本项目的隐形水印")
+    ap = argparse.ArgumentParser(description="检测图片是否带本项目的隐形水印（DWT-DCT 盲水印）")
     ap.add_argument("image", type=Path)
-    ap.add_argument("--spacing", type=int, default=24, help="纯 Python 模式下的间距（默认 24）")
-    ap.add_argument("--line-width", type=int, default=2)
-    ap.add_argument("--control", action="store_true", help="现场加水印作阳性对照")
+    ap.add_argument("--payload", default="yanlian", help="--control 时嵌入的载荷（≤12 字节）")
+    ap.add_argument("--control", action="store_true", help="现场嵌一次盲水印作阳性对照")
+    ap.add_argument("--pattern", action="store_true", help="额外扫一遍 45° 斜纹（tiled 可见水印）")
     args = ap.parse_args()
 
     if not args.image.exists():
         raise SystemExit(f"文件不存在：{args.image}")
     print(f"文件：{args.image}")
-    show("待检测文件", args.image, args.spacing, args.line_width)
+    show_blind("待检测文件", args.image)
+    if args.pattern:
+        show_pattern(args.image)
 
     if args.control:
-        from app.transcode_service import _create_pattern_tile, watermark_image
-
-        width, height, _ = _size(args.image)
         with tempfile.TemporaryDirectory(prefix="wmverify_") as td:
-            tile = Path(td) / "tile.png"
-            _create_pattern_tile(tile, style="invisible", angle_deg=45, spacing=args.spacing,
-                                 color="0xFFFFFF", width=width, height=height)
             out = Path(td) / f"control{args.image.suffix or '.png'}"
-            # 不传 opacity：走流水线默认强度（隐形 0.04），测的就是线上实际效果
-            info = watermark_image(args.image, out, watermark_path=tile if tile.exists() else None,
-                                   style="invisible", width=width, height=height, pix_fmt="rgb24")
-            if not out.exists():
-                raise SystemExit(f"对照样本生成失败：{info.get('error')}")
-            show("阳性对照（流水线默认强度）", out, args.spacing, args.line_width)
-        print("\n对照能测出、待检测文件测不出 ⇒ 该文件确实没有隐形水印。")
+            info = invisible_wm.embed(args.image, out, args.payload)
+            if "error" in info:
+                raise SystemExit(f"对照样本生成失败：{info['error']}")
+            show_blind("阳性对照（现场嵌入）", out)
+        print("\n对照能提取、待检测文件提取不出 ⇒ 该文件确实没有盲水印。")
 
     if not HAVE_NUMPY:
-        print("\n提示：加 --with numpy --with opencv-python-headless 可启用盲扫与 FFT 频谱验证。")
+        print("\n提示：加 --with numpy --with opencv-python-headless 才能用 --pattern。")
 
 
 if __name__ == "__main__":

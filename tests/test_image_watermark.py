@@ -5,7 +5,8 @@
    否则用户一提交"给这张图片加隐形水印"就被 pydantic 打回 422。
 2. 计划 —— 图片源不得被塞进 local.transcode 视频链（否则产出 0.04 秒 mp4）。
 3. 复校验 —— /api/transcode 用空 prompt 调 normalize_plan 时不得剥掉水印步骤。
-4. 产物 —— 单图水印输出仍是图片，且"隐形/斜纹"水印铺满整幅画面。
+4. 产物 —— 单图水印输出仍是图片；隐形走 DWT-DCT 盲水印（可提取、肉眼不可辨），
+   可见斜纹（tiled）仍是图案叠加。
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
+from app import invisible_wm
 from app.config import settings
 from app.fallback import build_fallback_plan
 from app.models import MediaInfo
@@ -128,19 +130,16 @@ def test_transcode_revalidation_keeps_watermark_without_prompt() -> None:
 
 def test_still_image_watermark_outputs_image(tmp_path: Path, still_png: Path) -> None:
     """单图水印的产物必须是图片，同尺寸、同格式，而不是 1 帧 mp4。"""
-    tile = tmp_path / "wm.png"
-    _create_pattern_tile(tile, style="invisible", spacing=24, color="0xFFFFFF",
-                         alpha=90, width=320, height=180)
     out = tmp_path / "solo_watermarked.png"
     info = watermark_image(
         still_png, out,
-        watermark_path=tile, position="Center", style="invisible",
-        opacity=0.08, width=320, height=180, pix_fmt="rgb24",
+        text="yanlian", style="invisible",
+        width=320, height=180, pix_fmt="rgb24",
     )
     assert "error" not in info, info
+    assert info.get("mode") == "dwt-dct", info
     assert out.exists() and out.suffix == ".png"
 
-    ff = _ffmpeg()
     probe = subprocess.run(
         [_ffprobe(), "-v", "error", "-show_entries",
          "stream=width,height,codec_name", "-of", "default=nw=1", str(out)],
@@ -150,31 +149,200 @@ def test_still_image_watermark_outputs_image(tmp_path: Path, still_png: Path) ->
     assert "codec_name=png" in probe.stdout, probe.stdout
 
 
-def test_invisible_watermark_covers_full_frame(tmp_path: Path, still_png: Path) -> None:
-    """四个角落都必须有差异：旧实现只在左上角铺了 96x96 一小块。
+def test_invisible_watermark_covers_full_frame_but_stays_invisible(
+    tmp_path: Path, still_png: Path
+) -> None:
+    """整幅都被改动，但改动极小——这才是"隐形"。
 
-    PNG 无损，未被覆盖的区域 PSNR 会是 inf。
+    旧实现是平铺斜纹：≥3% 才测得出来，而那时条纹已经看得见。
+    DWT-DCT 把 bit 摊到 LL 子带的所有块里，所以每个区域都有变化（PSNR≠inf），
+    同时每块的偏移只有几个灰阶（PSNR 很高）。
     """
-    tile = tmp_path / "wm.png"
-    _create_pattern_tile(tile, style="invisible", spacing=24, color="0xFFFFFF",
-                         alpha=90, width=320, height=180)
     out = tmp_path / "solo_watermarked.png"
-    info = watermark_image(
-        still_png, out,
-        watermark_path=tile, position="Center", style="invisible",
-        opacity=0.08, width=320, height=180, pix_fmt="rgb24",
-    )
+    info = watermark_image(still_png, out, text="yanlian", style="invisible",
+                           width=320, height=180, pix_fmt="rgb24")
     assert "error" not in info, info
 
     for crop in ("60:60:0:0", "60:60:260:0", "60:60:0:120", "60:60:260:120", "60:60:130:60"):
         average = _psnr_average(still_png, out, crop)
-        assert average and average != "inf", f"区域 {crop} 没有水印（PSNR={average}）"
+        assert average and average != "inf", f"区域 {crop} 没有被嵌入（PSNR={average}）"
+        assert float(average) > 30, f"区域 {crop} 改动过大，已经不算隐形（PSNR={average}）"
+
+
+def test_invisible_watermark_survives_roundtrip(tmp_path: Path) -> None:
+    """嵌入 → 提取必须还原原字符串（PNG 无损 / 重压缩 JPEG 各来一遍）。
+
+    重压缩这一段必须用 ≥640×360 的图：小图 bits 太少，过一遍 JPEG 就开始错位。
+    """
+    payload = "yanlian"
+    src = tmp_path / "src.png"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=640x360:rate=1:duration=1", "-frames:v", "1", str(src)],
+        check=True,
+    )
+
+    lossless = tmp_path / "src_wm.png"
+    info = watermark_image(src, lossless, text=payload, style="invisible",
+                           width=640, height=360, pix_fmt="rgb24")
+    assert "error" not in info, info
+    assert not info.get("warnings"), info  # 640×360 已达到可抗重压缩的下限
+    got = invisible_wm.extract(lossless)
+    assert got.get("ok"), got
+    assert got["verified"] is True, got
+    assert got["payload"] == payload, got
+
+    # 被重压缩过（社交平台/相册常见）仍然要能读回来
+    sq = tmp_path / "src_wm.jpg"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-i", str(lossless), "-q:v", "8", str(sq)],
+        check=True,
+    )
+    got_jpeg = invisible_wm.extract(sq)
+    assert got_jpeg.get("ok"), got_jpeg
+    assert got_jpeg["payload"] == payload, got_jpeg
+
+
+def test_clean_image_extracts_no_meaningful_text(tmp_path: Path) -> None:
+    """无水印的图也能读出 12 字节，但 CRC 必须对不上——否则判定就是误报。
+
+    早期版本只看"能不能解出可打印前缀"，实测 6 张干净图里有 2 张被误判成有水印
+    （噪声里恰好出现 'D' / 'd' 这种单字节可打印前缀），所以加了 CRC8。
+    """
+    for name, filt in (
+        ("testsrc2", "testsrc2=size=640x360:rate=1:duration=1"),
+        ("smptebars", "smptebars=size=640x360:rate=1:duration=1"),
+        ("gradient", "gradients=size=640x360:rate=1:duration=1"),
+    ):
+        clean = tmp_path / f"clean_{name}.png"
+        subprocess.run(
+            [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i", filt,
+             "-frames:v", "1", str(clean)],
+            check=True,
+        )
+        got = invisible_wm.looks_like_text(clean)
+        assert got.get("ok") is False, (name, got)
+
+
+def test_chinese_payload_roundtrip_keeps_utf8_intact(tmp_path: Path) -> None:
+    """中文按字节截断不能切碎 UTF-8，否则提取出替换符＝验证脚本误判"无水印"。"""
+    src = tmp_path / "src.png"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=640x360:rate=1:duration=1", "-frames:v", "1", str(src)],
+        check=True,
+    )
+    out = tmp_path / "cn_wm.png"
+    info = watermark_image(src, out, text="靠谱的不靠谱工坊", style="invisible",
+                           width=640, height=360, pix_fmt="rgb24")
+    assert "error" not in info, info
+    # 11 字节上限 ⇒ 只能装 3 个汉字；截断后必须是合法的完整字符
+    assert info["payload"] == "靠谱的", info
+    warnings = info.get("warnings") or []
+    assert any("靠谱的" in w for w in warnings), info  # 文案被截断要明确告知
+
+    got = invisible_wm.extract(out)
+    assert got["payload"] == "靠谱的", got
+    assert "\ufffd" not in got["payload"], got
+
+
+def test_small_image_gets_robustness_warning(tmp_path: Path, still_png: Path) -> None:
+    """小图不拦，但要老实提示"重压缩后可能取不回"。"""
+    out = tmp_path / "solo_wm.png"
+    info = watermark_image(still_png, out, text="yanlian", style="invisible",
+                           width=320, height=180, pix_fmt="rgb24")
+    assert "error" not in info, info
+    warnings = info.get("warnings") or []
+    assert any("较小" in w for w in warnings), info
+
+
+# ---------------------------------------------------------------- 端到端（走 transcode）
+@pytest.fixture()
+def obs_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """把 OBS 读写换成本地目录，让 transcode() 能整条跑完。"""
+    from app import transcode_service as ts
+
+    source_holder: dict[str, Path] = {}
+    uploaded: dict[str, Path] = {}
+
+    def fake_download(key, dest, bucket=None):
+        return source_holder.get("path")
+
+    def fake_upload(path, key, bucket=None):
+        target = tmp_path / "obs_out" / Path(key).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        uploaded[key] = target
+        return True
+
+    monkeypatch.setattr(ts, "download_from_obs", fake_download)
+    monkeypatch.setattr(ts, "upload_to_obs", fake_upload)
+    return {"source": source_holder, "uploaded": uploaded}
+
+
+def test_pipeline_embeds_extractable_blind_watermark(tmp_path: Path, obs_stub) -> None:
+    """整条流水线跑完，产物必须能提取出载荷，且不该挂"视频不支持"的告警。"""
+    from app import transcode_service as ts
+
+    src = tmp_path / "photo.png"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "mandelbrot=size=1280x720:rate=1", "-frames:v", "1", str(src)],
+        check=True,
+    )
+    obs_stub["source"]["path"] = src
+
+    media = MediaInfo(
+        kind="image", upload_id="img" + "0" * 13, filename="photo.png",
+        content_type="image/png", size_bytes=src.stat().st_size,
+        width=1280, height=720, codec="png", probe_status="image", is_image=True,
+    )
+    plan = build_fallback_plan("给这张图片加隐形水印", media, mode="local")
+    next(s for s in plan.pipeline if s.tool.endswith(".watermark")).params["text"] = "yanlian"
+
+    result = ts.transcode(media.upload_id, media.filename, plan.model_dump(),
+                          media.model_dump(), progress_cb=None)
+    assert result["status"] == "succeeded", result.get("error")
+    assert result["output_kind"] == "image"
+    assert not any("仅支持图片" in w for w in (result.get("warnings") or [])), result["warnings"]
+
+    outputs = [p for p in obs_stub["uploaded"].values() if p.suffix == ".png"]
+    assert outputs, obs_stub["uploaded"]
+    assert invisible_wm.looks_like_text(outputs[0])["payload"] == "yanlian"
+
+
+def test_pipeline_skips_invisible_watermark_for_video(tmp_path: Path, obs_stub) -> None:
+    """视频不做隐形水印：明确跳过并告警，而不是偷偷画上看不见的斜纹。"""
+    from app import transcode_service as ts
+
+    src = tmp_path / "clip.mp4"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=320x180:rate=15:duration=2", "-c:v", "libx264",
+         "-pix_fmt", "yuv420p", str(src)],
+        check=True,
+    )
+    obs_stub["source"]["path"] = src
+
+    media = MediaInfo(
+        kind="upload", upload_id="vid" + "0" * 13, filename="clip.mp4",
+        content_type="video/mp4", size_bytes=src.stat().st_size,
+        duration_seconds=2.0, width=320, height=180, codec="h264", probe_status="ok",
+    )
+    plan = build_fallback_plan("给这个视频加隐形水印", media, mode="local")
+    result = ts.transcode(media.upload_id, media.filename, plan.model_dump(),
+                          media.model_dump(), progress_cb=None)
+
+    assert result["status"] == "succeeded", result.get("error")
+    assert result.get("output_kind") != "image"  # 视频产物不该被标成图片
+    assert result["output_filename"].endswith(".mp4"), result["output_filename"]
+    assert any("仅支持图片" in w for w in (result.get("warnings") or [])), result.get("warnings")
 
 
 def _phase_score(path: Path, width: int, height: int, spacing: int = 24, line_w: int = 2) -> float:
     """45° 斜纹的可检出度：(x+y)%spacing 落在 [0,line_w) 的相位均值 − 其余相位均值。
 
-    这是"水印到底有没有真的画上去"的判据：干净的纯色图这个差值 ≈ 0。
+    只用于可见的 tiled 水印：干净的平色图这个差值 ≈ 0。
     """
     raw = subprocess.run(
         [_ffmpeg(), "-v", "error", "-i", str(path), "-vf", "format=gray",
@@ -196,12 +364,27 @@ def _phase_score(path: Path, width: int, height: int, spacing: int = 24, line_w:
     return line - other
 
 
-def test_invisible_watermark_strength_is_detectable(tmp_path: Path) -> None:
-    """隐形水印必须真的画在画面上，不能是"加了等于没加"。
+def test_invisible_watermark_rejects_16bit_source(tmp_path: Path) -> None:
+    """16-bit 源直接报错跳过，而不是静默降位深。"""
+    src = tmp_path / "deep.png"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=160x120:rate=1:duration=1", "-frames:v", "1",
+         "-c:v", "png", "-pix_fmt", "rgb48be", str(src)],
+        check=True,
+    )
+    out = tmp_path / "deep_wm.png"
+    info = watermark_image(src, out, text="yanlian", style="invisible",
+                           width=160, height=120, pix_fmt="rgb48be")
+    assert "error" in info, info
+    assert "8-bit" in info["error"], info
 
-    旧实现把强度写进 tile（20/255）又在叠加时乘一次 opacity（0.08），实际只有
-    0.63%：纯色区 0.08 个灰阶被整数舍入抹平，实测加与不加一个像素都不变。
-    这里用相位统计判定，差值必须显著大于干净图。
+
+def test_tiled_watermark_visible_pattern(tmp_path: Path) -> None:
+    """可见的斜纹水印（tiled）保持不变：仍是图案叠加，而且肉眼确实看得见。
+
+    平色图上用相位统计判定：干净图 (x+y)%24 各相位均值几乎相同，
+    叠了 45° 斜纹之后前两条相位明显更亮。
     """
     clean = tmp_path / "flat.png"
     subprocess.run(
@@ -210,14 +393,14 @@ def test_invisible_watermark_strength_is_detectable(tmp_path: Path) -> None:
         check=True,
     )
     tile = tmp_path / "wm.png"
-    _create_pattern_tile(tile, style="invisible", spacing=24, color="0xFFFFFF",
+    _create_pattern_tile(tile, style="tiled", spacing=24, color="0xFFFFFF",
                          width=192, height=144)
-    out = tmp_path / "flat_wm.png"
-    info = watermark_image(clean, out, watermark_path=tile, style="invisible",
+    out = tmp_path / "flat_tiled.png"
+    info = watermark_image(clean, out, watermark_path=tile, style="tiled",
                            width=192, height=144, pix_fmt="rgb24")
     assert "error" not in info, info
 
     before = _phase_score(clean, 192, 144)
     after = _phase_score(out, 192, 144)
     assert abs(before) < 0.5, f"干净图不该有相位结构（score={before:+.2f}）"
-    assert after > 1.5, f"隐形水印强度不足，几乎不可检出（score={after:+.2f}）"
+    assert after > 1.5, f"斜纹水印强度不足（score={after:+.2f}）"
