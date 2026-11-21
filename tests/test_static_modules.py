@@ -32,3 +32,35 @@ def test_entry_and_modules_share_one_version() -> None:
         for match in IMPORT_RE.finditer(path.read_text(encoding="utf-8")):
             module_versions.add(match.group(2))
     assert module_versions == {entry.group(1)}, (module_versions, entry.group(1))
+
+
+def test_upload_guard_blocks_concurrent_uploads() -> None:
+    """上传门禁：上传中不得再次发起上传，且被取消的旧上传不能写回状态。
+
+    旧版本没有这道门：拖拽区在上传中仍可点，用户能并行发起两路上传，
+    两路回调先后写 state 并各自弹“上传成功”，后完成的那路覆盖前者。
+    """
+    main_js = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
+
+    assert "function uploadInFlight" in main_js, "缺少上传进行中判定"
+    # selectFile 必须在上传中直接返回
+    assert "if (uploadInFlight())" in main_js, "selectFile 未做上传中拦截"
+    # 打开文件选择框也要挡
+    assert "const openFilePicker" in main_js, "dropzone 未走统一的选文件入口"
+    # 取消要真正中断请求，而不是只改界面状态
+    assert "AbortController" in main_js, "上传未使用 AbortController"
+    assert "controller.signal.aborted" in main_js, "陈旧上传回调未做丢弃"
+    # 序号校验：防止被取代的上传回写 state / 弹成功提示
+    assert "mySeq !== state.uploadSeq" in main_js, "缺少上传序号校验"
+    core_js = (ROOT / "static" / "js" / "core.js").read_text(encoding="utf-8")
+    assert "uploadSeq" in core_js and "uploadAbort" in core_js, "state 缺少上传控制字段"
+
+
+def test_unload_guard_is_registered() -> None:
+    """离开页面守卫：有未保存内容时关标签页要触发浏览器确认。"""
+    main_js = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
+
+    assert "function hasUnsavedWork" in main_js, "缺少未保存判定"
+    assert 'window.addEventListener("beforeunload"' in main_js, "未注册 beforeunload"
+    assert "bindUnloadGuard();" in main_js, "beforeunload 守卫未在启动时绑定"
+    assert "state.uploadId" in main_js and "state.job" in main_js, "未保存判定未覆盖上传与计划"

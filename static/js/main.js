@@ -8,13 +8,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261120a";
-import { bindAccessTrigger } from "./access.js?v=20261120a";
-import { fetchJson } from "./api.js?v=20261120a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261120a";
-import { setupVideoPlayers } from "./player.js?v=20261120a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261120a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261120a";
+} from "./core.js?v=20261121a";
+import { bindAccessTrigger } from "./access.js?v=20261121a";
+import { fetchJson } from "./api.js?v=20261121a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261121a";
+import { setupVideoPlayers } from "./player.js?v=20261121a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -33,8 +33,9 @@ function getAccessToken() {
 }
 
 /** 分片上传：绕过 DevBridge 单请求约 30s 的上限，OBS 入库在服务端后台完成 */
-async function uploadFileChunked(file, onProgress = null) {
-  const init = await fetchJson("/api/uploads/init", {
+async function uploadFileChunked(file, onProgress = null, signal = null) {
+  const opts = (base) => (signal ? { ...base, signal } : base);
+  const init = await fetchJson("/api/uploads/init", opts({
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -42,7 +43,7 @@ async function uploadFileChunked(file, onProgress = null) {
       size_bytes: file.size,
       content_type: file.type || "video/mp4",
     }),
-  });
+  }));
   const uploadId = init.upload_id;
   const chunkSize = init.chunk_size || 4 * 1024 * 1024;
   const total = file.size;
@@ -52,14 +53,16 @@ async function uploadFileChunked(file, onProgress = null) {
     let ok = false;
     let lastErr = null;
     while (attempt < 3 && !ok) {
+      if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
       try {
-        await fetchJson(`/api/uploads/${uploadId}/chunks/${index}`, {
+        await fetchJson(`/api/uploads/${uploadId}/chunks/${index}`, opts({
           method: "PUT",
           headers: { "Content-Type": "application/octet-stream" },
           body: blob,
-        });
+        }));
         ok = true;
       } catch (err) {
+        if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
         lastErr = err;
         attempt += 1;
         if (attempt < 3) {
@@ -72,13 +75,14 @@ async function uploadFileChunked(file, onProgress = null) {
     const _progress = `${formatSize(total / 1024 / 1024)} MB · 上传中 ${Math.min(percent, 100)}%`;
     if (onProgress) onProgress(_progress); else dom.fileMeta.textContent = _progress;
   }
-  await fetchJson(`/api/uploads/${uploadId}/complete`, { method: "POST" });
+  await fetchJson(`/api/uploads/${uploadId}/complete`, opts({ method: "POST" }));
   const _clouding = `${formatSize(total / 1024 / 1024)} MB · 云端入库中…`;
   if (onProgress) onProgress(_clouding); else dom.fileMeta.textContent = _clouding;
   const deadline = Date.now() + 15 * 60 * 1000;
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 2000));
-    const status = await fetchJson(`/api/uploads/${uploadId}/status`);
+    if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
+    const status = await fetchJson(`/api/uploads/${uploadId}/status`, opts({}));
     if (status.state === "ready") return status.media;
     if (status.state === "failed") {
       throw new Error(status.error || "上传到云存储失败，请稍后重试。");
@@ -106,11 +110,19 @@ function bindEvents() {
     if (file) selectFile(file);
   });
 
-  dom.dropzone.addEventListener("click", () => dom.fileInput.click());
+  // 拖拽区只在上传空闲时打开选择框；上传中点击给出明确说明而不是静默无反应
+  const openFilePicker = () => {
+    if (uploadInFlight()) {
+      toast("正在上传，请等它完成；要换文件请点文件卡片右侧 × 取消后再选。");
+      return;
+    }
+    dom.fileInput.click();
+  };
+  dom.dropzone.addEventListener("click", openFilePicker);
   dom.dropzone.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      dom.fileInput.click();
+      openFilePicker();
     }
   });
 
@@ -249,9 +261,29 @@ function setComposerState(name) {
     dom.runButton.setAttribute("aria-disabled", String(conf.disabled));
   }
   if (dom.fileRetry) dom.fileRetry.classList.toggle("is-hidden", !conf.retry);
+  // 上传期间把拖拽区标成忙碌：旧版只置灰了「生成计划」按钮，拖拽区本身
+  // 仍然可点可拖，于是同一个页面上能并行发起两路上传，最后两路都报成功。
+  if (dom.dropzone) {
+    const busy = name === "uploading";
+    dom.dropzone.classList.toggle("is-busy", busy);
+    dom.dropzone.setAttribute("aria-busy", String(busy));
+    dom.dropzone.setAttribute("aria-disabled", String(busy));
+  }
+}
+
+/** 上传进行中：任何新的选文件动作都要被挡住，避免两路上传互相覆盖状态 */
+function uploadInFlight() {
+  return state.composerState === "uploading";
 }
 
 async function selectFile(file) {
+  // 门禁：上传进行中不接受新文件。旧版本这里没有拦截，用户可以在「云端入库中」
+  // 再拖一个文件进来，两路分片并行、两个回调都写 state，最后都提示上传成功。
+  if (uploadInFlight()) {
+    dom.fileInput.value = "";
+    toast("正在上传，请等它完成；要换文件请点文件卡片右侧 × 取消后再选。");
+    return;
+  }
   const allowed = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-m4v",
     "image/png", "image/jpeg", "image/webp"];
   const extension = (file.name.split(".").pop() || "").toLowerCase();
@@ -292,11 +324,18 @@ async function selectFile(file) {
 
 async function performUpload(file) {
   const total = file.size;
+  const mySeq = (state.uploadSeq += 1);
+  // 同一时刻只允许一路上传：先中断上一路，再接管状态
+  state.uploadAbort?.abort();
+  const controller = new AbortController();
+  state.uploadAbort = controller;
   dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传中…`;
   setComposerState("uploading");
 
   try {
-    const result = await uploadFileChunked(file);
+    const result = await uploadFileChunked(file, null, controller.signal);
+    // 被取消或被后来的上传取代：这次结果直接丢弃，不再改 state、不再弹成功提示
+    if (mySeq !== state.uploadSeq || controller.signal.aborted) return;
     state.uploadId = result.upload_id;
     state.uploadedMedia = result;
     if (dom.sourceHdr) {
@@ -332,16 +371,25 @@ async function performUpload(file) {
 
     toast(`视频已上传至 OBS：${formatSize(result.size_mb)} MB`);
   } catch (error) {
+    // 主动取消不算失败：不要把界面打成 failed，也不弹错误
+    if (controller.signal.aborted || mySeq !== state.uploadSeq) return;
     console.error("upload failed", error);
     dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传失败，点右侧图标重试`;
     setComposerState("failed");
     toast(error instanceof Error ? error.message : "视频上传失败，点重试按钮再试一次。");
     state.uploadId = null;
+  } finally {
+    if (state.uploadAbort === controller) state.uploadAbort = null;
   }
 }
 
 function clearFile(event) {
   event.stopPropagation();
+  const wasUploading = state.composerState === "uploading";
+  // 取消上传：递增 seq 让在途回调作废，abort 真正中断分片请求
+  state.uploadSeq += 1;
+  state.uploadAbort?.abort();
+  state.uploadAbort = null;
   resetTranscode();
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
   state.file = null;
@@ -352,6 +400,7 @@ function clearFile(event) {
   dom.fileCard.classList.add("is-hidden");
   setComposerState("idle");
   if (state.sample) applyMedia(state.sample);
+  if (wasUploading) toast("已取消本次上传。");
 }
 
 async function buildLocalMedia() {
@@ -507,8 +556,42 @@ async function bootstrapAccess() {
   }
 }
 
+/** 页面里是否存在只存活于本标签页、离开就会消失的东西 */
+function hasUnsavedWork() {
+  return Boolean(
+    state.file
+    || state.uploadId
+    || state.uploadedMedia
+    || state.uploadAbort
+    || state.transcoding
+    || state.job
+    || state.outputUrl
+    || state.framesZipUrl
+    || (Array.isArray(state.frames) && state.frames.length > 0)
+    || (dom.prompt && dom.prompt.value.trim().length > 0)
+  );
+}
+
+/**
+ * 关标签页/刷新/跳转前拦一下。
+ *
+ * 上传素材、生成的计划、转码结果都只在前端内存里，页面一关就没了。
+ * 注意：浏览器出于防滥用，只显示自己的标准文案（“您所做的更改可能不会保存”），
+ * 页面里设置的字符串不会出现在弹窗上，这是规范行为，不是没生效。
+ */
+function bindUnloadGuard() {
+  window.addEventListener("beforeunload", (event) => {
+    if (!hasUnsavedWork()) return;
+    event.preventDefault();
+    // 部分旧浏览器仍读取 returnValue 判断是否拦截，保留兼容写法
+    event.returnValue = "当前页面的上传素材与转码结果在离开后会丢失。";
+    return event.returnValue;
+  });
+}
+
 // 先绑定事件，再做 async 初始化 — 保证页面可交互
 bindEvents();
+bindUnloadGuard();
 setupTheme();
 setupVideoPlayers();
 

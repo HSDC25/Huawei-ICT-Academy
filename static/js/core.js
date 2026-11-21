@@ -4,6 +4,9 @@ export const state = {
   objectUrl: null,
   uploadedMedia: null,
   uploadId: null,
+  // 上传门禁：seq 用于丢弃被取消/被取代的旧上传回调，abort 用于真正中断分片请求
+  uploadSeq: 0,
+  uploadAbort: null,
   watermarkAsset: null,
   sample: null,
   busy: false,

@@ -817,6 +817,19 @@ main {
   transform: scale(1.008);
 }
 
+/* 上传进行中：拖拽区不再接受新文件，视觉上明确"此刻点不动" */
+.dropzone.is-busy {
+  cursor: progress;
+  border-color: var(--line-strong);
+  background: transparent;
+  opacity: 0.62;
+}
+
+.dropzone.is-busy:hover {
+  border-color: var(--line-strong);
+  background: transparent;
+}
+
 .drop-icon {
   display: flex;
   align-items: flex-end;
