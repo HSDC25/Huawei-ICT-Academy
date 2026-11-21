@@ -9,13 +9,15 @@
 
 **做，但只做"本地预览器"，不做"云端看图服务"。**
 
-用户把 JXL/AVIF 拖进浏览器，文件**不经网络、不进 OBS、不产生任何后端请求**，由 WebAssembly 解码器在本地解出 16-bit 浮点像素，再用 WebGL2 做可控的 tone map 显示。核心价值不是"把图看清楚"，而是**解决当前产物最大的使用障碍**——HDR 原始信号在任何普通看图软件里打开都会发暗、发灰，用户第一反应是"文件坏了"。
+用户把 JXL/AVIF 送进浏览器，由 WebAssembly 解码器在本地解出 16-bit 浮点像素，再用 WebGL2 做可控的 tone map 显示。**文件绝不会被上传**——结果页跳转时只发生一次对 OBS 的只读下载，本地拖放时连这一次都没有（见 §4.4）。核心价值不是"把图看清楚"，而是**解决当前产物最大的使用障碍**——HDR 原始信号在任何普通看图软件里打开都会发暗、发灰，用户第一反应是"文件坏了"。
 
 | 方案 | 解码 | 显示 | 结论 |
 |---|---|---|---|
-| A 原生直显 | 浏览器内置（Chrome 155+ / Firefox 158+） | 浏览器色彩管理 | 作为快速路径保留，不可控 |
+| A 原生直显 | 浏览器内置（JXL: Chrome 155+ / Firefox 158+；AVIF: 全平台） | 浏览器色彩管理 | 作为快速路径保留，不可控 |
 | **B WASM + WebGL2（推荐）** | jxl-oxide-wasm（f32/u16 输出） | 自定义 tone map | **MVP 主干**，兼容性最好、曲线可调 |
 | C WebGPU HDR 直显 | 同上 | `rec2100-hlg` + float16 canvas | 增强项，覆盖率不足，不进 MVP |
+
+AVIF 单独说明：它**基础支持面很广（约 93.4%）但 HDR 不可控**（Firefox 至今不支持 HDR 图像，Chrome/Safari 各做各的 tone map），因此只做 P1 的"原生直显"，能否升级为精确解码取决于 PoC，详见 §3.1.1。
 
 ---
 
@@ -53,16 +55,45 @@
 
 ## 3. 硬约束（2026-11 实测）
 
-### 3.1 浏览器对 JXL 的原生支持
+### 3.1 浏览器对 JXL / AVIF 的原生支持
 
-| 浏览器 | 原生解码 | 备注 |
+| 浏览器 | JXL 原生解码 | AVIF 基础 | AVIF HDR 显示 |
+|---|---|---|---|
+| Chrome 155+ / Edge | ✅ 默认开启（jxl-rs） | ✅ 85+ 起 | ✅ 在 HDR 屏上（Edge 同 Chromium） |
+| Firefox 158+ | ✅ 默认开启 | ✅ 93+ 起 | ❌ **完全不支持 HDR 图像** |
+| Safari 17+ / 26+ | ⚠️ 部分（仅静态图） | ✅ 16.4+ 起 | ✅ 26+ |
+| Edge（旧版） | ❌ | ✅ | ✅ |
+
+结论有三条：
+
+1. **JXL 不能只靠原生**——Edge 与旧版 Chrome 不支持，必须 WASM 兜底
+2. **AVIF 基础支持面极广**（约 93.4% 用户），可以放心走原生
+3. **但"能打开 AVIF" ≠ "能看 HDR AVIF"**：Firefox 至今没有 HDR 图像支持，也没有排期
+
+### 3.1.1 为什么 AVIF 的"支持好"帮不上 HDR 的忙
+
+这是本项目最容易误判的一点。AVIF 支持率高，但那是**基础 SDR AVIF**：
+
+| 场景 | 浏览器行为 | 用户看到 |
 |---|---|---|
-| Chrome 155+ | ✅ 默认开启 | 用 jxl-rs（Rust）解码器，2026-10 稳定 |
-| Firefox 158+ | ✅ 默认开启 | 同一 Rust 解码器 |
-| Safari 17+ | ⚠️ 部分 | 仅静态图，无动画/渐进 |
-| Edge | ❌ | 同 Chromium 但未列入支持 |
+| SDR AVIF | 直接解码显示 | 正常 |
+| HDR AVIF + HDR 屏 + HDR 系统 | 浏览器做 tone map 后输出 | 正常，范围扩展 |
+| HDR AVIF + SDR 屏 | 浏览器**自动** tone map 压到 SDR | 正常，但曲线不可控 |
+| HDR AVIF + Firefox | 按 SDR 解码 | **发暗发灰** |
 
-结论：**不能只靠原生**。Edge 在桌面端占比不低，且演示机不确定。
+关键问题在于：**tone map 是浏览器替你做的，曲线、峰值亮度、投影方式全都不可调**。同一张图在 Chrome 和 Safari 上亮度可能差一档，在 Firefox 上直接失真。这与 JXL 当前遇到的问题本质相同——只是 JXL 连"打开"都做不到，AVIF 是"打开了但不受控"。
+
+另一个技术细节：`createImageBitmap(avifBlob)` 或 `ImageDecoder` 解出的都是 **8-bit RGBA**，HDR 信息在解码出口就被 tone map 掉了。**拿不到浮点像素，就做不了自定义曲线。**
+
+### 3.1.2 因此查看器的输入策略
+
+| 输入 | 解码路径 | 可控性 |
+|---|---|---|
+| **JXL（主）** | jxl-oxide-wasm → f32 | 完全可控 |
+| AVIF（可选） | 先试原生 → 失败或需要精确控制时走 WASM | 原生不可控，WASM 可控 |
+| PNG 16-bit | 原生 `createImageBitmap`（保留 16-bit 需 `colorSpaceConversion:'none'`） | 部分可控 |
+
+AVIF 走 WASM 的话要用 libavif 的 wasm 构建（`@jsquash/avif` 同样只有 8-bit 出口），**需要单独 PoC 确认能否拿到 10-bit**。在确认之前，AVIF 只做"原生直显"，并在界面上标注"当前由浏览器 tone map，曲线不可调"。
 
 ### 3.2 HDR 显示的三个不可控层
 
@@ -152,20 +183,35 @@ WebGPU：`rgba16float` + `colorSpace: 'rec2100-hlg'` + `toneMapping: { mode: 'ex
 
 ### 4.4 "零上传"怎么证明
 
-不是嘴上说，而是**用浏览器策略锁死**：
+不是嘴上说，而是**用浏览器策略锁死**。这里要区分两件事：
+
+- **上传**：任何时候都不允许，没有任何出口
+- **下载**：结果页跳转过来时需要（从 OBS 拉产物），只读、只 GET
 
 ```http
 Content-Security-Policy:
   default-src 'self';
   script-src 'self' 'wasm-unsafe-eval';
-  img-src 'self' blob: data:;
-  connect-src 'none';
+  img-src 'self' blob: data: https://*.myhuaweicloud.com;
+  connect-src https://*.myhuaweicloud.com;
   form-action 'none';
 ```
 
-`connect-src 'none'` 意味着页面内的 `fetch`/`XHR`/`WebSocket`/`sendBeacon` **全部被浏览器拒绝**。文件只能经 `File` → `ArrayBuffer` → WASM 内存，物理上没有出口。
+关键在于 **`connect-src` 里没有 `'self'`**：
 
-再加一条可见证据：页面角落显示"本次会话对外请求：0（静态资源除外）"，用 `PerformanceObserver` 统计。
+| 行为 | 结果 |
+|---|---|
+| `fetch('https://obs.../frame.jxl')` | ✅ 允许（只读下载） |
+| `fetch('/api/uploads/init', {method:'POST'})` | ❌ 被 CSP 拒绝 |
+| `XMLHttpRequest` 到本站 | ❌ 被 CSP 拒绝 |
+| `<form method="post">` | ❌ `form-action 'none'` |
+| `navigator.sendBeacon('/api/...')` | ❌ 被 CSP 拒绝 |
+
+也就是说：**页面在物理上没有上传通道**，连自己的后端都调不到。这条比任何文案都硬。
+
+再加一条可见证据：角落显示"对外请求：1 次下载 / 0 次上传"，用 `PerformanceObserver` 统计 `resource` 条目并按 `initiatorType` 分类。
+
+> 纯本地文件模式（用户自己拖文件进来）下，连这次下载都没有，计数为 0/0。
 
 ---
 
@@ -186,9 +232,13 @@ static/js/hdr-viewer/
 
 ### 5.2 数据流
 
+**入口一：结果页按钮跳转（主路径）**
+
 ```text
-File (拖入)
-  → arrayBuffer()
+结果页「在浏览器中查看 HDR」
+  → /static/hdr-viewer.html?src=<签名URL>&name=frame_00001.jxl&hint=hlg
+  → fetch(src) 只读拉取（CSP 仅放行 OBS 域）
+  → arrayBuffer
   → postMessage 到 Worker
   → jxl-oxide 解码 → { width, height, f32: Float32Array, cicp }
   → transfer 回主线程（Transferable，零拷贝）
@@ -196,7 +246,25 @@ File (拖入)
   → shader tone map → canvas
 ```
 
-### 5.3 关键实现约束
+**入口二：纯本地拖放**
+
+```text
+File (拖入 / 粘贴)
+  → arrayBuffer()
+  → 同上的 Worker → 渲染链路
+```
+
+两个入口在上游分叉、在解码前合流，渲染层完全复用。
+
+### 5.3 结果页按钮的实现要点
+
+- 按钮只在**产物含 JXL 时**出现（`media_artifact === 'frames'` 且格式为 hdr），否则不显示，避免点了才发现不支持
+- 传什么：优先单帧 JXL 的签名 URL（`result.frames[i].jxl_url`），没有则用 `frames_zip_url` 并提示"ZIP 需先解压"
+- `src` 参数做严格校验：只接受 `https://*.myhuaweicloud.com` 或 `blob:`，其它一律拒绝，避免被当成开放代理
+- 新标签页打开（`target="_blank" rel="noopener"`），不打断当前转码流程
+- 签名 URL 有效期 1 小时，过期后查看器提示"链接已过期，请重新生成"，并给出"改从本地选择文件"的兜底
+
+### 5.4 关键实现约束
 
 - Worker 里解码，主线程只做渲染，**保证拖动滑块不掉帧**
 - `Float32Array` 用 Transferable 移交，避免结构化克隆的整块拷贝
@@ -234,6 +302,7 @@ File (拖入)
 - 滚轮缩放、拖拽平移、双击复位
 - `空格` 在 tone map 与原样之间切换（演示时最直观的对比）
 - 多文件时方向键切换
+- 页头标注来源：`来自结果页 · 只读下载 1 次` / `本地文件 · 无任何网络请求`
 
 ---
 
@@ -246,6 +315,9 @@ File (拖入)
 - [ ] `空格` 切换"原样 / tone map"，亮度差异明显可辨
 - [ ] 元数据面板正确读出 CICP、位深、尺寸
 - [ ] 断网后仍然可用（除首次加载静态资源）
+- [ ] 结果页点「在浏览器中查看 HDR」→ 新标签页打开对应帧，只发生 1 次只读下载
+- [ ] 签名 URL 过期时给出提示，并能一键改为"从本地选择文件"
+- [ ] AVIF 拖入可显示；Firefox 下明确标注"当前浏览器不支持 HDR 图像，已按 SDR 显示"
 
 非功能：
 
@@ -266,6 +338,8 @@ File (拖入)
 | Edge 无原生 JXL | 打不开 | 一律走 WASM 路径，不依赖原生 |
 | 用户以为"没上传=不安全" | 信任问题 | CSP 锁死 + 请求计数可见 + 文案直说 |
 | tone map 与服务器不一致 | 对比困惑 | 默认曲线与 `_build_tonemap_filter` 完全对齐（Mobius 0.3 / npl 150） |
+| 结果页签名 URL 1 小时过期 | 点开是 403 | 过期提示 + 一键改为"从本地选择文件" |
+| AVIF 在 Firefox 上 HDR 失真 | 用户以为项目产物有问题 | 检测 `matchMedia('(dynamic-range: high)')` 与引擎，明确标注"当前浏览器不支持 HDR 图像，显示为 SDR" |
 
 ---
 
@@ -285,10 +359,12 @@ File (拖入)
 - 三种曲线 + 原样对比（空格）
 - 多文件队列 + 缩略图条
 - 缩放/平移、像素级查看
+- **AVIF 输入（原生直显 + 标注"浏览器 tone map，不可调"）**
 
 **P2 · 增强（视演示需要）**
 
-- AVIF / 16-bit PNG 输入
+- AVIF 走 WASM 精确解码（需先 PoC 确认能否拿到 10-bit）
+- 16-bit PNG 输入
 - 直方图、削顶高光警告
 - HDR 直显（WebGPU）
 - 与服务器产物并排对比（同一帧的 JXL vs SDR JPG）
@@ -304,8 +380,14 @@ File (拖入)
 
 ---
 
-## 11. 待确认（需要拍板）
+## 11. 已定与待定
 
-1. 入口位置：独立页 `/static/hdr-viewer.html` 直接给链接，还是在结果页加"在浏览器中查看 HDR"按钮跳转？
-2. 是否需要与服务器 tone map 结果做并排对比（P2 项，实现成本中等）？
-3. 演示机浏览器版本是否需要提前锁定（决定原生路径能否用上）？
+**已定（2026-11-21 用户拍板）**
+
+- 入口：**结果页加「在浏览器中查看 HDR」按钮**，新标签页跳转到独立查看器（见 §5.3）
+
+**待确认**
+
+1. 是否需要与服务器 tone map 结果做并排对比（P2 项，实现成本中等）？
+2. 演示机浏览器版本是否需要提前锁定（决定原生 JXL 路径能否用上）？
+3. AVIF 是要"能看就行"（原生，P1），还是需要"曲线可控"（WASM 精确解码，须先做 PoC）？
