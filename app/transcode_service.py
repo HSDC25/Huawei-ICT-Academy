@@ -1601,9 +1601,13 @@ def transcode(
                     src_w = max(1, int(width or 1920))
                     out_w = min(1920, src_w)
                     out_h = max(1, int(round((height or 1080) * out_w / src_w)))
+                    # 估算必须按「实际会产出的格式」算，不能照抄用户要求的 fmt：
+                    # complete 模式的 SDR 分支固定输出 JPEG（见 _extract_thumbnails 末尾），
+                    # 若仍按 fmt=png 估算（7.91 MB/帧 vs 实际 0.18 MB/帧，高估 40 倍），
+                    # 明明能全导的片子会被预算截断成几百帧（1075 帧只给了 809 帧）。
+                    estimate_fmt = "jxl" if want_hdr_frames else "jpg"
                     frame_cap, cap_reason = _plan_frame_cap(
-                        total_frames, out_w, out_h,
-                        "jxl" if want_hdr_frames else (fmt if fmt in ("png", "jpg", "jpeg") else "png"),
+                        total_frames, out_w, out_h, estimate_fmt,
                         out_dir, max_bytes=quota_available)
                     result["frame_budget"] = cap_reason
                     print(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
