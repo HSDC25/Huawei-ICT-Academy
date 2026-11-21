@@ -52,3 +52,10 @@ def test_image_mode_hides_video_and_its_controls() -> None:
     assert ".source-preview.is-image > .lc-controls" in css
     assert ".result-video-wrap.is-image > video" in css
     assert ".preview-media" in css and "object-fit: contain" in css
+
+
+def test_image_mode_also_hides_controls_via_hidden_attribute() -> None:
+    """双保险：只更新到新 JS、CSS 仍是旧版时，控制条也不能残留。"""
+    media = _read("static", "js", "media.js")
+    assert 'wrapper.querySelectorAll(".lc-controls")' in media
+    assert "el.hidden = Boolean(isImage)" in media

@@ -169,3 +169,55 @@ def test_invisible_watermark_covers_full_frame(tmp_path: Path, still_png: Path) 
     for crop in ("60:60:0:0", "60:60:260:0", "60:60:0:120", "60:60:260:120", "60:60:130:60"):
         average = _psnr_average(still_png, out, crop)
         assert average and average != "inf", f"区域 {crop} 没有水印（PSNR={average}）"
+
+
+def _phase_score(path: Path, width: int, height: int, spacing: int = 24, line_w: int = 2) -> float:
+    """45° 斜纹的可检出度：(x+y)%spacing 落在 [0,line_w) 的相位均值 − 其余相位均值。
+
+    这是"水印到底有没有真的画上去"的判据：干净的纯色图这个差值 ≈ 0。
+    """
+    raw = subprocess.run(
+        [_ffmpeg(), "-v", "error", "-i", str(path), "-vf", "format=gray",
+         "-f", "rawvideo", "-"],
+        capture_output=True,
+    ).stdout
+    assert raw, "取灰度像素失败"
+    total = [0] * spacing
+    count = [0] * spacing
+    for y in range(height):
+        row = y * width
+        for x in range(width):
+            phase = (x + y) % spacing
+            total[phase] += raw[row + x]
+            count[phase] += 1
+    means = [total[i] / count[i] for i in range(spacing)]
+    line = sum(means[:line_w]) / line_w
+    other = sum(means[line_w:]) / (len(means) - line_w)
+    return line - other
+
+
+def test_invisible_watermark_strength_is_detectable(tmp_path: Path) -> None:
+    """隐形水印必须真的画在画面上，不能是"加了等于没加"。
+
+    旧实现把强度写进 tile（20/255）又在叠加时乘一次 opacity（0.08），实际只有
+    0.63%：纯色区 0.08 个灰阶被整数舍入抹平，实测加与不加一个像素都不变。
+    这里用相位统计判定，差值必须显著大于干净图。
+    """
+    clean = tmp_path / "flat.png"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "color=c=0xB0B8E0:s=192x144:d=1", "-frames:v", "1", str(clean)],
+        check=True,
+    )
+    tile = tmp_path / "wm.png"
+    _create_pattern_tile(tile, style="invisible", spacing=24, color="0xFFFFFF",
+                         width=192, height=144)
+    out = tmp_path / "flat_wm.png"
+    info = watermark_image(clean, out, watermark_path=tile, style="invisible",
+                           width=192, height=144, pix_fmt="rgb24")
+    assert "error" not in info, info
+
+    before = _phase_score(clean, 192, 144)
+    after = _phase_score(out, 192, 144)
+    assert abs(before) < 0.5, f"干净图不该有相位结构（score={before:+.2f}）"
+    assert after > 1.5, f"隐形水印强度不足，几乎不可检出（score={after:+.2f}）"

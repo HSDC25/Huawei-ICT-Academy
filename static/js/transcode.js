@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261121f";
-import { fetchJson } from "./api.js?v=20261121f";
-import { paintPreview } from "./media.js?v=20261121f";
+import { dom, formatSize, state, toast } from "./core.js?v=20261121g";
+import { fetchJson } from "./api.js?v=20261121g";
+import { paintPreview } from "./media.js?v=20261121g";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接

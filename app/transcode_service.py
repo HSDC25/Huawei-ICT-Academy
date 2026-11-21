@@ -788,7 +788,9 @@ def _build_transcode_args(
 
     # 平铺类水印（全屏斜纹 / 隐形弱可见）：tile 循环铺满整屏，无位置概念
     if _style in ("tiled", "invisible") and watermark_path:
-        opacity = wm_opacity if 0 < wm_opacity <= 1 else (0.35 if _style == "tiled" else 0.08)
+        # 强度只在这里乘一次（tile 是不透明遮罩）。隐形取 4%：仍属"弱可见"，
+        # 但能在纯色区域留下 2~3 个灰阶的差，可被 scripts/verify_invisible_watermark.py 检出。
+        opacity = wm_opacity if 0 < wm_opacity <= 1 else (0.12 if _style == "tiled" else 0.04)
         _pre = f"[0:v]{_tonemap}[vtm];" if _tonemap else ""
         _src = "[vtm]" if _tonemap else "[0:v]"
         overlay = (
@@ -982,14 +984,18 @@ def _create_pattern_tile(
     angle_deg: float = 45,
     spacing: int = 24,
     color: str = "0xFFFFFF",
-    alpha: int = 90,
+    alpha: int = 255,
     width: int = 0,
     height: int = 0,
 ) -> None:
     """生成可平铺的水印图案（PNG/RGBA）。
 
     style=tiled     —— 全屏斜纹，较明显的低对比斜线
-    style=invisible —— 弱可见水印，极低 alpha 的细密斜线（肉眼几乎不可见）
+    style=invisible —— 弱可见水印，细密斜线（叠加时取低 opacity）
+
+    产物是**不透明遮罩**：线 alpha 恒为 255，`alpha` 参数仅为兼容旧调用保留。
+    可见强度由叠加方的 colorchannelmixer=aa=<opacity> 决定，且只乘一次 —— 乘两次
+    会让隐形水印只剩 0.6%，在纯色区域被舍入抹平（见 §14）。
 
     传入 width/height 时直接按整幅画面尺寸生成：旧实现只生成 spacing×4 的
     小 tile，overlay 放在 0:0，结果"全屏斜纹"实际只有左上角一小块
@@ -1027,9 +1033,13 @@ def _create_pattern_tile(
         # 未给画面尺寸时退回小 tile（仅用于需要平铺的旧调用）
         tile_w = tile_h = max(32, int(spacing) * 4)
     line_w = 3 if style == "tiled" else 2
-    # alpha：斜纹用传入值，隐形压到很低
-    a_hi = int(alpha) if style == "tiled" else 20
-    a_hi = max(1, min(255, a_hi))
+    # 这个 PNG 只当"遮罩"用：线完全不透明，真实可见强度由叠加时的
+    # colorchannelmixer=aa=<opacity> 决定，只乘一次。
+    #
+    # 旧实现把强度写进 tile（invisible 固定 20/255、tiled 用传入 alpha），叠加时
+    # 又乘一次 opacity，实际强度 = 20/255 × 0.08 ≈ 0.63%：在纯色块上 0.08 个灰阶
+    # 会被整数舍入抹掉，实测"加与不加一个像素都没变"，水印等于没加（2026-11-21）。
+    a_hi = 255
     # geq 四通道：r/g/b 常量，a 用 mod(phase,spacing) < line_w 判定斜线
     ge = (
         f"geq=r={r}:g={g}:b={b}:"
@@ -1109,7 +1119,8 @@ def watermark_image(
     vf = ""
     if watermark_path is not None and watermark_path.exists():
         if wm_style in ("tiled", "invisible"):
-            op = opacity if 0 < opacity <= 1 else (0.35 if wm_style == "tiled" else 0.08)
+            # 同上：tile 是不透明遮罩，强度只在这里乘一次
+            op = opacity if 0 < opacity <= 1 else (0.12 if wm_style == "tiled" else 0.04)
             graph = (
                 f"[0:v]format={work_fmt}[base];"
                 f"[1:v]format={work_fmt},colorchannelmixer=aa={op:.4f}[wm];"
@@ -1582,9 +1593,9 @@ def transcode(
                 angle = float(wm_params.get("angle", 45) or 45)
                 color = str(wm_params.get("color", "0xFFFFFF") or "0xFFFFFF")
                 watermark_path = tmp / f"wm_{wm_style}.png"
+                # alpha 不再写入 tile：遮罩恒不透明，强度由叠加时的 opacity 决定一次
                 _create_pattern_tile(watermark_path, style=wm_style, angle_deg=angle,
                                      spacing=spacing, color=color,
-                                     alpha=int(wm_opacity * 255) if wm_opacity > 0 else 90,
                                      width=width, height=height)
                 if not watermark_path.exists():
                     watermark_path = None

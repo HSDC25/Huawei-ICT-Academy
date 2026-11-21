@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261121f";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261121g";
 
 const IMAGE_MEDIA_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 
@@ -19,6 +19,11 @@ export function isImageMedia(media) {
 export function paintPreview(wrapper, video, image, url, isImage, alt) {
   if (!wrapper || !video || !image) return;
   wrapper.classList.toggle("is-image", Boolean(isImage));
+  // 双保险：控制条由 player.js 注入，这里同时用 hidden 属性开关，
+  // 即便拿到的还是旧 CSS（只有新 JS），图片模式下也不会残留视频进度条。
+  wrapper.querySelectorAll(".lc-controls").forEach((el) => {
+    el.hidden = Boolean(isImage);
+  });
   if (isImage) {
     // 必须清掉 video 的 src：否则浏览器仍去解一张静态图，控制台刷 MEDIA_ELEMENT_ERROR
     if (video.getAttribute("src")) {
