@@ -313,13 +313,21 @@ async def harden_response(request: Request, call_next):
         or _rl_path.startswith("/api/image/")
         or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
     ):
-        limit = (
-            settings.rate_limit_plans_per_minute
-            if request.url.path == "/api/plans"
-            else settings.rate_limit_jobs_per_minute
-        )
+        # 按用途分桶：三个窗口共用同一个 client key 时，一次"传 60 张图 + 合成 GIF"
+        # 会先把自己的 6/min 作业桶打满，GIF 那一步直接 429（实测 6 张就复现）。
+        # 素材上传/图片处理属于同一条链，共用一个桶；计划与作业各自独立。
+        if (
+            _rl_path.startswith("/api/uploads")
+            or _rl_path.startswith("/api/media/")
+            or _rl_path.startswith("/api/image/")
+        ):
+            _bucket, limit = "assets", settings.rate_limit_uploads_per_minute
+        elif request.url.path == "/api/plans":
+            _bucket, limit = "plans", settings.rate_limit_plans_per_minute
+        else:
+            _bucket, limit = "jobs", settings.rate_limit_jobs_per_minute
         allowed, retry_after = planner_limiter.allow(
-            _client_key(request), limit, 60
+            f"{_bucket}:{_client_key(request)}", limit, 60
         )
         if not allowed:
             response = JSONResponse(

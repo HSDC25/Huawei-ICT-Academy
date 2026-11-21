@@ -8,13 +8,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261121b";
-import { bindAccessTrigger } from "./access.js?v=20261121b";
-import { fetchJson } from "./api.js?v=20261121b";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261121b";
-import { setupVideoPlayers } from "./player.js?v=20261121b";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121b";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121b";
+} from "./core.js?v=20261121c";
+import { bindAccessTrigger } from "./access.js?v=20261121c";
+import { fetchJson } from "./api.js?v=20261121c";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261121c";
+import { setupVideoPlayers } from "./player.js?v=20261121c";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121c";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121c";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -106,8 +106,8 @@ function bindEvents() {
 
   dom.form.addEventListener("submit", handleSubmit);
   dom.fileInput.addEventListener("change", () => {
-    const file = dom.fileInput.files && dom.fileInput.files[0];
-    if (file) selectFile(file);
+    const files = dom.fileInput.files;
+    if (files && files.length) handleFiles(files);
   });
 
   // 拖拽区只在上传空闲时打开选择框；上传中点击给出明确说明而不是静默无反应
@@ -139,8 +139,15 @@ function bindEvents() {
     });
   });
   dom.dropzone.addEventListener("drop", (event) => {
-    const file = event.dataTransfer.files && event.dataTransfer.files[0];
-    if (file) selectFile(file);
+    const files = event.dataTransfer.files;
+    if (files && files.length) handleFiles(files);
+  });
+
+  dom.frameStripClear?.addEventListener("click", () => clearQueue());
+  dom.frameBuildButton?.addEventListener("click", buildGif);
+  dom.gifClose?.addEventListener("click", () => {
+    dom.gifResult?.classList.add("is-hidden");
+    state.gifResult = null;
   });
 
   dom.fileRemove.addEventListener("click", clearFile);
@@ -221,7 +228,7 @@ function promptWithWatermarkAsset(prompt) {
 const COMPOSER_STATES = {
   idle: {
     title: "拖入视频或图片，或点击选择",
-    hint: "视频最大 2 GB · 图片（PNG/JPG/WEBP）最大 32 MB · 统一上传至 OBS",
+    hint: "视频最大 2 GB · 图片（PNG/JPG/WEBP）最大 32 MB · 多选 2 张以上图片可直接合成 GIF",
     label: "生成执行计划",
     disabled: false,
     retry: false,
@@ -273,7 +280,7 @@ function setComposerState(name) {
 
 /** 上传进行中：任何新的选文件动作都要被挡住，避免两路上传互相覆盖状态 */
 function uploadInFlight() {
-  return state.composerState === "uploading";
+  return state.composerState === "uploading" || queueUploading();
 }
 
 async function selectFile(file) {
@@ -294,7 +301,7 @@ async function selectFile(file) {
   }
   const sizeLimit = isImage ? 32 * 1024 * 1024 : 2 * 1024 * 1024 * 1024;
   if (file.size > sizeLimit) {
-    toast(isImage ? "图片超过 32 MB，请缩小水印素材。" : "视频超过 2 GB，请先压缩再上传。");
+    toast(isImage ? "图片超过 32 MB，请先缩小再上传。" : "视频超过 2 GB，请先压缩再上传。");
     return;
   }
 
@@ -369,7 +376,7 @@ async function performUpload(file) {
       dom.sourceSpec.textContent = `${result.width}×${result.height} · ${duration}`;
     }
 
-    toast(`视频已上传至 OBS：${formatSize(result.size_mb)} MB`);
+    toast(`素材已上传至 OBS：${formatSize(result.size_mb)} MB`);
   } catch (error) {
     // 主动取消不算失败：不要把界面打成 failed，也不弹错误
     if (controller.signal.aborted || mySeq !== state.uploadSeq) return;
@@ -384,8 +391,15 @@ async function performUpload(file) {
 }
 
 function clearFile(event) {
-  event.stopPropagation();
+  if (event) event.stopPropagation();
   const wasUploading = state.composerState === "uploading";
+  resetSingleFile();
+  if (state.sample) applyMedia(state.sample);
+  if (wasUploading) toast("已取消本次上传。");
+}
+
+/** 只清空"单素材"状态（视频 / 单图），不影响多图 GIF 队列 */
+function resetSingleFile() {
   // 取消上传：递增 seq 让在途回调作废，abort 真正中断分片请求
   state.uploadSeq += 1;
   state.uploadAbort?.abort();
@@ -399,9 +413,404 @@ function clearFile(event) {
   dom.fileInput.value = "";
   dom.fileCard.classList.add("is-hidden");
   setComposerState("idle");
-  if (state.sample) applyMedia(state.sample);
-  if (wasUploading) toast("已取消本次上传。");
 }
+
+// ─────────────────────────────────────────────────────────────
+// 多图合成 GIF
+//
+// 一次选中 ≥2 张图片就进入这个模式：顺序即帧顺序，串行上传（避免并发打 OBS），
+// 上传完成后点「合成 GIF」调 /api/media/gif。视频与图片不允许混选：
+// 视频走计划 → 服务端转码，图片走这里，两条链的产物语义不同。
+// ─────────────────────────────────────────────────────────────
+const GIF_FPS = 2;
+const GIF_MAX_LENGTH = 640;
+const GIF_LOOP = 0; // 0 = 无限循环
+const GIF_MAX_COUNT = 60; // 与 GifBuildRequest.upload_ids 的上限一致
+const IMAGE_MAX_MB = 32;
+
+function isImageFile(file) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext) || (file.type || "").startsWith("image/");
+}
+
+function queueUploading() {
+  return state.imageQueue.some((item) => item.status === "uploading");
+}
+
+/** 多图模式：单素材卡片让位，表单主按钮也不再是"生成计划" */
+function frameButton(text, label, onClick, disabled) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "frame-action";
+  button.textContent = text;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.disabled = Boolean(disabled);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onClick();
+  });
+  return button;
+}
+
+function renderImageQueue() {
+  if (!dom.frameStrip || !dom.frameList) return;
+  const count = state.imageQueue.length;
+  dom.frameStrip.classList.toggle("is-hidden", count === 0);
+  if (dom.frameStripCount) dom.frameStripCount.textContent = `${count} 张`;
+  if (count > 0) {
+    if (dom.dropTitle) dom.dropTitle.textContent = "继续添加图片，或点这里选择";
+    if (dom.dropHint) {
+      dom.dropHint.textContent =
+        `多图合成 GIF · 已选 ${count} 张 · 顺序即播放顺序 · 最多 ${GIF_MAX_COUNT} 张`;
+    }
+  } else if (state.composerState === "idle") {
+    const idle = COMPOSER_STATES.idle;
+    if (dom.dropTitle) dom.dropTitle.textContent = idle.title;
+    if (dom.dropHint) dom.dropHint.textContent = idle.hint;
+  }
+
+  const ready = state.imageQueue.filter((item) => item.status === "ready").length;
+  const failed = state.imageQueue.filter((item) => item.status === "failed").length;
+  if (dom.frameStripNote) {
+    if (failed) {
+      dom.frameStripNote.textContent = `${failed} 张上传失败，点该图的 ↻ 重试`;
+    } else if (ready < count) {
+      dom.frameStripNote.textContent = `已就绪 ${ready}/${count} · 顺序即播放顺序`;
+    } else {
+      dom.frameStripNote.textContent =
+        `顺序即播放顺序 · ${GIF_FPS} fps · 长边 ${GIF_MAX_LENGTH} · 无限循环`;
+    }
+  }
+  if (dom.frameBuildButton) {
+    dom.frameBuildButton.disabled = count < 2 || ready < count || state.gifBusy;
+    dom.frameBuildButton.textContent = state.gifBusy ? "合成中…" : "合成 GIF";
+  }
+
+  dom.frameList.textContent = "";
+  state.imageQueue.forEach((item, index) => {
+    const row = document.createElement("li");
+    row.className = `frame-item is-${item.status}`;
+
+    const thumb = document.createElement("div");
+    thumb.className = "frame-thumb";
+    if (item.thumbUrl) {
+      const img = document.createElement("img");
+      img.src = item.thumbUrl;
+      img.alt = "";
+      img.loading = "lazy";
+      thumb.append(img);
+    }
+    const badge = document.createElement("span");
+    badge.className = "frame-index";
+    badge.textContent = String(index + 1);
+    thumb.append(badge);
+
+    const meta = document.createElement("div");
+    meta.className = "frame-meta";
+    const name = document.createElement("strong");
+    name.textContent = item.name;
+    name.title = item.name;
+    const status = document.createElement("span");
+    status.textContent = item.status === "ready"
+      ? `${formatSize(item.sizeMb)} MB · 已上传`
+      : item.status === "failed"
+        ? "上传失败 · 点 ↻ 重试"
+        : item.status === "uploading"
+          ? `${formatSize(item.sizeMb)} MB · 上传中…`
+          : `${formatSize(item.sizeMb)} MB · 排队中`;
+    meta.append(name, status);
+
+    const actions = document.createElement("div");
+    actions.className = "frame-actions";
+    const locked = queueUploading();
+    actions.append(
+      frameButton("↑", "前移一张", () => moveFrame(index, -1), locked || index === 0),
+      frameButton("↓", "后移一张", () => moveFrame(index, 1), locked || index === count - 1),
+      frameButton("↻", "重新上传这张", () => retryFrame(index), locked || item.status !== "failed"),
+      frameButton("×", "移除这张", () => removeFrame(index), locked),
+    );
+
+    row.append(thumb, meta, actions);
+    dom.frameList.append(row);
+  });
+}
+
+/** 队列上传是串行的：手机热点/隧道下并发分片只会互相拖慢并放大失败率 */
+async function runQueueUploads() {
+  if (queueUploading()) return;
+  const pending = state.imageQueue.filter(
+    (item) => item.status === "pending" || item.status === "failed",
+  );
+  if (!pending.length) {
+    renderImageQueue();
+    return;
+  }
+  state.uploadSeq += 1;
+  const mySeq = state.uploadSeq;
+  const controller = new AbortController();
+  state.uploadAbort = controller;
+
+  for (const item of pending) {
+    if (mySeq !== state.uploadSeq || controller.signal.aborted) break;
+    item.status = "uploading";
+    item.error = null;
+    renderImageQueue();
+    if (dom.frameStripNote) dom.frameStripNote.textContent = `${item.name} · 上传中…`;
+    try {
+      const media = await uploadFileChunked(
+        item.file,
+        (msg) => {
+          if (mySeq === state.uploadSeq && dom.frameStripNote) {
+            dom.frameStripNote.textContent = `${item.name} · ${msg}`;
+          }
+        },
+        controller.signal,
+      );
+      if (mySeq !== state.uploadSeq) return;
+      item.uploadId = media.upload_id;
+      item.media = media;
+      item.status = "ready";
+    } catch (error) {
+      if (controller.signal.aborted || mySeq !== state.uploadSeq) return;
+      item.status = "failed";
+      item.error = error instanceof Error ? error.message : "上传失败";
+    }
+    renderImageQueue();
+  }
+  if (state.uploadAbort === controller) state.uploadAbort = null;
+  renderImageQueue();
+  if (state.imageQueue.length && state.imageQueue.every((item) => item.status === "ready")) {
+    toast(`${state.imageQueue.length} 张图片已就绪，可以合成 GIF。`);
+  }
+}
+
+function addImageFiles(files) {
+  // 已经有一张图片走单图流程（已上传）→ 先并进队列，避免两套素材状态并存
+  if (state.file && !state.uploadId) {
+    toast("这张图片还在上传，等它完成再添加更多。");
+    return;
+  }
+  if (state.uploadedMedia?.is_image) adoptSingleImageIntoQueue();
+
+  const added = [];
+  for (const file of files) {
+    if (!isImageFile(file)) {
+      toast(`已跳过非图片文件：${file.name}`);
+      continue;
+    }
+    if (file.size > IMAGE_MAX_MB * 1024 * 1024) {
+      toast(`图片超过 ${IMAGE_MAX_MB} MB，已跳过：${file.name}`);
+      continue;
+    }
+    const key = `${file.name}:${file.size}`;
+    // 同一批次重复拖入同名同尺寸文件时不重复入队
+    if (state.imageQueue.some((item) => item.key === key) || added.some((item) => item.key === key)) {
+      continue;
+    }
+    if (added.length + state.imageQueue.length >= GIF_MAX_COUNT) {
+      toast(`一次最多 ${GIF_MAX_COUNT} 张图片。`);
+      break;
+    }
+    added.push({
+      key,
+      file,
+      name: file.name,
+      sizeMb: file.size / 1024 / 1024,
+      thumbUrl: URL.createObjectURL(file),
+      uploadId: null,
+      media: null,
+      status: "pending",
+      error: null,
+    });
+  }
+  if (!added.length) return;
+  state.imageQueue.push(...added);
+  renderImageQueue();
+  runQueueUploads();
+}
+
+/** 已上传的单张图片就地转成队列成员：用户先传 1 张、再补 1 张也能合成 GIF */
+function adoptSingleImageIntoQueue() {
+  const media = state.uploadedMedia;
+  if (!media || !media.is_image || !state.uploadId) return false;
+  const name = media.filename || (state.file && state.file.name) || "image";
+  state.imageQueue.push({
+    key: `${name}:${media.size_bytes || 0}`,
+    file: state.file,
+    name,
+    sizeMb: Number(media.size_mb || 0),
+    thumbUrl: state.objectUrl, // 缩略图对象 URL 的所有权转给队列
+    uploadId: state.uploadId,
+    media,
+    status: "ready",
+    error: null,
+  });
+  // 下面这些必须手工清：resetSingleFile 会把 objectUrl 一并 revoke 掉
+  state.file = null;
+  state.objectUrl = null;
+  state.uploadId = null;
+  state.uploadedMedia = null;
+  dom.fileInput.value = "";
+  dom.fileCard.classList.add("is-hidden");
+  resetTranscode();
+  setComposerState("idle");
+  renderImageQueue();
+  return true;
+}
+
+function moveFrame(index, delta) {
+  if (queueUploading()) {
+    toast("正在上传，稍后再调整顺序。");
+    return;
+  }
+  const target = index + delta;
+  if (target < 0 || target >= state.imageQueue.length) return;
+  const [item] = state.imageQueue.splice(index, 1);
+  state.imageQueue.splice(target, 0, item);
+  renderImageQueue();
+}
+
+function removeFrame(index) {
+  if (queueUploading()) {
+    toast("正在上传，稍后再删除图片。");
+    return;
+  }
+  const [item] = state.imageQueue.splice(index, 1);
+  if (item?.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+  renderImageQueue();
+}
+
+function retryFrame(index) {
+  const item = state.imageQueue[index];
+  if (!item || item.status !== "failed") return;
+  item.status = "pending";
+  renderImageQueue();
+  runQueueUploads();
+}
+
+function clearQueue(options = {}) {
+  if (!options.silent && queueUploading()) {
+    toast("正在上传，等上传结束再清空。");
+    return;
+  }
+  state.uploadSeq += 1; // 作废在途回调
+  state.uploadAbort?.abort();
+  state.uploadAbort = null;
+  state.imageQueue.forEach((item) => {
+    if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+  });
+  state.imageQueue = [];
+  state.gifResult = null;
+  dom.gifResult?.classList.add("is-hidden");
+  if (dom.gifDownload) dom.gifDownload.removeAttribute("href");
+  renderImageQueue();
+}
+
+function renderGifResult(result) {
+  if (!dom.gifResult) return;
+  const mb = (Number(result.bytes) || 0) / 1024 / 1024;
+  if (dom.gifPreview) {
+    dom.gifPreview.src = result.download_url || "";
+    dom.gifPreview.alt = `GIF 预览（${result.frames || 0} 帧）`;
+  }
+  if (dom.gifTitle) dom.gifTitle.textContent = `GIF 已生成 · ${result.frames || 0} 帧`;
+  if (dom.gifMeta) {
+    dom.gifMeta.textContent =
+      `${result.width || "?"}×${result.height || "?"} · ${result.frames || 0} 帧 · ${formatSize(mb)} MB`;
+  }
+  if (dom.gifDownload) {
+    dom.gifDownload.href = result.download_url || "#";
+    dom.gifDownload.setAttribute("download", "animation.gif");
+    dom.gifDownload.classList.toggle("is-hidden", !result.download_url);
+  }
+  dom.gifResult.classList.remove("is-hidden");
+}
+
+async function buildGif() {
+  if (state.gifBusy) return;
+  const items = state.imageQueue;
+  if (items.length < 2) {
+    toast("至少选两张图片才能合成 GIF。");
+    return;
+  }
+  if (items.some((item) => item.status !== "ready" || !item.uploadId)) {
+    toast("还有图片没上传完成，等上传结束或先重试失败的图片。");
+    return;
+  }
+  state.gifBusy = true;
+  renderImageQueue();
+  try {
+    const result = await fetchJson("/api/media/gif", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        upload_ids: items.map((item) => item.uploadId),
+        filenames: items.map((item) => item.media?.filename || item.name),
+        filename: "animation.gif",
+        fps: GIF_FPS,
+        loop: GIF_LOOP,
+        max_length: GIF_MAX_LENGTH,
+      }),
+    });
+    state.gifResult = result;
+    renderGifResult(result);
+    toast(`GIF 已生成：${result.frames} 帧 · ${formatSize((result.bytes || 0) / 1024 / 1024)} MB`);
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "GIF 合成失败，请稍后重试。");
+  } finally {
+    state.gifBusy = false;
+    renderImageQueue();
+  }
+}
+
+/** 统一入口：区分视频（单文件转码链）与图片（1 张走计划、≥2 张合成 GIF） */
+function handleFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  if (uploadInFlight()) {
+    dom.fileInput.value = "";
+    toast("正在上传，请等它完成；要取消请点文件卡片右侧 ×。");
+    return;
+  }
+
+  const images = files.filter((file) => isImageFile(file));
+  const videos = files.filter((file) => !isImageFile(file));
+
+  const currentIsVideo = Boolean(state.file && !isImageFile(state.file))
+    || Boolean(state.uploadedMedia && !state.uploadedMedia.is_image);
+  if (images.length && currentIsVideo) {
+    dom.fileInput.value = "";
+    toast("当前已选视频：请先移除视频卡片再选图片，两者不能混选。");
+    return;
+  }
+
+  if (videos.length && (images.length || state.imageQueue.length)) {
+    toast("视频和图片不能混选：视频单独上传，多张图片请用「多图合成 GIF」。");
+    dom.fileInput.value = "";
+    return;
+  }
+  if (videos.length) {
+    if (videos.length > 1) toast("一次只能上传一个视频，已取第一个。");
+    if (state.imageQueue.length) clearQueue({ silent: true });
+    selectFile(videos[0]);
+    return;
+  }
+
+  // 只有图片：单张且队列为空时保持原来的单图流程（图片水印/缩放）
+  if (images.length === 1 && state.imageQueue.length === 0) {
+    if (adoptSingleImageIntoQueue()) {
+      addImageFiles(images);
+      return;
+    }
+    if (!state.uploadedMedia) {
+      selectFile(images[0]);
+      return;
+    }
+  }
+  addImageFiles(images);
+}
+
 
 // 服务端返回的 probe_status 必须收敛到契约内的取值再回传。
 // 单图上传时服务端标的是 "image"，早期 MediaInfo 只认 ok/unknown，
@@ -493,6 +902,12 @@ async function buildLocalMedia() {
 async function handleSubmit(event) {
   event.preventDefault();
   if (state.busy) return;
+  // 多图 GIF 模式：这条表单走的是"计划 → 服务端转码"，与多图合成是两条链，
+  // 不要在用户选了 8 张图之后还让他误点出"压到 50MB"的计划。
+  if (state.imageQueue.length) {
+    toast("当前是多图合成 GIF 模式，点胶片带上的「合成 GIF」；要回到视频流程请先清空列表。");
+    return;
+  }
   const prompt = dom.prompt.value.trim();
   if (prompt.length < 2) {
     toast("先写一句具体需求，例如：压到 50MB，右下角加水印，截 3 帧。");
@@ -598,6 +1013,7 @@ function hasUnsavedWork() {
     || state.outputUrl
     || state.framesZipUrl
     || (Array.isArray(state.frames) && state.frames.length > 0)
+    || (Array.isArray(state.imageQueue) && state.imageQueue.length > 0)
     || (dom.prompt && dom.prompt.value.trim().length > 0)
   );
 }

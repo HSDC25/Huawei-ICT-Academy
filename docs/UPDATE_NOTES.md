@@ -53,6 +53,7 @@
 | `MAAS_BUKAOPU_BASE_URL` | MaaS 端点 | `https://api.modelarts-maas.com/openai/v1` |
 | `MAAS_BUKAOPU_MODEL` | MaaS 模型 | `deepseek-v4.1-flash-1017` |
 | `MAX_UPLOAD_MB` | 单文件上传上限 | 2048 |
+| `RATE_LIMIT_UPLOADS_PER_MINUTE` | 素材上传 + 图片处理（含 GIF 合成）每分钟次数 | 180 |
 
 ## 8. Caddy 前端 / 自动 HTTPS（可迁移）
 - 架构保留 **Caddy 作为前端入口**：`/api/*` 反向代理到 uvicorn(:8000)，静态资源与 SPA 回退由 Caddy 提供；这保证了后续迁移到任意主机/域名时行为一致。
@@ -115,3 +116,51 @@
 **验证**：`tests/test_image_watermark.py`（6 条：契约、计划、复校验、产物格式、全幅覆盖）+ 全量
 `131 passed / 5 skipped`。真实 ffmpeg 产物另做人工核验：文字水印落在右下角且可读、隐形斜纹整幅铺满、
 视频 2.000 s / 50 帧时长不变。
+
+## 11. 多图合成 GIF：多选入口 + 胶片带排序 + 限流分桶（2026-11-21）
+
+后端 `/api/media/gif`（`GifBuildRequest`：1–60 个 `upload_ids`、`fps`、`loop`、`max_length`）
+其实一直都在，但页面上既没有多选、也没有任何调用点，用户没法把"一堆图 → 一段 GIF"做出来。
+本次把前端那条链补齐，并顺带修掉一个会把这条路堵死的限流缺陷。
+
+**11.1 入口：复用主上传区，不新开页签**
+- `<input type="file" multiple>`，拖拽同样支持多文件；`handleFiles()` 统一分流：
+  视频 → 原单文件流程；图片 1 张 → 原单图流程；图片 ≥2 张 → 进入胶片带队列。
+- 视频与图片**不允许混选**（既有视频时选图、既有图片时选视频都直接拦截并提示），
+  避免"以为在做 GIF，其实提交了视频计划"。
+- 多图模式下再点主表单提交会被拦下并指路"点胶片带上的合成 GIF"，防止误出视频转码计划。
+
+**11.2 胶片带：顺序即帧顺序**
+- 每项 `{ key, file, name, sizeMb, thumbUrl, uploadId, media, status, error }`，
+  `status ∈ pending/uploading/ready/failed`；对应 UI 状态"排队中 / 上传中… / 已上传 / 上传失败 · 点 ↻ 重试"。
+- 支持 前移 / 后移 / 单张重试 / 删除 / 清空；GIF 的帧顺序就是数组顺序，
+  `moveFrame` 改数组即改帧序（E2E 实测：把 `a.png` 后移后请求体 filenames 变为
+  `["b.png","a.png","c.png",...]`，与界面一致）。
+- **串行上传**（复用 `uploadFileChunked`），不并发打 OBS；`uploadInFlight()` 扩展为
+  `composerState === "uploading" || queueUploading()`，队列没传完时禁止新的选文件动作。
+- 任一帧失败时"合成 GIF"保持禁用，并提示还剩几张失败，避免交出残帧 GIF。
+
+**11.3 参数：完全按默认，不做控件**
+`fps=2`、`max_length=640`、`loop=0`（无限循环），与后端默认一致；界面上只以一行说明展示
+"顺序即播放顺序 · 2 fps · 长边 640 · 无限循环"。要做可调参数再加控件，先把主链路跑通。
+
+**11.4 限流：从"一个窗口"改成"按用途分桶"**
+- 现象：6 张图合成时，前 3 张上传正常，第 4 张起 `429`，点合成也是"请求过于频繁"。
+- 根因：`/api/uploads/*`、`/api/media/*`、`/api/image/*`、`/api/plans`、`/api/jobs`、`/api/transcode`
+  共用同一个 client key 的滑动窗口，阈值 `rate_limit_jobs_per_minute = 6`。
+  一次 2N 个上传请求就把自己的桶打满，后面的 GIF 必然 429。
+- 修法：
+  - 新增 `RATE_LIMIT_UPLOADS_PER_MINUTE`（默认 180），覆盖素材上传 + 图片处理这条链。
+  - 限流 key 加上桶前缀（`assets:` / `plans:` / `jobs:`），三个窗口独立计数，
+    素材链的请求不再消耗作业配额。
+  - 60 张上限 → 120 次上传 + 1 次合成 = 121，仍在 180 内。
+
+**验证**：
+- `tests/test_multi_image_gif.py`（4 条）：接口按序合帧、缺图返回"第 N 张图片"、前端接线，
+  以及"8 次上传初始化后 GIF 仍不被 429"（直接打默认配置，锚住分桶行为）。
+- 全量 `135 passed / 5 skipped`。
+- 无头 Chrome E2E（6 张 PNG，真实拖拽 + 串行上传 + 排序 + 点合成）：
+  6 行全部"已上传"、`合成 GIF` 可点、请求体
+  `upload_ids`/`filenames` 顺序与界面移动结果一致、`fps=2 loop=0 max_length=640`、
+  无 console 异常；GIF 请求穿过限流层落到业务层（桩里故意让 `download_from_obs` 返回 `None`，
+  因此业务层回"第 1 张图片不存在或已过期"，正是预期）。

@@ -146,6 +146,11 @@ class Settings:
     rate_limit_jobs_per_minute: int = field(
         default_factory=lambda: max(1, _env_int("RATE_LIMIT_JOBS_PER_MINUTE", 6))
     )
+    # 上传会话单独限流：多图合成 GIF 一次最多 60 张，每张 init + complete 两个请求，
+    # 沿用 jobs 的 6/min 会在第 3 张就被 429 打回（实测）。
+    rate_limit_uploads_per_minute: int = field(
+        default_factory=lambda: max(1, _env_int("RATE_LIMIT_UPLOADS_PER_MINUTE", 180))
+    )
     store_ttl_seconds: int = field(
         default_factory=lambda: max(60, _env_int("STORE_TTL_SECONDS", 3600))
     )

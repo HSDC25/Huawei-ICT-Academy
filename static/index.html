@@ -7,8 +7,8 @@
   <meta name="theme-color" content="#0b0d0a">
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261118t"">
-  <script type="module" src="/static/app.js?v=20261121b"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261121c">
+  <script type="module" src="/static/app.js?v=20261121c"></script>
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
@@ -109,13 +109,13 @@
           </div>
 
           <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-controls="fileInput">
-            <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v,image/png,image/jpeg,image/webp" hidden>
+            <input id="fileInput" type="file" multiple accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v,image/png,image/jpeg,image/webp" hidden>
             <span class="drop-icon" aria-hidden="true">
               <span></span><span></span><span></span>
             </span>
             <span class="drop-copy">
               <strong id="dropTitle" aria-live="polite">拖入视频或图片，或点击选择</strong>
-              <small id="dropHint" aria-live="polite">视频最大 2 GB · 图片（PNG/JPG/WEBP）最大 32 MB · 统一上传至 OBS 后由服务端 FFmpeg 处理</small>
+              <small id="dropHint" aria-live="polite">视频最大 2 GB · 图片（PNG/JPG/WEBP）最大 32 MB · 多选 2 张以上图片可直接合成 GIF</small>
             </span>
             <span class="drop-action" aria-hidden="true"><img src="/static/icons/upload.svg?v=20261118f" class="hmos" alt=""></span>
           </div>
@@ -140,6 +140,31 @@
             </div>
             <button type="button" class="file-retry is-hidden" id="fileRetry" aria-label="重新上传"><img src="/static/icons/refresh.svg?v=20261118f" class="hmos" alt="重试"></button>
             <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频"><img src="/static/icons/close.svg?v=20261118f" class="hmos" alt=""></button>
+          </div>
+
+          <div class="frame-strip is-hidden" id="frameStrip" aria-live="polite">
+            <div class="frame-strip-head">
+              <strong>多图合成 GIF</strong>
+              <span id="frameStripCount">0 张</span>
+              <button type="button" class="frame-strip-clear" id="frameStripClear">清空</button>
+            </div>
+            <ol class="frame-list" id="frameList"></ol>
+            <div class="frame-strip-actions">
+              <span class="frame-strip-note" id="frameStripNote">顺序即播放顺序 · 2 fps · 长边 640 · 无限循环</span>
+              <button type="button" class="frame-strip-build" id="frameBuildButton">合成 GIF</button>
+            </div>
+          </div>
+
+          <div class="gif-result is-hidden" id="gifResult">
+            <div class="gif-result-thumb"><img id="gifPreview" alt="GIF 预览"></div>
+            <div class="gif-result-details">
+              <strong id="gifTitle">GIF 已生成</strong>
+              <span id="gifMeta">—</span>
+              <div class="gif-result-actions">
+                <a class="gif-download" id="gifDownload" href="#" download>下载 GIF</a>
+                <button type="button" class="gif-close" id="gifClose">收起</button>
+              </div>
+            </div>
           </div>
 
           <button class="run-button" id="runButton" type="submit">
