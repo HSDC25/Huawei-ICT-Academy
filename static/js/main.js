@@ -8,13 +8,13 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261121c";
-import { bindAccessTrigger } from "./access.js?v=20261121c";
-import { fetchJson } from "./api.js?v=20261121c";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261121c";
-import { setupVideoPlayers } from "./player.js?v=20261121c";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121c";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121c";
+} from "./core.js?v=20261121d";
+import { bindAccessTrigger } from "./access.js?v=20261121d";
+import { fetchJson } from "./api.js?v=20261121d";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261121d";
+import { setupVideoPlayers } from "./player.js?v=20261121d";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261121d";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261121d";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -170,6 +170,12 @@ function bindEvents() {
       const duration = dom.sourceVideo.duration ? ` · ${formatDuration(dom.sourceVideo.duration)}` : "";
       dom.sourceSpec.textContent = `${dom.sourceVideo.videoWidth}×${dom.sourceVideo.videoHeight}${duration}`;
     }
+  });
+  // 图片源没有 video 元数据：规格从 <img> 的自然尺寸补齐（applyMedia 只写占位文案）
+  dom.sourceImage?.addEventListener("load", () => {
+    if (!dom.sourcePreview?.classList.contains("is-image")) return;
+    if (!dom.sourceImage.naturalWidth || !dom.sourceImage.naturalHeight) return;
+    dom.sourceSpec.textContent = `${dom.sourceImage.naturalWidth}×${dom.sourceImage.naturalHeight}`;
   });
 }
 

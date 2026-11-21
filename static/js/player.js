@@ -1,4 +1,4 @@
-import { dom, element, formatClock, lineIcon, toast } from "./core.js?v=20261121c";
+import { dom, element, formatClock, lineIcon, toast } from "./core.js?v=20261121d";
 
 export function setupVideoPlayer(video) {
   const shell = video.parentElement;

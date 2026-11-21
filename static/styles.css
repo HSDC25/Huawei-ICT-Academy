@@ -1843,6 +1843,21 @@ main {
   opacity: 0.82;
 }
 
+/* 图片源：video 和它的自定义控件条都不该出现（视频解不了静态图，只会留个黑框），
+   改由 <img> 显示整幅画面。类由 paintPreview() 统一负责切换。 */
+.source-preview.is-image > video,
+.source-preview.is-image > .lc-controls {
+  display: none;
+}
+
+/* 源/结果共用的预览图：整幅可见比裁切更重要（要看水印是否落在预期位置） */
+.preview-media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .preview-tag {
   position: absolute;
   top: 8px;
@@ -2305,6 +2320,15 @@ main {
   height: 100%;
   object-fit: cover;
   opacity: 0.9;
+}
+
+/* 图片产物：隐藏 video，overlay 不再需要给控制条让位 */
+.result-video-wrap.is-image > video {
+  display: none;
+}
+
+.result-video-wrap.is-image .result-overlay {
+  bottom: 12px;
 }
 
 .result-overlay {

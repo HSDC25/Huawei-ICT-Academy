@@ -1,18 +1,57 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261121c";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261121d";
+
+const IMAGE_MEDIA_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
+
+/** 素材是不是图片：单图上传带 is_image，历史/回退数据按文件名或 codec 判断。 */
+export function isImageMedia(media) {
+  if (!media) return false;
+  if (media.is_image === true) return true;
+  return IMAGE_MEDIA_RE.test(String(media.filename || "")) || IMAGE_MEDIA_RE.test(String(media.codec || ""));
+}
+
+/**
+ * 源/结果预览统一入口：图片走 <img>，视频走 <video>。
+ *
+ * 以前 applyMedia 把 preview_url 一律塞进 <video>，图片源在预览区就是一个纯黑框
+ * （video 解不了静态图，只剩背景色），用户会以为上传失败。现在按类型分流，
+ * 容器加 is-image 由 CSS 决定显示哪个元素（含隐藏 video 自定义控件条）。
+ */
+export function paintPreview(wrapper, video, image, url, isImage, alt) {
+  if (!wrapper || !video || !image) return;
+  wrapper.classList.toggle("is-image", Boolean(isImage));
+  if (isImage) {
+    // 必须清掉 video 的 src：否则浏览器仍去解一张静态图，控制台刷 MEDIA_ELEMENT_ERROR
+    if (video.getAttribute("src")) {
+      video.removeAttribute("src");
+      video.load();
+    }
+    image.classList.remove("is-hidden");
+    image.src = url;
+    image.alt = alt || "图片预览";
+    return;
+  }
+  image.classList.add("is-hidden");
+  image.removeAttribute("src");
+  video.src = url;
+  video.load();
+}
 
 export function applyMedia(media) {
   if (!media) return;
   const preview = media.preview_url || "/static/demo.mp4";
-  dom.sourceVideo.src = preview;
-  dom.sourceVideo.load();
-  dom.resultVideo.src = preview;
-  dom.resultVideo.load();
+  const isImage = isImageMedia(media);
+  const alt = `${media.filename || "素材"} 预览`;
+  paintPreview(dom.sourcePreview, dom.sourceVideo, dom.sourceImage, preview, isImage, alt);
+  paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, preview, isImage, alt);
   dom.sourceKind.textContent = media.kind === "sample" ? "示例素材" : "已上传素材";
   dom.sourceName.textContent = media.filename || "—";
   dom.sourceSize.textContent = media.size_mb ? `${formatSize(media.size_mb)} MB` : "—";
   if (media.width && media.height) {
     const duration = media.duration_seconds ? ` · ${formatDuration(media.duration_seconds)}` : "";
     dom.sourceSpec.textContent = `${media.width}×${media.height}${duration}`;
+  } else if (isImage) {
+    // 图片没有 video 元数据，尺寸由 <img> 的 load 事件补（见 main.js）
+    dom.sourceSpec.textContent = "图片 · 尺寸待读取";
   } else {
     dom.sourceSpec.textContent = media.codec ? `${media.codec} · 元数据待读取` : "元数据未知";
   }

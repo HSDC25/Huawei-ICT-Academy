@@ -7,8 +7,8 @@
   <meta name="theme-color" content="#0b0d0a">
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261121c">
-  <script type="module" src="/static/app.js?v=20261121c"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261121d">
+  <script type="module" src="/static/app.js?v=20261121d"></script>
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
@@ -240,8 +240,9 @@
               <p class="micro-label">SOURCE / 素材</p>
               <span class="source-badge" id="sourceKind">示例素材</span>
             </div>
-            <div class="source-preview">
+            <div class="source-preview" id="sourcePreview">
               <video id="sourceVideo" src="/static/demo.mp4" controls muted playsinline preload="metadata" aria-label="源视频预览"></video>
+              <img id="sourceImage" class="preview-media is-hidden" alt="源图片预览">
               <span class="preview-tag">SOURCE ONLY</span>
             </div>
             <div class="source-facts">
@@ -348,8 +349,9 @@
             <span class="micro-label">SERVER FRAME / 服务端截帧</span>
             <span id="resultJobId">—</span>
           </div>
-          <div class="result-video-wrap">
+          <div class="result-video-wrap" id="resultVideoWrap">
             <video id="resultVideo" src="/static/demo.mp4" controls muted playsinline preload="metadata" aria-label="结果预览"></video>
+            <img id="resultImage" class="preview-media result-preview-img is-hidden" alt="结果图片预览">
             <div class="result-overlay" id="resultOverlay">
               <span id="resultOverlayLabel">SERVER OUTPUT</span>
               <strong id="resultOverlayNote">服务端转码 · 结果存入 OBS</strong>

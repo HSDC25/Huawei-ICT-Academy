@@ -164,3 +164,35 @@
   `upload_ids`/`filenames` 顺序与界面移动结果一致、`fps=2 loop=0 max_length=640`、
   无 console 异常；GIF 请求穿过限流层落到业务层（桩里故意让 `download_from_obs` 返回 `None`，
   因此业务层回"第 1 张图片不存在或已过期"，正是预期）。
+
+## 12. 预览区按素材类型分流：图片走 `<img>`（2026-11-21）
+
+**现象**：单图上传后，"SOURCE / 素材"面板的预览是一个**纯黑框**。能上传、能出结果，只是观感像失败。
+
+**根因**：`applyMedia()` 把 `preview_url` 一律写进 `<video>`。视频元素解不了静态图，
+既拿不到 `loadedmetadata`，也不渲染画面，剩下的只有容器背景色；
+`setupVideoPlayer()` 又在同一容器里挂了自定义控制条（播放键 + 进度条），于是黑框下面还多一条无意义的控制栏。
+
+**修法**：
+- HTML 里给两个预览容器各加一个 `<img>` 兄弟节点（`#sourceImage` / `#resultImage`），
+  容器加 id 便于按类型切显示（`#sourcePreview` / `#resultVideoWrap`）。
+- 新增统一入口 `paintPreview(wrapper, video, image, url, isImage, alt)`：
+  切 `is-image` 类、按类型赋 `src`。图片分支**主动清掉 video 的 src**，
+  否则浏览器仍去解一张静态图，控制台刷 `MEDIA_ELEMENT_ERROR`（这次实测确认过）。
+- `isImageMedia(media)`：优先看 `is_image`（上传响应已带），回退按文件名 / `codec` 扩展名判断，
+  兼容历史数据。
+- 结果预览复用同一入口：`transcode.js` 原来手搓 `img` + 内联样式插进容器，现在统一走
+  `paintPreview`，也顺手去掉了 `video.style.display` 的内联操作。
+- CSS：`.source-preview.is-image > video` 与 `> .lc-controls` 一起隐藏；
+  `.preview-media { object-fit: contain }` —— 预览要看整幅画面（尤其核对水印位置），不能裁切；
+  图片产物时 `.result-overlay` 不再需要给控制条让位（`bottom: 46px → 12px`）。
+- 图片没有 video 元数据，`sourceSpec` 先写"图片 · 尺寸待读取"，
+  由 `<img>` 的 `load` 事件用 `naturalWidth × naturalHeight` 补齐。
+
+**验证**：
+- `tests/test_image_preview.py`（4 条）：两容器都有 `<img>` 兄弟、`applyMedia` 按类型分流且不残留
+  旧写法、结果预览复用统一入口（无内联样式 / 无动态插入）、图片模式同时隐藏 video 与控制条。
+- 全量 `139 passed / 5 skipped`。
+- 无头 Chrome 实测：单图上传后 `imageMode=true`、`video` 无 src 且不可见、控制条不可见、
+  `<img>` 可见且 `naturalWidth` 回填到"规格"；无 console error / exception。
+  移除素材切回示例视频后 `imageMode=false`、video 与自定义控制条**都恢复可见**（无回归）。

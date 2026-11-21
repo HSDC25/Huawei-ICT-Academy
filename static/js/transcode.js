@@ -1,5 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261121c";
-import { fetchJson } from "./api.js?v=20261121c";
+import { dom, formatSize, state, toast } from "./core.js?v=20261121d";
+import { fetchJson } from "./api.js?v=20261121d";
+import { paintPreview } from "./media.js?v=20261121d";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -58,12 +59,12 @@ export function resetTranscode() {
   dom.resultOverlay.classList.remove("is-success");
   dom.resultOverlayLabel.textContent = "SERVER OUTPUT";
   dom.resultOverlayNote.textContent = "服务端转码 · 结果存入 OBS";
-  // 清理图片预览（GIF/resize 操作可能创建了 img 替换 video）
-  const wrap = dom.resultVideo?.parentElement;
-  if (wrap) {
-    const oldImg = wrap.querySelector("img.result-preview-img");
-    if (oldImg) oldImg.remove();
-    dom.resultVideo.style.display = "";
+  // 清理图片预览：上一次可能是图片产物，只退出图片模式，不动 video 的 src
+  // （此处 resultSection 已隐藏，重新 load demo.mp4 是白费一次请求）
+  if (dom.resultVideoWrap && dom.resultImage) {
+    dom.resultVideoWrap.classList.remove("is-image");
+    dom.resultImage.classList.add("is-hidden");
+    dom.resultImage.removeAttribute("src");
   }
   // 重置动态 label
   if (dom.downloadOutputText) dom.downloadOutputText.textContent = "下载 MP4";
@@ -469,30 +470,8 @@ export async function runTranscode() {
 
     // 预览：视频类型用 video 标签，图片类型用 img
     if (downloadUrl) {
-      if (isGif || isResize) {
-        // GIF/图片：替换 video 为 img 预览
-        const wrap = dom.resultVideo.parentElement;
-        if (wrap && !wrap.querySelector('img.result-preview-img')) {
-          dom.resultVideo.style.display = 'none';
-          const img = document.createElement('img');
-          img.className = 'result-preview-img';
-          img.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:12px;';
-          img.src = downloadUrl;
-          img.alt = opMeta.label + ' 预览';
-          wrap.append(img);
-        } else {
-          const img = wrap.querySelector('img.result-preview-img');
-          if (img) img.src = downloadUrl;
-        }
-      } else {
-        // 视频类型：确保 video 可见
-        dom.resultVideo.style.display = '';
-        const wrap = dom.resultVideo.parentElement;
-        const oldImg = wrap?.querySelector('img.result-preview-img');
-        if (oldImg) oldImg.remove();
-        dom.resultVideo.src = downloadUrl;
-        dom.resultVideo.load();
-      }
+      const previewAsImage = isGif || isResize || isImageOutput;
+      paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, downloadUrl, previewAsImage, `${opMeta.label} 预览`);
     }
 
     // 截帧区域文案
