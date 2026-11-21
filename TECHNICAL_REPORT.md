@@ -235,7 +235,7 @@ obs://video-transcode/                 # 旧桶保留：历史数据 + backup/
 | `text` | `_create_watermark_png()` 生成透明底中文 TTF 水印 PNG → `overlay`；滚动走 `drawtext` 动态 x | 无 |
 | `image` | 从 OBS 下载用户上传的图片素材 → `format=rgba` + 按比例缩放 → `overlay` 固定位置/动态 x 滚动 | 用户上传 PNG/JPG/WEBP |
 | `tiled` | `_create_pattern_tile()` 用 `geq` 生成 45° 斜纹 tile，`loop=-1` + `overlay=0:0` 平铺全屏 | 无 |
-| `invisible` | 同 tiled 但 alpha 极低（默认 20/255），弱可见 | 无 |
+| `invisible` | **不走 FFmpeg**：`app/invisible_wm.py` 调 `blind-watermark` 在 DWT-DCT 域嵌盲水印（仅 8-bit 图片；视频跳过并告警） | 无 |
 
 `geq` 生成 tile 时**必须写全 r/g/b 四通道表达式**，否则 ffmpeg 报
 `A luminance or RGB expression is mandatory`（实测）。斜纹相位用 `X+Y`（45°）/ `X-Y`（135°）近似。
@@ -243,9 +243,13 @@ obs://video-transcode/                 # 旧桶保留：历史数据 + backup/
 图片上限 32 MB（`IMAGE_MAX_MB`）；上传后在需求里注入 `图片水印素材 upload_id=... filename=...`，
 由 fallback/LLM 解析出 `image_upload_id`。
 
-**隐形水印的技术边界**：本期实现是**弱可见水印**，不是可提取盲水印。它仅把图案透明度压低，
-肉眼几乎不可见，但可被有损压缩破坏、无法用密钥算法提取验证。实测经 H.264 crf18 重编码后
-PSNR ≈ 23.86。可提取盲水印（DCT/扩频域嵌入）FFmpeg 无现成方案，需引入隐写库逐帧处理，单独立项。
+**隐形水印的技术边界**：2026-11-22 起图片侧换成 **DWT-DCT 盲水印**（`app/invisible_wm.py`，
+依赖 `blind-watermark` 0.4.4）。载荷定长 12 字节（≤10 字节文案 + CRC8），量化 LL 子带块 DCT
+中频系数，改动摊成细微噪点——PSNR ≈ 39.4 dB，肉眼不可辨，且**可以按口令原样提取**。
+实测 PNG 往返全部通过；640×360 以上 JPEG q:v8 重压缩后中文载荷仍能 CRC 通过；320×180 只能保 PNG。
+**视频不做隐形水印**：逐帧 DWT 在无 GPU 的 8 核机器上太慢，H.264 量化也会削弱系数，
+链路遇到 `style=invisible` 明确跳过并在结果里告警，不退回"看得见的斜纹"。
+边界口径：**不提「防篡改 / 可追溯 / 抗裁剪」**——强裁剪、极端压缩后仍会丢失。
 
 ### 4.5 HDR 原样保留 / HDR Vivid 探测 / 截图（transcode_service.py）
 

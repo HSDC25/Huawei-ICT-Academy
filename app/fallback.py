@@ -525,7 +525,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             "text": f"将“{watermark_text}”放在画面 {watermark_position}，随转码一并下发。",
             "image": f"将上传的图片素材放在画面 {watermark_position}（若未指定素材则跳过）。",
             "tiled": f"全屏平铺斜纹水印（低对比），随转码一并下发。",
-            "invisible": f"嵌入 DWT-DCT 盲水印（肉眼不可见，可按口令提取）。",
+            "invisible": "嵌入 DWT-DCT 盲水印（肉眼不可见，可按口令提取）。",
         }.get(watermark_style, f"叠加水印（{watermark_position}）。")
         _wm_params = {
             "text": watermark_text,

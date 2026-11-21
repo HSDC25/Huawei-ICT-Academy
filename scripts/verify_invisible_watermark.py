@@ -31,8 +31,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import invisible_wm  # noqa: E402
-from app.config import settings  # noqa: E402
+from app import invisible_wm
+from app.config import settings
 
 try:  # 可选：图案扫描需要 numpy/opencv
     import cv2
