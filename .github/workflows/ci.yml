@@ -1,0 +1,71 @@
+name: CI
+
+# 只做一件事：证明这份代码在干净环境里装得上、测得过。
+# 不跑真实 OBS/MaaS（没有凭据，也不该把凭据给 PR 用）——测试全部走桩。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一个分支连推多次时，取消上一轮，省额度
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest (linux / py3.14)
+    runs-on: ubuntu-latest
+    # 本地实测整套跑完要十几分钟（每个用例真跑 ffmpeg），留足余量
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 单测里大量用例真的调 ffmpeg（GIF 合成、逐帧、水印、HDR 探测），
+      # 不是 mock。ubuntu 镜像一般自带，这里做一次兜底安装。
+      - name: 准备 ffmpeg / ffprobe
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+
+      # 版本号从 .python-version 读，避免和本地不一致
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # --frozen：uv.lock 与 pyproject 不一致时直接失败，防止"本地能跑、干净环境装不上"
+      # 索引在 pyproject 里固定为清华镜像，锁文件里的 wheel URL 也指向它，
+      # 所以这里只把超时放宽，避免海外 runner 偶发超时被误判成代码问题。
+      - name: 安装依赖
+        env:
+          UV_HTTP_TIMEOUT: "120"
+        run: |
+          uv --version
+          uv python list --only-installed
+          uv sync --frozen
+
+      - name: 跑测试
+        run: uv run pytest -q
+
+      # 失败时把缓存目录里的产物（如果有）带上来，方便看是哪一步炸的
+      - name: 收集临时产物
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-artifacts
+          path: |
+            .pytest_cache/v/cache/lastfailed
+            data/uploads
+          if-no-files-found: ignore
+          retention-days: 3
