@@ -403,3 +403,23 @@ PNG 无损往返始终正确，只是扛不住再压一次。
 用事件委托而不是逐个按钮 bind，后续新加的产物卡片自动生效。
 
 顺手把静态资源版本号统一到 `20261122a`，否则改完 JS 用户浏览器还在跑旧缓存。
+
+## 18. 回归门禁搬到本机 TeamCity（2026-11-22）
+
+GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），改为本机 TeamCity
+自托管：不占第三方额度、不依赖外网，演示现场也能跑。
+
+- 构建配置「本地测试 (pytest)」两步：`uv sync --frozen` → `uv run pytest -q`；
+  最近构建 163 通过 / 5 跳过，约 80 秒。
+- 重建入口 `ci/teamcity_setup.ps1`（幂等），默认 PowerShell 7.x；文件以 UTF-8 with BOM
+  保存，5.1 也能跑。
+- **不挂 VCS 根**，步骤里 `cd /d "%repo.dir%"` 直接跑工作副本。原因有二：本地仓库是
+  blobless 部分克隆（`promisor=true` / `blob:none`），从本地路径 clone 会回源取对象并报
+  `possible repository corruption`；从 GitHub 克隆实测被限速到约 50 KB/s，不可用。
+- 踩过的坑（都已固化在脚本里）：`.ps1` 无 BOM 会被 5.1 按 GBK 解码导致语法错；
+  用 `Invoke-WebRequest` 探 `/app/rest/server` 会因匿名 401 误判「服务没起来」；
+  超级用户令牌要走 Basic（空用户名 + 令牌当密码），Bearer 不通；TeamCity 2026.2 建项目的
+  元素名是 `newProjectDescription`；步骤脚本塞进 XML 属性时 `"` 要转义、换行用 `&#10;`；
+  agent 必须装成 Windows 服务，否则随终端退出而失联（构建会被 cancel）。
+- 边界：只有「代码与依赖已就绪时测试是否全绿」，无覆盖率、无部署、无提交触发；
+  安装步骤因复用工作副本的 `.venv` 接近空转，不等于从零安装验证。

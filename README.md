@@ -189,14 +189,33 @@ curl.exe -X POST http://127.0.0.1:8000/api/jobs `
   -d '{"prompt":"压到 50MB 发微信，右下角加 YANLINK 水印，截 3 帧封面"}'
 ```
 
-## 测试
+## 测试与持续集成
+
+默认运行环境：**PowerShell 7.x（pwsh）**。仓库内的 `.ps1` 一律以 UTF-8 with BOM 保存，
+Windows PowerShell 5.1 也能直接执行（5.1 会把无 BOM 的 UTF-8 当 GBK 读，中文注释会破坏语法）。
 
 ```powershell
-$env:UV_PROJECT_ENVIRONMENT = "$PWD\.uv-venv"
+uv sync --frozen
 uv run pytest -q
+# 163 passed, 5 skipped
 ```
 
-覆盖规则解析、工具白名单、参数钳制、服务端 FFmpeg 处理请求预览、上传探测、API 任务、下载清单和队伍标识。
+规模与范围：22 个测试文件、168 条用例，覆盖规则解析、工具白名单、参数钳制、上传探测、
+API 任务、下载清单与队伍标识；转码、逐帧、动图合成、水印（DWT-DCT 盲水印）、HDR 探测
+等用例**直接调用真实 FFmpeg** 做端到端校验，不以 mock 替代转码链路。
+5 条条件跳过来自未入库的大文件（如 `static/demo.mp4`）以及缺可用样本时的兜底。
+
+持续集成跑在本机 TeamCity（2026.2.2）上，构建配置「本地测试 (pytest)」由两步组成：
+`uv sync --frozen` → `uv run pytest -q`；最近一次构建 163 通过 / 5 跳过，耗时约 80 秒。
+构建配置不挂 VCS 根，而是由步骤脚本 `cd` 到工作副本执行，所以它是**本机自托管**的回归门禁：
+不依赖外网、不占第三方 CI 额度。重建配置：
+
+```powershell
+pwsh -File .\ci\teamcity_setup.ps1 -Trigger
+```
+
+前置：管理员执行 `Start-Service TeamCity` 启动服务端；构建 agent 建议装成服务
+（`C:\TeamCity\buildAgent\bin\service.install.bat` + `service.start.bat`），否则进程随终端退出而失联。
 
 ## 目录
 
@@ -214,6 +233,7 @@ yanlian/
 │  └─ config.py        .env 配置
 ├─ static/             原生前端、样式、示例视频
 ├─ tests/              pytest
+├─ ci/                 本机 TeamCity 构建配置重建脚本
 ├─ docs/               截图与华为云接入说明
 ├─ .python-version     Python 3.14.10
 ├─ .uv-venv/           uv 虚拟环境（不提交）
