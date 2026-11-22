@@ -2322,8 +2322,15 @@ main {
   opacity: 0.9;
 }
 
-/* 图片产物：隐藏 video，overlay 不再需要给控制条让位 */
-.result-video-wrap.is-image > video {
+/* 图片产物：隐藏 video 与自定义控制条，overlay 不再需要给控制条让位。
+   .lc-controls 自己写了 display:flex，会盖掉浏览器对 [hidden] 的默认样式，
+   所以两条规则都得写：一条按 .is-image，一条兜住 hidden 属性。 */
+.result-video-wrap.is-image > video,
+.result-video-wrap.is-image > .lc-controls {
+  display: none;
+}
+
+.lc-controls[hidden] {
   display: none;
 }
 

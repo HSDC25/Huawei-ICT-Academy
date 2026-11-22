@@ -91,6 +91,98 @@ def test_unknown_ticket_is_rejected() -> None:
     assert resp.status_code in (403, 404), resp.text
 
 
+def test_ticket_can_be_downloaded_more_than_once(gif_result: dict) -> None:
+    """同一票据要能反复下载：用户点两次、浏览器重试、断点续传都不该失效。
+
+    旧实现的坑在别处：每次轮询都新签一批票据，把 500 条上限的存储冲掉，
+    用户真去点时那条链接已经不在了。
+    """
+    client = TestClient(main.app)
+    for _ in range(2):
+        resp = client.get(gif_result["file_url"])
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"GIF89a-ticket-test"
+
+
+def test_ticket_url_is_stable_across_polls() -> None:
+    """同一产物的 file_url 必须稳定，否则每 1.5 秒轮询都在制造新票据。"""
+    first = main._ticket_url("output/fp/up/x.png", "x.png")
+    second = main._ticket_url("output/fp/up/x.png", "x.png")
+    assert first == second, (first, second)
+    # 不同产物仍要拿到不同票据
+    assert main._ticket_url("output/fp/up/y.png", "y.png") != first
+
+
+def test_range_probe_supported(gif_result: dict) -> None:
+    """前端先探 1 字节来提前发现失效链接，服务端得支持 Range。"""
+    client = TestClient(main.app)
+    resp = client.get(gif_result["file_url"], headers={"Range": "bytes=0-0"})
+    assert resp.status_code in (200, 206), resp.text
+    assert resp.content[:1] == b"G"
+
+
+def test_ticket_works_without_download_secret(monkeypatch: pytest.MonkeyPatch, gif_result: dict) -> None:
+    """没配 DOWNLOAD_SECRET 时不能变成"所有下载 403"。
+
+    那是部署时最容易漏的一项（本地 .env 有、服务器 .env 没有），一旦漏了，
+    前端只能看到浏览器那句"无法下载 - 出现问题"，完全查不出原因。
+    此时令牌本身就是 128 位随机能力凭证，放行比死路合理。
+    """
+    object.__setattr__(settings, "download_secret", "")
+    object.__setattr__(settings, "allow_insecure_downloads", False)
+    try:
+        client = TestClient(main.app)
+        resp = client.get(gif_result["file_url"])
+        assert resp.status_code == 200, resp.text
+    finally:
+        object.__setattr__(settings, "download_secret", "test-secret-for-this-test")
+        object.__setattr__(settings, "allow_insecure_downloads", True)
+
+
+def test_ticket_requires_signature_when_secret_is_set(gif_result: dict) -> None:
+    """配了密钥就必须验签：裸链接 403，带有效签名的链接 200。
+
+    票据是在无密钥状态下签发的，这里拿同一个 path 现签一次，避免改动全局配置去
+    影响其它写接口的鉴权（配了 download_secret 后写接口本来就要求会话令牌）。
+    """
+    bare = str(gif_result["file_url"]).split("?")[0]
+    object.__setattr__(settings, "download_secret", "test-secret-for-this-test")
+    object.__setattr__(settings, "allow_insecure_downloads", False)
+    try:
+        signed = main._download_url(bare)
+        assert "sig=" in signed, signed
+        client = TestClient(main.app)
+        assert client.get(bare).status_code == 403
+        assert client.get(signed).status_code == 200
+    finally:
+        object.__setattr__(settings, "download_secret", "")
+        object.__setattr__(settings, "allow_insecure_downloads", True)
+
+
+def test_frontend_takes_over_ticket_downloads() -> None:
+    """前端要拦下票据链接的点击，把服务端 detail 说给用户，而不是交给浏览器。"""
+    root = Path(__file__).resolve().parent.parent
+    main_js = (root / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    download_js = (root / "static" / "js" / "download.js").read_text(encoding="utf-8")
+    assert "installTicketDownloads" in main_js
+    assert "/api/files/" in download_js
+    # 先探 1 字节，失败时 toast 服务端 detail
+    assert "bytes=0-0" in download_js
+    assert "toast(" in download_js
+
+
+def test_image_mode_hides_player_controls() -> None:
+    """图片产物不该残留视频进度条。
+
+    `.lc-controls` 自己写了 display:flex，会盖掉浏览器对 [hidden] 的默认样式，
+    所以两条规则都得在：一条按 .is-image，一条兜住 hidden 属性。
+    """
+    root = Path(__file__).resolve().parent.parent
+    css = (root / "static" / "styles.css").read_text(encoding="utf-8")
+    assert ".result-video-wrap.is-image > .lc-controls" in css
+    assert ".lc-controls[hidden]" in css
+
+
 def test_frontend_prefers_file_url() -> None:
     root = Path(__file__).resolve().parent.parent
     main_js = (root / "static" / "js" / "main.js").read_text(encoding="utf-8")

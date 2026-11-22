@@ -159,6 +159,11 @@ def _recall(store: OrderedDict, key: str):
 # 弹出"是否离开该网站"，用户点取消就什么也没下到，点确定则丢失页面状态。
 # 这里改为签发一次性票据，由 /api/files/{token} 同源流式回传。
 download_tickets: OrderedDict[str, object] = OrderedDict()
+# (对象键, 文件名, MIME) → 令牌：同一个产物在多次轮询里复用同一个地址。
+# 旧实现每次轮询都新签一批票据，一个长时间轮询的任务会把 500 条上限的存储冲掉，
+# 用户真去点时那条链接已经没了；顺带也能吃到浏览器/CDN 的缓存。
+_ticket_index: OrderedDict[tuple[str, str, str], tuple[str, dict]] = OrderedDict()
+_ticket_lock = threading.Lock()
 
 
 def _bucket_for_key(obs_object_key: str) -> str:
@@ -176,17 +181,25 @@ def _ticket_url(obs_object_key: str, filename: str, media_type: str = "applicati
     """
     if not obs_object_key:
         return ""
-    token = uuid.uuid4().hex
-    _remember(
-        download_tickets,
-        token,
-        {
-            "key": obs_object_key,
-            "filename": Path(filename).name or "download",
-            "bucket": _bucket_for_key(obs_object_key),
-            "media_type": media_type,
-        },
-    )
+    safe_name = Path(filename).name or "download"
+    cache_key = (obs_object_key, safe_name, media_type)
+    with _ticket_lock:
+        cached = _ticket_index.get(cache_key)
+        if cached:
+            token, value = cached
+        else:
+            token = uuid.uuid4().hex
+            value = {
+                "key": obs_object_key,
+                "filename": safe_name,
+                "bucket": _bucket_for_key(obs_object_key),
+                "media_type": media_type,
+            }
+            _ticket_index[cache_key] = (token, value)
+            while len(_ticket_index) > settings.max_stored_items:
+                _ticket_index.popitem(last=False)
+        # 每次签发都刷新存储里的时间戳与 LRU 位置，避免"页面开着就被 TTL 淘汰"
+        _remember(download_tickets, token, value)
     return _download_url(f"/api/files/{token}")
 
 
@@ -315,9 +328,22 @@ def _download_url(path: str) -> str:
     return sign_download(path, settings.download_secret, settings.download_ttl_seconds)
 
 
+_download_secret_warned = False
+
+
 def _require_download(request: Request) -> None:
-    # M-7: secret 为空时，开发模式允许无签名下载
-    if not settings.download_secret and settings.allow_insecure_downloads:
+    global _download_secret_warned
+    # 没配 DOWNLOAD_SECRET 时 sign_download() 原样返回路径（不带 exp/sig），
+    # 此时若照旧要求签名，所有票据下载都会 403 —— 前端只能看到浏览器那句
+    # "无法下载 - 出现问题"，用户完全无从判断。令牌本身是 128 位随机 uuid +
+    # 1 小时 TTL，够当能力凭证，这里放行并提示运维去补配密钥。
+    if not settings.download_secret:
+        if not _download_secret_warned:
+            print(
+                "[Download] DOWNLOAD_SECRET 未配置：票据下载仅凭不可猜的 token 放行。"
+                "生产环境建议在 .env 里配置该密钥。"
+            )
+            _download_secret_warned = True
         return
     if verify_download(
         request.url.path,
@@ -1076,12 +1102,16 @@ def download_by_ticket(token: str, request: Request) -> Response:
     _require_download(request)
     ticket = _recall(download_tickets, token)
     if not ticket:
+        # 前端会把这个 detail 原样 toast 出来，所以要说清是哪一类失效
+        print(f"[Download] ticket miss: {token[:8]}… (未知或已过期)")
         raise HTTPException(status_code=404, detail="下载链接已失效，请重新生成。")
     tmp = tempfile.mkdtemp(prefix="dl_")
     path = download_from_obs(ticket["key"], tmp, bucket=ticket["bucket"])
     if not path:
         shutil.rmtree(tmp, ignore_errors=True)
-        raise HTTPException(status_code=404, detail="产物不存在或已过期。")
+        # 带上桶和键，日志里才能判断是权限、桶配错还是对象真没了
+        print(f"[Download] obs fetch failed: bucket={ticket['bucket']} key={ticket['key']}")
+        raise HTTPException(status_code=404, detail="产物不存在或已过期，请重新生成。")
     return FileResponse(
         path,
         filename=ticket["filename"],
