@@ -227,7 +227,10 @@ if ($Trigger) {
         Write-Host '  当前没有已授权的 agent，构建会一直排队。先启动 agent（建议装成服务）。' -ForegroundColor Yellow
     }
     $queueXml = '<build><buildType id="' + $BuildTypeId + '"/></build>'
-    $queued = Invoke-TC -Method POST -Path '/app/rest/buildQueue' -Body $queueXml
+    # 队列响应用 JSON 取，XML 反序列化后属性取值不稳定，容易打印出空的 buildId
+    $jsonHeaders = @{ Authorization = $script:headers.Authorization; Accept = 'application/json' }
+    $queued = Invoke-RestMethod -Uri "$BaseUrl/app/rest/buildQueue" -Method POST -Headers $jsonHeaders `
+        -ContentType 'application/xml; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($queueXml))
     Write-Host "  已入队：buildId=$($queued.id) state=$($queued.state)" -ForegroundColor Green
     Write-Host "  看板：$BaseUrl/buildConfiguration/$BuildTypeId"
 }
