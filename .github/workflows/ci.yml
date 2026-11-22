@@ -27,11 +27,14 @@ jobs:
       - uses: actions/checkout@v4
 
       # 单测里大量用例真的调 ffmpeg（GIF 合成、逐帧、水印、HDR 探测），
-      # 不是 mock。ubuntu 镜像一般自带，这里做一次兜底安装。
-      - name: 准备 ffmpeg / ffprobe
+      # 不是 mock。Ubuntu 镜像自带 ffmpeg，缺了才装。
+      # libgl1 / libglib2.0-0 是给 opencv-python 用的：它并非 headless 版，
+      # 缺这两个库时 import cv2 会直接抛 libGL.so.1 找不到，整套盲水印用例全崩。
+      - name: 准备系统依赖
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
           if ! command -v ffmpeg >/dev/null 2>&1; then
-            sudo apt-get update
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           ffmpeg -version | head -1
