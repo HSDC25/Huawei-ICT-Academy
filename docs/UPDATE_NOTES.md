@@ -368,3 +368,129 @@ PNG 无损往返始终正确，只是扛不住再压一次。
 「干净图 3 种纹理都不得误判」「中文载荷不被切碎」「16-bit 源被拒」「小图带告警」「tiled 仍走图案」，
 外加两条走 `transcode()` 的端到端（图片能提取出载荷且无"视频不支持"告警 / 视频确实跳过并告警）。
 `tests/test_watermark.py` 同步把"不具备防提取能力"的旧口径换成 DWT-DCT，并锁住"视频+隐形要在计划阶段就告警"。
+
+## 17. 图片预览残留播放条 + 下载失败只剩浏览器一句话（2026-11-22）
+
+**现象一：图片结果底下还挂着播放按钮和 `0:00 / 0:00`。**
+`paintPreview()` 已经给容器加了 `is-image`，也把 `.lc-controls` 标了 `hidden`，
+但 `.lc-controls` 自己声明了 `display: flex` —— **类选择器的优先级高于浏览器对
+`[hidden]` 的默认 `display: none`**，属性形同废纸。而结果区只写了
+`.result-video-wrap.is-image > video`，没管控制条（源预览区有，所以只有结果区复现）。
+补两条 CSS：`.result-video-wrap.is-image > .lc-controls { display: none }` 与
+`.lc-controls[hidden] { display: none }`，后者兜住"只有新 JS、CSS 没更新"的中间态。
+
+**现象二：点下载弹"无法下载 - 出现问题。请重试，或联系你的组织。"**
+这是浏览器自己的下载失败页，服务端返回的 detail 它一个字都不显示，所以从截图
+根本看不出是 403、404 还是 OBS 挂了。定位到两条真问题：
+
+1. **没配 `DOWNLOAD_SECRET` 时，票据下载必然 403。** `sign_download()` 在密钥为空时
+   原样返回路径（不带 `exp`/`sig`），而 `_require_download()` 又要验签
+   （`verify_download` 对空密钥返回 False）。于是部署方只要漏配这一项，就会出现
+   "上传、转码、预览全正常，唯独下载全挂" —— 因为预览用的是 OBS 签名 URL，不经过这里。
+   现在改为：没密钥时按"令牌即能力凭证"放行（128 位随机 uuid + 1 小时 TTL），
+   并在启动日志打印一次提示。配了密钥依旧强制验签。
+2. **票据每次轮询都重新签发。** `_attach_download_tickets()` 在每个 succeeded 状态
+   轮询里都 `uuid4()` 一批新票据，`max_stored_items=500` 的存储会被长时间轮询冲掉，
+   用户真去点时那条链接已经被 LRU 淘汰 → 404。现在按 `(对象键, 文件名, MIME)` 复用
+   同一个 token，只刷新 `exp` 与 LRU 位置。
+
+**前端兜底**（`static/js/download.js`）：全局接管指向 `/api/files/` 的 `<a download>`，
+先发一个 `Range: bytes=0-0` 探针：
+- 失败 → 把服务端 detail 原样 toast（"下载链接已失效，请重新生成" / "产物不存在或已过期"），
+  用户和开发者都能立刻看到原因；
+- 成功且 ≤48 MB → fetch 成 blob 再存盘，绕开浏览器对下载链路的额外判断；
+- 更大（视频）→ 交回浏览器原生下载，不把几百 MB 塞进内存。
+用事件委托而不是逐个按钮 bind，后续新加的产物卡片自动生效。
+
+顺手把静态资源版本号统一到 `20261122a`，否则改完 JS 用户浏览器还在跑旧缓存。
+
+## 18. 回归门禁搬到本机 TeamCity（2026-11-22）
+
+GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），改为本机 TeamCity
+自托管：不占第三方额度、不依赖外网，演示现场也能跑。
+
+- 构建配置「本地测试 (pytest)」两步：`uv sync --frozen` → `uv run pytest -q`；
+  最近构建 163 通过 / 5 跳过，约 80 秒。
+- 重建入口 `ci/teamcity_setup.ps1`（幂等），默认 PowerShell 7.x；文件以 UTF-8 with BOM
+  保存，5.1 也能跑。
+- **不挂 VCS 根**，步骤里 `cd /d "%repo.dir%"` 直接跑工作副本。原因有二：本地仓库是
+  blobless 部分克隆（`promisor=true` / `blob:none`），从本地路径 clone 会回源取对象并报
+  `possible repository corruption`；从 GitHub 克隆实测被限速到约 50 KB/s，不可用。
+- 踩过的坑（都已固化在脚本里）：`.ps1` 无 BOM 会被 5.1 按 GBK 解码导致语法错；
+  用 `Invoke-WebRequest` 探 `/app/rest/server` 会因匿名 401 误判「服务没起来」；
+  超级用户令牌要走 Basic（空用户名 + 令牌当密码），Bearer 不通；TeamCity 2026.2 建项目的
+  元素名是 `newProjectDescription`；步骤脚本塞进 XML 属性时 `"` 要转义、换行用 `&#10;`；
+  agent 必须装成 Windows 服务，否则随终端退出而失联（构建会被 cancel）。
+- 边界：只有「代码与依赖已就绪时测试是否全绿」，无覆盖率、无部署、无提交触发；
+  安装步骤因复用工作副本的 `.venv` 接近空转，不等于从零安装验证。
+
+## 19. 多重水印叠加与打包下载（2026-11-22）
+
+用户原话：「全屏斜纹水印一份，还有图片各个角落都来一份水印，然后还有隐形水印也来一个，
+然后打包为一个压缩包下载」。当时语义层与执行层各断一半，实测只产出 1 份水印、没有 zip。
+现在这句话固定解析成 9 步（斜纹 → 四角 ×4 → 隐形 → 打包 → 报告）。
+
+**语义层（`app/planner.py`、`app/fallback.py`）**
+1. `normalize_plan` 的去重键从「工具名」改成「工具 + 位置 + 样式」，同名 watermark 才允许重复出现，
+   并加 `MAX_WATERMARKS = 6` 封顶。
+2. 水印样式校正不再一把梭：旧代码命中"隐形"关键词就把 `middle` 里**所有** watermark 的 style
+   改成 `invisible`，四角文字水印全被改掉。现在 `_implied_watermark_styles()` 先看 prompt 点名了
+   几种样式——只命中一种才覆盖；命中多种走 `_rebuild_multi_watermarks()`，以兜底规格（样式 +
+   位置 + 视觉参数）为准、以 LLM 给的文案为准重建整串水印。
+3. `pipeline=[inspect, *middle[:4], report]` 的硬截断把第 5、6 层水印和打包步骤直接切掉，
+   改为 `4 + MAX_WATERMARKS`，并额外保证 bundle 步骤不被截。
+4. 单图分支原先只生成一份水印、也不认"打包"，改用与视频分支同一套 `_extract_watermarks()`。
+5. 斜纹透明度固定 0.35。`_extract_watermark` 的样式优先级是「隐形 > 斜纹」，两者同时出现时
+   `extra["opacity"]` 是隐形的 0.08，照着抄会让可见斜纹几乎看不见。
+6. 水印文案清洗：旧正则会从"…水印一份，还有图片各个角落都来一份水印…"里圈出
+   "一份，还有图片各个角落都来一份水印，然后还有隐形"当文案，既烧进画面也写进报告。
+   命中需求词或超长时一律视为"用户没给文案"，落回默认值。
+7. `MediaInfo.is_image` 由 `kind/probe_status/content_type` 自动推导。调用方漏传这个字段时，
+   单图计划会被补一层容器转码，一张图变成 0.04 秒的 mp4。
+
+**执行层（`app/transcode_service.py`）**
+8. 抽出 `_prepare_watermark_asset()`，多份水印各自落盘（`wms0`/`wms1`…），不再互相覆盖
+   同一个 `tmp/watermark.png`；单图分支按顺序逐层叠加，中间产物 `wm_stages/{stem}_wm{idx}.{ext}`。
+   这里踩了个低级坑：`out_ext` 不带点，拼成 `solo_wm0png` 让 ffmpeg 报 `Invalid argument`。
+9. 新增 `bundle` 步骤：报告落盘后再压包，`include` 只允许 `output`/`report`，zip 里含主产物
+   与处理报告；产物清单登记为 `kind=bundle`，返回 `bundle_url`/`bundle_key`/`bundle_filename`。
+10. 报告补 `team_name`（`settings.team_name`，默认「不靠谱队」），并补 `watermark_count`
+    与 `watermarks[]`（每层的样式/位置/文案），此前报告里完全没有队伍标识。
+
+**前端**：产物清单新增「下载全部产物 ZIP」按钮文案；静态资源版本统一升到 `20261122b`。
+
+11. 视频源如实交代能力边界：视频链只把第一层水印并进同一次编码的滤镜图（叠 6 层要重编码 6 次，
+    无 GPU 机器上时间和画质都不可接受），现在遇到多层会明确告警「只叠加第 1 层」，
+    并把 `watermark_count` 按实际生效层数（1）写进结果与报告，不跟着计划写 6。
+
+**测试**：新增 `tests/test_multi_watermark.py`（9 条），覆盖 6 层拆分与样式顺序、LLM 只返回
+1 份时的补齐、水印上限、bundle 参数净化、需求句子不被当文案、单图不补转码，以及两条真 FFmpeg
+端到端（6 层水印 → PNG 主产物 + zip 内含图与报告 + 报告带队名；视频源多层只叠第 1 层且告警）。
+全量 172 通过 / 5 跳过。
+
+## 20. 产物改用中文名 + 时间戳（2026-11-23）
+
+用户要求下载目录里一眼看得出"是什么 + 什么时候出的"，而不是 `BEADS_PLAIN_1788577736758_watermarked.png`
+这种源文件名派生。现在主产物与压缩包同名（只是扩展名不同）：
+
+```
+图片多重水印_20261123_221225.png      ← 6 层水印成品
+图片多重水印_20261123_221225.zip      ← 里面是这张图 + 报告
+图片多重水印_20261123_221225_report.json
+```
+
+- `_artifact_stem()`：中文名优先取计划标题（`normalize_plan` 会填，如「图片多重水印」「微信适配」），
+  没有标题时按步骤推断（多重水印 / 加水印 / 逐帧导出 / 动图生成 / 图片缩放 / 片段截取 / 转码结果）；
+  清掉 Windows 非法字符、空白收成短横线、截 24 字；后缀固定 `_YYYYmmdd_HHMMSS`。
+- 顺带去掉 `_watermarked` / `_output` 这类英文后缀——标题已经说清做了什么，留着只会变成
+  「图片多重水印_20261123_221225_watermarked.png」。压缩包默认与主产物同名（不再是 `_bundle.zip`）。
+- **踩坑：cv2 在 Windows 上不认中文路径**。产物改名后 `cv2.imread/imwrite` 直接返回 None，
+  而 blind-watermark 库内部硬编码了这两个函数，隐形水印那一步报
+  `can't open/read file`。修法：`invisible_wm` 加 `_unicode_safe_cv2()`，在库调用期间把
+  `cv2.imread/imwrite` 换成 `imdecode/imencode` + numpy 落盘（退出即还原），读图走 `_read_raw`。
+- **顺带压体积**：库的 `embed(filename)` 用 `cv2.imwrite` 默认 PNG level 1，盲水印又抬高全图熵，
+  4096² 的图从 7.7 MB 涨到 22 MB。改成 `embed()` 只取数组、自己按目标格式写
+  （PNG level 6 / JPEG q95 / WebP 95），同一张图回落到 10.3 MB，比源文件还小。
+
+**测试**：新增 4 条（命名规则、非法字符清洗、无标题时的推断、中文路径下盲水印嵌入+提取）。
+全量 176 通过 / 5 跳过。
