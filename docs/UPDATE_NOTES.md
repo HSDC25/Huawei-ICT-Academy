@@ -467,3 +467,30 @@ GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），�
 1 份时的补齐、水印上限、bundle 参数净化、需求句子不被当文案、单图不补转码，以及两条真 FFmpeg
 端到端（6 层水印 → PNG 主产物 + zip 内含图与报告 + 报告带队名；视频源多层只叠第 1 层且告警）。
 全量 172 通过 / 5 跳过。
+
+## 20. 产物改用中文名 + 时间戳（2026-11-23）
+
+用户要求下载目录里一眼看得出"是什么 + 什么时候出的"，而不是 `BEADS_PLAIN_1788577736758_watermarked.png`
+这种源文件名派生。现在主产物与压缩包同名（只是扩展名不同）：
+
+```
+图片多重水印_20261123_221225.png      ← 6 层水印成品
+图片多重水印_20261123_221225.zip      ← 里面是这张图 + 报告
+图片多重水印_20261123_221225_report.json
+```
+
+- `_artifact_stem()`：中文名优先取计划标题（`normalize_plan` 会填，如「图片多重水印」「微信适配」），
+  没有标题时按步骤推断（多重水印 / 加水印 / 逐帧导出 / 动图生成 / 图片缩放 / 片段截取 / 转码结果）；
+  清掉 Windows 非法字符、空白收成短横线、截 24 字；后缀固定 `_YYYYmmdd_HHMMSS`。
+- 顺带去掉 `_watermarked` / `_output` 这类英文后缀——标题已经说清做了什么，留着只会变成
+  「图片多重水印_20261123_221225_watermarked.png」。压缩包默认与主产物同名（不再是 `_bundle.zip`）。
+- **踩坑：cv2 在 Windows 上不认中文路径**。产物改名后 `cv2.imread/imwrite` 直接返回 None，
+  而 blind-watermark 库内部硬编码了这两个函数，隐形水印那一步报
+  `can't open/read file`。修法：`invisible_wm` 加 `_unicode_safe_cv2()`，在库调用期间把
+  `cv2.imread/imwrite` 换成 `imdecode/imencode` + numpy 落盘（退出即还原），读图走 `_read_raw`。
+- **顺带压体积**：库的 `embed(filename)` 用 `cv2.imwrite` 默认 PNG level 1，盲水印又抬高全图熵，
+  4096² 的图从 7.7 MB 涨到 22 MB。改成 `embed()` 只取数组、自己按目标格式写
+  （PNG level 6 / JPEG q95 / WebP 95），同一张图回落到 10.3 MB，比源文件还小。
+
+**测试**：新增 4 条（命名规则、非法字符清洗、无标题时的推断、中文路径下盲水印嵌入+提取）。
+全量 176 通过 / 5 跳过。

@@ -26,6 +26,7 @@ opacity ≥ 3% 才会留下 2 个灰阶的差，而规则条纹此时已经能�
 """
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -54,6 +55,74 @@ TRUST_PREFIX_BYTES = 4
 # 就开始错位（bits 被量化抹掉）；640x360 以上 q:v 8 仍能完整取回。
 # 这里只在低于阈值时给个提示，不阻止——用户仍拿到"无损保存可提取"的产物。
 MIN_ROBUST_PIXELS = 230_400  # 640×360
+
+
+@contextlib.contextmanager
+def _unicode_safe_cv2():
+    """让 cv2 认中文路径（Windows）。
+
+    `cv2.imread` / `cv2.imwrite` 走的是 ANSI 路径，遇到 `图片多重水印_20261123_220630.png`
+    直接返回 None / 静默失败，而 blind-watermark 库内部硬编码了这两个函数。
+    这里在调用期间换成 imdecode / imencode + numpy 落盘，ASCII 与中文路径都能用，
+    退出时还原，不污染进程里其它调用方。
+    """
+    orig_read, orig_write = cv2.imread, cv2.imwrite
+
+    def _imread(filename, flags=cv2.IMREAD_COLOR):
+        try:
+            buf = np.fromfile(str(filename), dtype=np.uint8)
+        except OSError:
+            return None
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flags)
+
+    def _imwrite(filename, img, params=None):
+        ext = os.path.splitext(str(filename))[1] or ".png"
+        ok, buf = cv2.imencode(ext, img, params or [])
+        if not ok:
+            return False
+        buf.tofile(str(filename))
+        return True
+
+    cv2.imread, cv2.imwrite = _imread, _imwrite
+    try:
+        yield
+    finally:
+        cv2.imread, cv2.imwrite = orig_read, orig_write
+
+
+def _read_raw(path: Path) -> np.ndarray | None:
+    """按字节读图（中文路径安全），失败返回 None。"""
+    try:
+        buf = np.fromfile(str(path), dtype=np.uint8)
+    except OSError:
+        return None
+    if buf.size == 0:
+        return None
+    return cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+
+
+def _write_raw(path: Path, img: np.ndarray, *, png_level: int = 6, jpeg_quality: int = 95) -> bool:
+    """按字节写图（中文路径安全）。
+
+    PNG 显式给压缩级别：cv2.imwrite 默认 PNG level 1，盲水印又让全图熵升高，
+    4096² 的图会从 7.7 MB 涨到 22 MB；level 6 能把这部分体积收回来。
+    """
+    ext = (os.path.splitext(str(path))[1] or ".png").lower()
+    if ext == ".png":
+        params = [cv2.IMWRITE_PNG_COMPRESSION, int(png_level)]
+    elif ext in (".jpg", ".jpeg"):
+        params = [cv2.IMWRITE_JPEG_QUALITY, int(jpeg_quality)]
+    elif ext == ".webp":
+        params = [cv2.IMWRITE_WEBP_QUALITY, int(jpeg_quality)]
+    else:
+        params = []
+    ok, buf = cv2.imencode(ext, img, params)
+    if not ok:
+        return False
+    buf.tofile(str(path))
+    return True
 
 
 def _to_bits(raw: bytes) -> list[int]:
@@ -129,7 +198,7 @@ def _decode_payload(raw: bytes) -> dict:
 
 def _read_bgr(path: Path) -> tuple[np.ndarray, np.ndarray | None] | tuple[None, None]:
     """读成 BGR + 可选 alpha。盲水印算法只吃 8-bit 三通道。"""
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    raw = _read_raw(path)
     if raw is None:
         return None, None
     if raw.dtype != np.uint8:
@@ -152,21 +221,22 @@ def embed(src: Path, out: Path, payload: str = "") -> dict:
     if width * height > MAX_PIXELS:
         return {"error": f"图片过大（{width}×{height}），已跳过隐形水印"}
 
-    # 库只接受文件路径：先写无损 PNG 作为载体，再按目标扩展名落盘
+    # 载体 PNG 交给库读，落盘自己来：库的 embed(filename) 用 cv2.imwrite 默认参数
+    # （PNG level 1），中文路径还要另做兼容，体积也压不住。
     tmp = out.with_name(out.stem + ".bw_src.png")
     try:
-        cv2.imwrite(str(tmp), bgr)
-        bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
-        bwm.read_img(str(tmp))
-        bwm.read_wm(_to_bits(_encode_payload(text)), mode="bit")
-        bwm.embed(str(out))
-        if not out.exists():
-            return {"error": "盲水印嵌入失败"}
-        if alpha is not None:
-            # 贴回 alpha（PNG 才需要；JPEG 没有 alpha 通道）
-            back = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
-            if back is not None and back.shape[2] == 3:
-                cv2.imwrite(str(out), np.dstack([back, alpha]))
+        with _unicode_safe_cv2():
+            if not _write_raw(tmp, bgr):
+                return {"error": "盲水印嵌入失败：载体 PNG 写入失败"}
+            bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
+            bwm.read_img(str(tmp))
+            bwm.read_wm(_to_bits(_encode_payload(text)), mode="bit")
+            embedded = bwm.embed()  # 不落盘，只拿数组
+        if alpha is not None and embedded.ndim == 3 and embedded.shape[2] == 3 and out.suffix.lower() != ".jpg":
+            # 贴回 alpha（PNG/WebP 才需要；JPEG 没有 alpha 通道）
+            embedded = np.dstack([embedded, alpha])
+        if not _write_raw(out, embedded):
+            return {"error": "盲水印嵌入失败：产物写入失败"}
         warnings: list[str] = []
         if text != requested:
             # 不静默改文案：告诉用户实际嵌进去的是什么
@@ -194,7 +264,8 @@ def extract(path: Path) -> dict:
     """
     try:
         bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
-        bits = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
+        with _unicode_safe_cv2():
+            bits = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
         raw = _to_bytes(bits, MAX_PAYLOAD_BYTES)
         decoded = _decode_payload(raw)
         return {"ok": True, "payload": decoded["payload"],

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import zipfile
@@ -182,6 +183,46 @@ def test_bundle_params_sanitized() -> None:
     assert bundle.params["filename"] == "交付.zip"
 
 
+# ── 产物命名 ──────────────────────────────────────────────────────────────
+
+
+def test_artifact_stem_uses_chinese_title_and_timestamp() -> None:
+    """产物名 = 中文计划标题 + 时间戳，不再从源文件名派生。"""
+    stem = ts._artifact_stem([], "图片多重水印", "BEADS_PLAIN_1788577736758.png")
+    assert re.fullmatch(r"图片多重水印_\d{8}_\d{6}", stem), stem
+
+
+def test_artifact_stem_sanitizes_illegal_chars() -> None:
+    stem = ts._artifact_stem([], "微信 适配/文字水印:v2", "a.mp4")
+    assert not set(stem) & set('\\/:*?"<>|'), stem
+    assert stem.startswith("微信-适配文字水印v2_"), stem
+
+
+def test_artifact_stem_falls_back_to_step_inference() -> None:
+    """计划没有 title 时按步骤推断中文名，不能退化成源文件名。"""
+    two_wm = ts._artifact_stem([{"tool": "local.watermark"}, {"tool": "local.watermark"}], "", "a.png")
+    assert two_wm.startswith("多重水印_"), two_wm
+    plain = ts._artifact_stem([{"tool": "local.transcode"}], "", "a.mp4")
+    assert plain.startswith("转码结果_"), plain
+
+
+def test_invisible_watermark_supports_chinese_paths(tmp_path: Path, still_png: Path) -> None:
+    """产物改中文名后 cv2.imread/imwrite 在 Windows 上读不了这种路径，必须仍能嵌入/提取。"""
+    from app import invisible_wm
+
+    src = tmp_path / "源图.png"
+    shutil.copy(still_png, src)
+    out = tmp_path / "图片多重水印_20261123_220630.png"
+
+    info = invisible_wm.embed(src, out, payload="靠谱队")
+    assert "error" not in info, info
+    assert out.exists()
+
+    got = invisible_wm.extract(out)
+    assert got.get("verified") is True, got
+    assert got.get("payload") == "靠谱队", got
+
+
 # ── 执行层 ────────────────────────────────────────────────────────────────
 
 
@@ -232,12 +273,15 @@ def test_multi_watermark_transcode_produces_bundle(
     monkeypatch.setattr(ts.tempfile, "TemporaryDirectory", _KeepTmp)
 
     plan_model = build_fallback_plan(MULTI_PROMPT, image_media(), mode="local")
-    plan = {"pipeline": [s.model_dump() for s in plan_model.pipeline]}
+    plan = plan_model.model_dump()
 
     result = ts.transcode("img" + "0" * 13, "solo.png", plan, dict(IMAGE_MEDIA))
 
     assert result["status"] == "succeeded", result.get("error")
-    assert result["output_filename"].endswith(".png"), result["output_filename"]
+    # 产物名 = 中文计划标题 + 时间戳，图片与压缩包同名不同扩展名
+    assert re.fullmatch(r"图片多重水印_\d{8}_\d{6}\.png", result["output_filename"]), result["output_filename"]
+    assert re.fullmatch(r"图片多重水印_\d{8}_\d{6}\.zip", result["bundle_filename"]), result["bundle_filename"]
+    assert result["bundle_filename"][:-4] == result["output_filename"][:-4]
     assert result.get("watermark_count") == 6, result.get("watermarks")
     assert [w.get("style") for w in result.get("watermarks", [])] == [
         "tiled", "text", "text", "text", "text", "invisible",

@@ -1486,6 +1486,42 @@ def _prepare_watermark_asset(
     }
 
 
+def _artifact_stem(pipeline: list[dict[str, Any]], plan_title: str, filename: str) -> str:
+    """产物文件名主干：**中文名 + 时间戳**。
+
+    用户要求产物一眼能看出"是什么 + 什么时候出的"（`图片多重水印_20261123_220630.png`），
+    而不是 `BEADS_PLAIN_1788577736758_watermarked.png` 这种源文件名派生。
+
+    中文名优先用计划标题（`normalize_plan` 会填），没有标题时按步骤推断；
+    时间戳精确到秒，同一计划重复提交也各出一份，不会互相覆盖。
+    """
+    title = re.sub(r"[\r\n\t]+", " ", str(plan_title or "")).strip()
+    # Windows 文件名非法字符 + 首尾点号，一并清掉；中文、数字、短横线保留
+    title = re.sub(r'[\\/:*?"<>|]+', "", title).strip(" .")
+    # 空白（含全角空格）收成短横线，避免文件名里出现空格
+    title = re.sub(r"[\s\u3000]+", "-", title)
+    title = title[:24].strip("-.")
+    if not title:
+        tools = [str(step.get("tool", "")) for step in pipeline if isinstance(step, dict)]
+        watermarks = sum(1 for tool in tools if tool.endswith(".watermark"))
+        if watermarks >= 2:
+            title = "多重水印"
+        elif watermarks == 1:
+            title = "加水印"
+        elif any(tool == "media.frames" for tool in tools):
+            title = "逐帧导出"
+        elif any(tool == "media.gif" for tool in tools):
+            title = "动图生成"
+        elif any(tool == "media.resize" for tool in tools):
+            title = "图片缩放"
+        elif any(tool in ("media.clip", "media.highlight") for tool in tools):
+            title = "片段截取"
+        else:
+            title = "转码结果"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"{title}_{stamp}"
+
+
 def transcode(
     upload_id: str,
     filename: str,
@@ -1533,6 +1569,8 @@ def transcode(
     }
 
     pipeline = plan.get("pipeline", [])
+    # 计划标题用于产物命名（中文名 + 时间戳），normalize_plan 后的计划里带 title
+    plan_title = str(plan.get("title") or "")
     # 输出命名空间按请求指纹隔离：不同计划同源时互不覆盖，重复提交复用同一路径
     out_ns = f"output/{plan_fingerprint(upload_id, plan)[:8]}"
     frames_ns = f"{out_ns}/frames"
@@ -1679,7 +1717,7 @@ def transcode(
                 result["warnings"] = result.get("warnings", []) + wm_prep["warnings"]
 
         report(16, "生成水印")
-        stem = Path(filename).stem or "video"
+        stem = _artifact_stem(pipeline, plan_title, filename)
 
         # ── 媒体片段操作（裁剪 / 高光）：作为主输出，跳过常规转码 ──
         media_op = None
@@ -1961,10 +1999,11 @@ def transcode(
             frames_source = output_path  # 从裁剪结果截帧
             report(70, "片段裁剪完成")
         elif needs_video_encode and is_still_source:
-            # 单图源：叠水印后仍输出图片，绝不产出 0.04 秒的假视频
-            suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
+            # 单图源：叠水印后仍输出图片，绝不产出 0.04 秒的假视频。
+            # 文件名不再拼 _watermarked/_output：stem 已经带了中文标题，
+            # 再挂英文后缀只会变成「图片多重水印_20261123_220630_watermarked.png」。
             out_ext = src_ext if src_ext in STILL_IMAGE_EXTS else "png"
-            output_filename = f"{stem}{suffix}.{out_ext}"
+            output_filename = f"{stem}.{out_ext}"
             output_path = tmp / "output" / output_filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
             steps_to_apply = [s for s in (watermark_steps or [watermark_step]) if s]
@@ -2017,8 +2056,7 @@ def transcode(
             frames_source = source_path
             result["output_kind"] = "image"
         elif needs_video_encode:
-            suffix = "_watermarked" if (watermark_step and not transcode_step) else "_output"
-            output_filename = f"{stem}{suffix}.mp4"
+            output_filename = f"{stem}.mp4"
             output_path = tmp / "output" / output_filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
             # 从计划参数提取目标分辨率，转为 target_height
@@ -2270,7 +2308,8 @@ def transcode(
         if bundle_step:
             bundle_params = bundle_step.get("params", {}) or {}
             want = set(bundle_params.get("include") or ["output", "report"])
-            bundle_zip_name = str(bundle_params.get("filename") or f"{stem}_bundle.zip")
+            # 与主产物同名（只是扩展名不同）：图片 + 报告都在这一个包里
+            bundle_zip_name = str(bundle_params.get("filename") or f"{stem}.zip")
             if not bundle_zip_name.lower().endswith(".zip"):
                 bundle_zip_name += ".zip"
             bundle_zip_path = tmp / "output" / bundle_zip_name
