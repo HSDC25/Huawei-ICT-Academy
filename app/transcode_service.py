@@ -2308,8 +2308,12 @@ def transcode(
         if bundle_step:
             bundle_params = bundle_step.get("params", {}) or {}
             want = set(bundle_params.get("include") or ["output", "report"])
-            # 与主产物同名（只是扩展名不同）：图片 + 报告都在这一个包里
-            bundle_zip_name = str(bundle_params.get("filename") or f"{stem}.zip")
+            # 与主产物同名（只是扩展名不同）：图片 + 报告都在这一个包里。
+            # 兜底再剥一次目录成分：计划虽已净化，落盘前不接受任何 ".." 成分
+            # （否则 tmp/output/../../x.zip 会逃出临时目录）。
+            bundle_zip_name = Path(str(bundle_params.get("filename") or f"{stem}.zip")).name.strip(" .")
+            if not bundle_zip_name:
+                bundle_zip_name = f"{stem}.zip"
             if not bundle_zip_name.lower().endswith(".zip"):
                 bundle_zip_name += ".zip"
             bundle_zip_path = tmp / "output" / bundle_zip_name

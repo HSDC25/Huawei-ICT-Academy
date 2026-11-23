@@ -353,6 +353,10 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         else:
             include = []
         filename = _safe_text(source.get("filename"), str(defaults.get("filename", "")), 64)
+        # 6-1 安全修复：包名直接参与落盘路径（tmp/output/<name>），必须剥掉目录成分。
+        # 否则 {"filename": "../../../../tmp/pwn.zip"} 会让 zip 写到临时目录之外，
+        # 覆盖服务账号可写的任意文件（实测 resolve() 已逃出 tmp）。
+        filename = Path(filename).name.strip(" .")
         params: dict[str, Any] = {"include": include or ["output", "report"]}
         if filename:
             params["filename"] = filename

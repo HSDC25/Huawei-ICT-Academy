@@ -183,6 +183,29 @@ def test_bundle_params_sanitized() -> None:
     assert bundle.params["filename"] == "交付.zip"
 
 
+def test_bundle_filename_cannot_escape_tmp() -> None:
+    """包名参与落盘路径，必须剥掉目录成分（审计 SEC-01）。"""
+    for evil in ("../../../../tmp/pwn.zip", "..\\..\\pwn.zip", "/etc/cron.d/x.zip", ".."):
+        raw = {
+            "pipeline": [
+                {"tool": "video.inspect", "params": {}},
+                {"tool": "local.watermark", "params": {"text": "x", "style": "text"}},
+                {"tool": "local.bundle", "params": {"include": ["output"], "filename": evil}},
+                {"tool": "local.report", "params": {}},
+            ]
+        }
+        plan = normalize_plan(raw, "加个水印然后打包", video_media(), mode="local")
+        bundle = next(s for s in plan.pipeline if s.tool.endswith(".bundle"))
+        name = bundle.params.get("filename")
+        if name:
+            assert "/" not in name and "\\" not in name, (evil, name)
+            assert name not in {"..", "."}, (evil, name)
+            # 拼出来的落盘路径必须仍在 output 目录内
+            from pathlib import Path as _P
+            base = _P("C:/tmp/transcode_x/output")
+            assert (base / name).resolve().parent == base.resolve(), (evil, name)
+
+
 # ── 产物命名 ──────────────────────────────────────────────────────────────
 
 
