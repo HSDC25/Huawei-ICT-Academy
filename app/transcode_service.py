@@ -1603,6 +1603,15 @@ def transcode(
         )
         if is_still_source:
             print(f"[Transcode] still image source detected (ext={src_ext})")
+        elif len(watermark_steps) > 1:
+            # 视频链只把第一层水印并进同一次编码的滤镜图（叠 6 层要重编码 6 次，
+            # 无 GPU 机器上时间与画质都不可接受）。做不到就如实说明，不能让报告
+            # 显示"6 层水印"而画面只有一层。
+            result["warnings"] = result.get("warnings", []) + [
+                f"计划里有 {len(watermark_steps)} 层水印，视频源当前只叠加第 1 层"
+                f"（{watermark_steps[0].get('params', {}).get('style', 'text')}）；"
+                "多层叠加目前仅对单张图片生效。"
+            ]
 
         # 1b. 存储桶配额闸：桶容量 20 GB / 拦截阈值 10 GB（settings.obs_quota_mb / obs_block_mb）
         # 整段逐帧会批量落盘再上传，必须先把"本次预计新增"算进去，超阈值直接拒绝，
@@ -2052,6 +2061,14 @@ def transcode(
                 return result
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
+            if watermark_step:
+                # 视频链只并了第一层，计数按实际生效的层数写，不能跟着计划写 6
+                result["watermarks"] = [{
+                    "style": wm_style,
+                    "position": _wm_pos,
+                    "text": _wm_text,
+                }]
+                result["watermark_count"] = 1
         else:
             output_filename = Path(filename).name
             output_path = source_path

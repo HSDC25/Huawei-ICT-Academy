@@ -261,3 +261,41 @@ def test_multi_watermark_transcode_produces_bundle(
     assert payload.get("team_name") == settings.team_name, payload.get("team_name")
     assert payload.get("watermark_count") == 6, payload.get("watermark_count")
     assert payload.get("bundle", {}).get("filename", "").endswith(".zip")
+
+
+DEMO = Path(__file__).resolve().parent.parent / "static" / "demo.mp4"
+
+
+@pytest.mark.skipif(not DEMO.exists(), reason="缺少示例视频")
+def test_video_multi_watermark_applies_first_layer_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """视频源做不到多层叠加时必须如实告警，且计数按实际生效层数写。"""
+    monkeypatch.setattr(ts, "download_from_obs", lambda key, dest, bucket=None: Path(shutil.copy(DEMO, dest)))
+    monkeypatch.setattr(ts, "upload_to_obs", lambda *a, **k: True)
+    monkeypatch.setattr(ts, "sign_url_autodelete", lambda *a, **k: "http://local/mock")
+    monkeypatch.setattr(ts, "schedule_delete", lambda *a, **k: None)
+
+    plan = {
+        "pipeline": [
+            {"tool": "video.inspect", "params": {}},
+            {"tool": "local.watermark", "title": "斜纹", "description": "",
+             "params": {"text": "yanlian", "position": "Center", "style": "tiled", "opacity": 0.35}},
+            {"tool": "local.watermark", "title": "文字", "description": "",
+             "params": {"text": "yanlian", "position": "TopLeft", "style": "text"}},
+            {"tool": "local.report", "params": {}},
+        ]
+    }
+    media = {
+        "filename": "demo.mp4",
+        "duration_seconds": 5.0,
+        "size_mb": 1.5,
+        "width": 1280,
+        "height": 720,
+    }
+
+    result = ts.transcode("b" * 16, "demo.mp4", plan, media)
+
+    assert result["status"] == "succeeded", result.get("error")
+    assert result.get("watermark_count") == 1, result.get("watermarks")
+    assert any("只叠加第 1 层" in w for w in result.get("warnings", [])), result.get("warnings")

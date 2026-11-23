@@ -197,10 +197,10 @@ Windows PowerShell 5.1 也能直接执行（5.1 会把无 BOM 的 UTF-8 当 GBK 
 ```powershell
 uv sync --frozen
 uv run pytest -q
-# 171 passed, 5 skipped
+# 172 passed, 5 skipped
 ```
 
-规模与范围：23 个测试文件、176 条用例，覆盖规则解析、工具白名单、参数钳制、上传探测、
+规模与范围：23 个测试文件、177 条用例，覆盖规则解析、工具白名单、参数钳制、上传探测、
 API 任务、下载清单与队伍标识；转码、逐帧、动图合成、水印（DWT-DCT 盲水印）、HDR 探测
 等用例**直接调用真实 FFmpeg** 做端到端校验，不以 mock 替代转码链路。
 5 条条件跳过来自未入库的大文件（如 `static/demo.mp4`）以及缺可用样本时的兜底。
