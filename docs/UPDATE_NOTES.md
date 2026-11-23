@@ -423,3 +423,42 @@ GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），�
   agent 必须装成 Windows 服务，否则随终端退出而失联（构建会被 cancel）。
 - 边界：只有「代码与依赖已就绪时测试是否全绿」，无覆盖率、无部署、无提交触发；
   安装步骤因复用工作副本的 `.venv` 接近空转，不等于从零安装验证。
+
+## 19. 多重水印叠加与打包下载（2026-11-22）
+
+用户原话：「全屏斜纹水印一份，还有图片各个角落都来一份水印，然后还有隐形水印也来一个，
+然后打包为一个压缩包下载」。当时语义层与执行层各断一半，实测只产出 1 份水印、没有 zip。
+现在这句话固定解析成 9 步（斜纹 → 四角 ×4 → 隐形 → 打包 → 报告）。
+
+**语义层（`app/planner.py`、`app/fallback.py`）**
+1. `normalize_plan` 的去重键从「工具名」改成「工具 + 位置 + 样式」，同名 watermark 才允许重复出现，
+   并加 `MAX_WATERMARKS = 6` 封顶。
+2. 水印样式校正不再一把梭：旧代码命中"隐形"关键词就把 `middle` 里**所有** watermark 的 style
+   改成 `invisible`，四角文字水印全被改掉。现在 `_implied_watermark_styles()` 先看 prompt 点名了
+   几种样式——只命中一种才覆盖；命中多种走 `_rebuild_multi_watermarks()`，以兜底规格（样式 +
+   位置 + 视觉参数）为准、以 LLM 给的文案为准重建整串水印。
+3. `pipeline=[inspect, *middle[:4], report]` 的硬截断把第 5、6 层水印和打包步骤直接切掉，
+   改为 `4 + MAX_WATERMARKS`，并额外保证 bundle 步骤不被截。
+4. 单图分支原先只生成一份水印、也不认"打包"，改用与视频分支同一套 `_extract_watermarks()`。
+5. 斜纹透明度固定 0.35。`_extract_watermark` 的样式优先级是「隐形 > 斜纹」，两者同时出现时
+   `extra["opacity"]` 是隐形的 0.08，照着抄会让可见斜纹几乎看不见。
+6. 水印文案清洗：旧正则会从"…水印一份，还有图片各个角落都来一份水印…"里圈出
+   "一份，还有图片各个角落都来一份水印，然后还有隐形"当文案，既烧进画面也写进报告。
+   命中需求词或超长时一律视为"用户没给文案"，落回默认值。
+7. `MediaInfo.is_image` 由 `kind/probe_status/content_type` 自动推导。调用方漏传这个字段时，
+   单图计划会被补一层容器转码，一张图变成 0.04 秒的 mp4。
+
+**执行层（`app/transcode_service.py`）**
+8. 抽出 `_prepare_watermark_asset()`，多份水印各自落盘（`wms0`/`wms1`…），不再互相覆盖
+   同一个 `tmp/watermark.png`；单图分支按顺序逐层叠加，中间产物 `wm_stages/{stem}_wm{idx}.{ext}`。
+   这里踩了个低级坑：`out_ext` 不带点，拼成 `solo_wm0png` 让 ffmpeg 报 `Invalid argument`。
+9. 新增 `bundle` 步骤：报告落盘后再压包，`include` 只允许 `output`/`report`，zip 里含主产物
+   与处理报告；产物清单登记为 `kind=bundle`，返回 `bundle_url`/`bundle_key`/`bundle_filename`。
+10. 报告补 `team_name`（`settings.team_name`，默认「不靠谱队」），并补 `watermark_count`
+    与 `watermarks[]`（每层的样式/位置/文案），此前报告里完全没有队伍标识。
+
+**前端**：产物清单新增「下载全部产物 ZIP」按钮文案；静态资源版本统一升到 `20261122b`。
+
+**测试**：新增 `tests/test_multi_watermark.py`（8 条），覆盖 6 层拆分与样式顺序、LLM 只返回
+1 份时的补齐、水印上限、bundle 参数净化、需求句子不被当文案、单图不补转码，以及一条真 FFmpeg
+端到端（6 层水印 → PNG 主产物 + zip 内含图与报告 + 报告带队名）。全量 171 通过 / 5 跳过。

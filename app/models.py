@@ -15,10 +15,12 @@ ToolName = Literal[
     "mpc.watermark",
     "mpc.thumbnail",
     "mpc.report",
+    "mpc.bundle",
     "local.transcode",
     "local.watermark",
     "local.thumbnail",
     "local.report",
+    "local.bundle",
 ]
 
 
@@ -48,6 +50,15 @@ class MediaInfo(BaseModel):
     def fill_size_mb(self) -> MediaInfo:
         if self.size_mb <= 0 and self.size_bytes > 0:
             self.size_mb = round(self.size_bytes / (1024 * 1024), 2)
+        # 单图标记不能靠调用方记得传 is_image：前端只用 kind/probe_status/content_type
+        # 标"这是图片"，漏传 is_image 会让 normalize_plan 给静图补一层容器转码，
+        # 结果一张图被转成 0.04 秒的 mp4（2026-11-22 复现）。
+        if not self.is_image:
+            self.is_image = (
+                self.kind == "image"
+                or self.probe_status == "image"
+                or str(self.content_type or "").lower().startswith("image/")
+            )
         return self
 
 

@@ -29,6 +29,7 @@ MPC_TOOLS = {
     "mpc.watermark",
     "mpc.thumbnail",
     "mpc.report",
+    "mpc.bundle",
 }
 LOCAL_TOOLS = {
     "video.inspect",
@@ -41,13 +42,98 @@ LOCAL_TOOLS = {
     "local.watermark",
     "local.thumbnail",
     "local.report",
+    "local.bundle",
 }
 ALLOWED_TOOLS = MPC_TOOLS | LOCAL_TOOLS
 POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scroll", "CenterScroll"}
+# 一份计划里最多允许几层水印：四角 + 全屏斜纹 + 隐形 = 6，刚好覆盖
+# 「斜纹平铺＋四角＋隐形」这种组合需求，再多就没有实际意义了。
+MAX_WATERMARKS = 6
 RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
 # 截图产出格式：jpg（默认，8bit SDR，任何设备可打开）/ hdr（额外产出 10bit HDR 主文件）
 THUMB_FORMATS = {"jpg", "hdr"}
 WM_STYLES = {"text", "image", "tiled", "invisible"}
+
+# prompt 里点名水印样式的关键词。顺序即优先级：单一命中时按此值校正 LLM 的 style。
+# 「四个角 / 各个角」这类表述等价于文字水印（四份），所以归到 text。
+_WM_STYLE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("tiled", ("全屏斜纹", "斜纹水印", "斜纹")),
+    ("invisible", ("隐形水印", "不可见水印", "暗水印")),
+    ("image", ("图片水印", "logo水印", "logo 水印")),
+    ("text", ("文字水印", "四个角", "四个角落", "各个角", "每个角", "四角", "各角", "所有角")),
+)
+
+
+def _implied_watermark_styles(prompt: str) -> list[str]:
+    """prompt 里点名了哪几种水印样式（去重保序）。
+
+    只命中一种 => 用户意图明确，可以覆盖 LLM 写错的 style；
+    命中多种 => 是「斜纹平铺 + 四角 + 隐形」这类叠加需求，不能统一覆盖，
+    要按规格重建（见 _rebuild_multi_watermarks）。
+    """
+    styles: list[str] = []
+    for style, keywords in _WM_STYLE_KEYWORDS:
+        if style in styles:
+            continue
+        if any(kw in prompt for kw in keywords):
+            styles.append(style)
+    return styles
+
+
+def _rebuild_multi_watermarks(
+    middle: list[ActionStep],
+    fallback_wm_steps: list[ActionStep],
+    styles: list[str],
+) -> list[ActionStep]:
+    """多样式叠加需求下，按兜底规格重建水印步骤。
+
+    规则引擎已经把"斜纹 / 四角 / 隐形"拆好了，但 LLM 常常只返回一份水印，
+    或者把几份的 style 都写成同一个值。这里以规格（样式 + 位置 + 视觉参数）
+    为准、以 LLM 给出的文案为准，重新拼出完整的水印序列，保证
+    「四角是四份文字水印、斜纹是平铺、隐形另算一层」不会被压扁。
+    """
+    others = [step for step in middle if not step.tool.endswith(".watermark")]
+    llm_wms = [step for step in middle if step.tool.endswith(".watermark")]
+    default_text = ""
+    for step in llm_wms or fallback_wm_steps:
+        text = str(step.params.get("text") or "").strip()
+        if text:
+            default_text = text
+            break
+
+    rebuilt: list[ActionStep] = []
+    seen: set[tuple[str, str]] = set()
+    for tmpl in fallback_wm_steps:
+        style = str(tmpl.params.get("style", "text"))
+        if style not in styles:
+            continue
+        position = str(tmpl.params.get("position", ""))
+        key = (position, style)
+        if key in seen:
+            continue
+        seen.add(key)
+        step = tmpl.model_copy(deep=True)
+        # 文案沿用 LLM/兜底给的文本；样式、位置、opacity 等以规格为准
+        match = next(
+            (s for s in llm_wms
+             if str(s.params.get("position", "")) == position and str(s.params.get("style", "")) == style),
+            None,
+        )
+        text = str(match.params.get("text") or "").strip() if match is not None else ""
+        text = text or default_text
+        if text:
+            step.params["text"] = text
+        rebuilt.append(step)
+
+    if not rebuilt:
+        return middle
+
+    # 水印排在打包之前：先叠完再压包，用户下载的 zip 里才是最终图
+    insert_at = next(
+        (i for i, s in enumerate(others) if s.tool.endswith(".bundle")),
+        len(others),
+    )
+    return [*others[:insert_at], *rebuilt, *others[insert_at:]]
 
 
 _JSON_ESCAPES = set('"\\/bfnrt')
@@ -258,6 +344,19 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         allowed = {"size", "compression", "duration", "screenshots"}
         include = [str(item) for item in include if str(item) in allowed] if isinstance(include, list) else []
         return {"include": include or ["size", "compression", "duration"]}
+    if base_tool == "bundle":
+        # 打包 zip：可指定包名；include 只接受 output/report，避免把中间产物也塞进去
+        include = source.get("include", defaults.get("include", ["output", "report"]))
+        allowed_inc = {"output", "report"}
+        if isinstance(include, list):
+            include = [str(item) for item in include if str(item) in allowed_inc]
+        else:
+            include = []
+        filename = _safe_text(source.get("filename"), str(defaults.get("filename", "")), 64)
+        params: dict[str, Any] = {"include": include or ["output", "report"]}
+        if filename:
+            params["filename"] = filename
+        return params
     return {}
 
 
@@ -284,13 +383,29 @@ def normalize_plan(
 
     fallback_by_tool = {step.tool: step for step in fallback.pipeline}
     steps: list[ActionStep] = []
-    seen_tools: set[str] = set()
+    seen_keys: set[str] = set()
+    watermark_count = 0
 
     for index, item in enumerate(raw_pipeline):
         if not isinstance(item, dict):
             continue
         tool = item.get("tool")
-        if tool not in allowed_tools or tool in seen_tools:
+        if tool not in allowed_tools:
+            continue
+        raw_params = item.get("params") if isinstance(item.get("params"), dict) else {}
+        # 多重水印：watermark 工具允许同一条计划里出现多次（斜纹平铺 + 四角 + 隐形），
+        # 用「位置 + 样式」当去重键，完全相同的才丢弃。其它工具维持「一个工具一份」。
+        if isinstance(tool, str) and tool.endswith(".watermark"):
+            if watermark_count >= MAX_WATERMARKS:
+                continue
+            dedupe_key = "{}|{}|{}".format(
+                tool,
+                str(raw_params.get("position", "BottomRight")).lower(),
+                str(raw_params.get("style", "text")).lower(),
+            )
+        else:
+            dedupe_key = str(tool)
+        if dedupe_key in seen_keys:
             continue
         fallback_step = fallback_by_tool.get(tool)
         defaults = {
@@ -299,6 +414,7 @@ def normalize_plan(
             f"{tool_prefix}.watermark": ("叠加文字水印", "展示水印位置。"),
             f"{tool_prefix}.thumbnail": ("截取视频封面", "按时间点生成截图。"),
             f"{tool_prefix}.report": ("生成处理报告", "汇总处理指标。"),
+            f"{tool_prefix}.bundle": ("打包下载", "把所有产物压成一个 zip。"),
             # media.* 也要有兜底标题：模型给出 media.gif 这类步骤、而兜底计划里
             # 没有同名步骤时（兜底是按关键词推的，本来就常常对不上），
             # 旧代码 defaults[tool] 会直接 KeyError，把整个请求打成 500。
@@ -329,7 +445,9 @@ def normalize_plan(
                 params=params,
             )
         )
-        seen_tools.add(tool)
+        seen_keys.add(dedupe_key)
+        if isinstance(tool, str) and tool.endswith(".watermark"):
+            watermark_count += 1
 
     report_tool = f"{tool_prefix}.report"
     media_actions = [step for step in steps if step.tool not in {"video.inspect", report_tool}]
@@ -436,31 +554,48 @@ def normalize_plan(
             elif not frames_step.params.get("fmt"):
                 frames_step.params["fmt"] = "png"
 
-    # 水印类型意图覆盖：LLM 可能忽略 style 字段，按 prompt 关键词强制校正
-    _style_from_prompt = None
-    if any(kw in prompt for kw in ("隐形水印", "不可见水印", "暗水印")):
-        _style_from_prompt = "invisible"
-    elif any(kw in prompt for kw in ("全屏斜纹", "斜纹水印", "斜纹")):
-        _style_from_prompt = "tiled"
-    elif any(kw in prompt for kw in ("图片水印", "logo水印", "logo 水印")):
-        _style_from_prompt = "image"
-    if _style_from_prompt:
+    # 水印类型意图校正：LLM 可能忽略 style 字段，按 prompt 关键词校正。
+    #
+    # 2026-11-22 修正：旧实现把 middle 里所有 watermark 的 style 统一改成同一个值，
+    # 「斜纹 + 四角 + 隐形」这种叠加需求被压成 6 份一模一样的隐形水印。
+    # 现在只在「用户只点名一种样式」时覆盖，多样式交给规格重建。
+    implied_wm_styles = _implied_watermark_styles(prompt)
+    fallback_wm_steps = [s for s in fallback.pipeline if s.tool.endswith(".watermark")]
+    if len(implied_wm_styles) == 1:
+        style = implied_wm_styles[0]
+        fb_wm = next(
+            (s for s in fallback_wm_steps if str(s.params.get("style", "")) == style),
+            None,
+        )
         for step in middle:
-            if step.tool.endswith(".watermark"):
-                step.params["style"] = _style_from_prompt
-                # 从 fallback 继承该 style 的额外参数（opacity/angle/image_upload_id 等）
-                fb_wm = fallback_by_tool.get(step.tool)
-                if fb_wm:
-                    for key in ("opacity", "angle", "spacing", "color", "image_upload_id", "image_filename"):
-                        if key in fb_wm.params:
-                            step.params[key] = fb_wm.params[key]
+            if not step.tool.endswith(".watermark"):
+                continue
+            step.params["style"] = style
+            # 从 fallback 继承该 style 的额外参数（opacity/angle/image_upload_id 等）
+            if fb_wm is not None:
+                for key in ("opacity", "angle", "spacing", "color", "image_upload_id", "image_filename"):
+                    if key in fb_wm.params:
+                        step.params[key] = fb_wm.params[key]
+    elif len(implied_wm_styles) > 1:
+        middle = _rebuild_multi_watermarks(middle, fallback_wm_steps, implied_wm_styles)
+
+    # 步骤上限：除水印外仍允许 4 步（转码/截图/GIF/打包…），水印按 MAX_WATERMARKS 放宽。
+    # 旧实现写死 middle[:4]，6 层水印的第 5、6 层和打包步骤会被直接截掉。
+    middle_cap = 4 + MAX_WATERMARKS
+    kept_middle = middle[:middle_cap]
+    dropped_bundle = next(
+        (s for s in middle if s.tool.endswith(".bundle") and s not in kept_middle),
+        None,
+    )
+    if dropped_bundle is not None:
+        kept_middle = [*kept_middle, dropped_bundle]
 
     return AgentPlan(
         title=title,
         summary=summary,
         preset=preset,
         confidence=confidence,
-        pipeline=[inspect, *middle[:4], report],
+        pipeline=[inspect, *kept_middle, report],
         warnings=warnings[:8],
         assumptions=assumptions[:6],
     )

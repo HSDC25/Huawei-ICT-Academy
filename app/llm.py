@@ -42,7 +42,9 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
    tiled 可用 opacity(0-1)、angle(0-180)、spacing(4-200)、color(0xRRGGBB)；invisible 走 DWT-DCT 盲水印，只用 text 作载荷，仅对图片生效（视频会跳过）。
    text_context_base64 固定 null。后端会将它合并进转码请求，不要单独声称执行了第二次转码。
 4. mpc.thumbnail：截图。参数：count(1-120)、format 固定 jpg、max_length(240-4096)。
-5. mpc.report：生成处理报告。必须作为最后一步。
+5. mpc.bundle：打包下载。参数 include(固定 ["output","report"])、filename(可选 zip 名)。
+   用户说"打包""压缩包""zip 一次下载"时才加，放在最后一步；不加时产物逐个下载。
+6. mpc.report：生成处理报告。必须作为最后一步。
 
 业务约束：
 - 服务端 FFmpeg 通过 OBS 读取源对象并写回结果；未上传文件时，计划仍可生成，但必须提示源文件尚未进入 OBS。
@@ -54,6 +56,10 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 - 水印只在用户明确要求时才加入（如“加 XX 水印”“水印：XX”“加 logo 水印”）；
   纯截图/逐帧/裁剪/高光需求不得包含 watermark 步骤；用户说“不要水印/无需水印”时也不得包含。
   下方 JSON 示例中的 watermark 行仅为字段格式示意，不是默认模板，按本条规则决定是否包含。
+- 一个需求里可以有多份水印：watermark 步骤允许重复出现，每份写自己的 position 与 style。
+  “四个角都来一份”= 4 个 watermark 步骤（TopLeft/TopRight/BottomLeft/BottomRight，style 都是 text）；
+  “全屏斜纹”= 1 个 style=tiled、position=Center 的步骤；“隐形水印”= 1 个 style=invisible 的步骤。
+  叠加顺序为「斜纹 → 四角文字 → 隐形」，总数不超过 6 份；不要因为工具同名就只保留一份。
 - confidence 表示对需求解析的把握，不是处理成功率，取值范围 0-1。
 - 全部字段用简体中文填写，params 的枚举值必须保持英文。
 
@@ -68,6 +74,7 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
     {"tool": "mpc.transcode", "title": "...", "description": "...", "params": {"max_size_mb": 50, "container": "mp4", "codec": "h264", "resolution": "source", "preset": "wechat"}},
     {"tool": "mpc.watermark", "title": "...", "description": "...", "params": {"text": "靠谱的不靠谱工坊", "position": "BottomRight", "text_context_base64": null}},
     {"tool": "mpc.thumbnail", "title": "...", "description": "...", "params": {"count": 3, "format": "jpg", "max_length": 960}},
+    {"tool": "mpc.bundle", "title": "...", "description": "...", "params": {"include": ["output", "report"]}},
     {"tool": "mpc.report", "title": "...", "description": "...", "params": {"include": ["size", "compression", "duration", "screenshots"]}}
   ],
   "warnings": [],
@@ -98,7 +105,9 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
    style(text/image/tiled/invisible，默认 text)；图片水印需 image_upload_id 与 image_filename；
    tiled 可用 opacity、angle、spacing、color；invisible 为 DWT-DCT 盲水印，仅图片生效、视频跳过。
 4. local.thumbnail：服务端截帧，参数 count(1-120，支持最高 120fps 逐帧)、format 固定 jpg、max_length(240-4096)。
-5. local.report：生成处理报告，必须最后一步。
+5. local.bundle：打包下载，参数 include(固定 ["output","report"])、filename(可选 zip 名)；
+   用户说"打包""压缩包""zip 一次下载"时才加。
+6. local.report：生成处理报告，必须最后一步。
 
 硬约束：
 - 视频已上传至 OBS，服务端 FFmpeg 从 OBS 拉取源文件处理，结果传回 OBS。
@@ -107,6 +116,10 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 - 水印只在用户明确要求时才加入（“加 XX 水印”“水印：XX”“加 logo 水印”）；
   纯截图/逐帧/裁剪/高光需求不得包含 watermark 步骤；说“不要水印/无需水印”时也不得包含。
   下方 JSON 示例中的 watermark 行仅示意字段格式，不是默认模板，按本条规则决定是否包含。
+- 一个需求里可以有多份水印：watermark 步骤允许重复出现，每份写自己的 position 与 style。
+  “四个角都来一份”= 4 个 watermark 步骤（TopLeft/TopRight/BottomLeft/BottomRight，style 都是 text）；
+  “全屏斜纹”= 1 个 style=tiled、position=Center 的步骤；“隐形水印”= 1 个 style=invisible 的步骤。
+  叠加顺序为「斜纹 → 四角文字 → 隐形」，总数不超过 6 份；不要因为工具同名就只保留一份。
 - confidence 表示需求解析把握，不是处理成功率。
 - 全部字段用简体中文，params 枚举保持英文。
 
@@ -116,6 +129,7 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
  {"tool":"local.transcode","title":"...","description":"...","params":{"max_size_mb":50,"container":"mp4","codec":"h264","resolution":"source","preset":"wechat"}},
  {"tool":"local.watermark","title":"...","description":"...","params":{"text":"靠谱的不靠谱工坊","position":"BottomRight","text_context_base64":null}},
  {"tool":"local.thumbnail","title":"...","description":"...","params":{"count":3,"format":"jpg","max_length":960}},
+ {"tool":"local.bundle","title":"...","description":"...","params":{"include":["output","report"]}},
  {"tool":"local.report","title":"...","description":"...","params":{"include":["size","compression","duration","screenshots"]}}],
  "warnings":[],"assumptions":[]}
 只返回 JSON。"""

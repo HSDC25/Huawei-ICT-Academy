@@ -284,6 +284,9 @@ _REPORT_DROP_KEYS = {
     "frames",
     "frames_zip_url",
     "frames_zip_key",
+    # 打包 zip 的签名链接同理：报告里只留文件名，链接走页面下载按钮
+    "bundle_url",
+    "bundle_key",
     "error",
 }
 
@@ -308,6 +311,8 @@ def _report_payload(result: dict[str, Any]) -> dict[str, Any]:
         payload[key] = value
     payload["download_url"] = ""
     payload["download_note"] = "签名下载链接含临时凭证，不写入报告；请在页面下载按钮处获取。"
+    # 报告要能独立核对"这单是谁做的"：队名统一取配置，避免报告与页面口径不一致
+    payload.setdefault("team_name", settings.team_name)
     payload["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     return payload
 
@@ -1401,6 +1406,86 @@ def _extract_thumbnails(
 
 
 
+def _prepare_watermark_asset(
+    params: dict[str, Any],
+    tmp: Path,
+    width: int,
+    height: int,
+    *,
+    is_still_source: bool,
+    tag: str = "wm",
+) -> dict[str, Any]:
+    """按一份水印参数准备叠加素材（多重水印时每份独立调用一次）。
+
+    返回 {text, position, style, opacity, extra, path, warnings}。
+    tag 只用于区分落盘文件名：多份水印都写 tmp/watermark.png 会互相覆盖，
+    第二层就可能叠成第一层的图案。
+    """
+    params = params or {}
+    text = str(params.get("text", "靠谱的不靠谱工坊"))
+    position = str(params.get("position", "BottomRight"))
+    style = str(params.get("style", "text") or "text").lower()
+    opacity = float(params.get("opacity", 0) or 0)
+    extra = {k: v for k, v in params.items() if k not in ("text", "position", "style", "opacity")}
+    warnings: list[str] = []
+    path: Path | None = None
+
+    if style == "image":
+        # 图片水印：从 OBS 下载用户上传的素材并统一成 RGBA
+        img_upload_id = str(params.get("image_upload_id") or "")
+        img_filename = str(params.get("image_filename") or "watermark.png")
+        if img_upload_id:
+            img_key = obs_key(img_upload_id, Path(img_filename).name, "input")
+            print(f"[Watermark] downloading image asset {img_key}")
+            downloaded = download_from_obs(img_key, tmp / "wm_asset", bucket=settings.obs_bucket_upload)
+            if downloaded:
+                path = tmp / f"{tag}_image_rgba.png"
+                norm_args = [
+                    "-i", str(downloaded),
+                    "-vf", f"format=rgba,scale='min({max(1, width // 5)},iw)':-2:flags=lanczos",
+                    "-frames:v", "1", "-y", str(path),
+                ]
+                ok, msg = _run_ffmpeg(norm_args, timeout=30)
+                if not ok or not path.exists():
+                    path = None
+                    print(f"[Watermark] normalize image failed: {msg[:200]}")
+            else:
+                warnings.append("图片水印素材下载失败，已跳过水印。")
+        else:
+            warnings.append("未指定图片水印素材 upload_id，已跳过。")
+    elif style == "invisible":
+        # 隐形水印只做图片（DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 机器上太慢，
+        # H.264 量化又会削弱系数，所以视频明确跳过并告警，不退化成"看得见的斜纹"。
+        if not is_still_source:
+            warnings.append("隐形水印仅支持图片，本次视频未叠加水印。")
+    elif style == "tiled":
+        spacing = int(params.get("spacing", 24) or 24)
+        angle = float(params.get("angle", 45) or 45)
+        color = str(params.get("color", "0xFFFFFF") or "0xFFFFFF")
+        path = tmp / f"{tag}_tiled.png"
+        _create_pattern_tile(path, style=style, angle_deg=angle, spacing=spacing,
+                             color=color, width=width, height=height)
+        if not path.exists():
+            path = None
+    elif "scroll" in position.lower():
+        print(f"[Watermark] scroll text mode: '{text}' (drawtext dynamic x)")
+    else:
+        path = tmp / f"{tag}_text.png"
+        _create_watermark_png(width, height, text, path)
+        if not path.exists():
+            path = None
+
+    return {
+        "text": text,
+        "position": position,
+        "style": style,
+        "opacity": opacity,
+        "extra": extra,
+        "path": path,
+        "warnings": warnings,
+    }
+
+
 def transcode(
     upload_id: str,
     filename: str,
@@ -1452,7 +1537,11 @@ def transcode(
     out_ns = f"output/{plan_fingerprint(upload_id, plan)[:8]}"
     frames_ns = f"{out_ns}/frames"
     transcode_step = next((s for s in pipeline if s.get("tool", "").endswith(".transcode")), None)
-    watermark_step = next((s for s in pipeline if s.get("tool", "").endswith(".watermark")), None)
+    # 多重水印：一条计划里允许出现多份 watermark（斜纹平铺 + 四角 + 隐形），
+    # 按计划顺序依次叠加。watermark_step 保留"第一份"，供视频链与兼容逻辑使用。
+    watermark_steps = [s for s in pipeline if str(s.get("tool", "")).endswith(".watermark")]
+    watermark_step = watermark_steps[0] if watermark_steps else None
+    bundle_step = next((s for s in pipeline if str(s.get("tool", "")).endswith(".bundle")), None)
     thumbnail_step = next((s for s in pipeline if s.get("tool", "").endswith(".thumbnail")), None)
     clip_step = next((s for s in pipeline if s.get("tool", "") == "media.clip"), None)
     highlight_step = next((s for s in pipeline if s.get("tool", "") == "media.highlight"), None)
@@ -1565,68 +1654,20 @@ def transcode(
         watermark_path = None
         wm_style = "text"
         wm_opacity = 1.0
-        wm_extra = {}
+        wm_extra: dict[str, Any] = {}
         if watermark_step:
-            wm_params = watermark_step.get("params", {})
-            wm_text = str(wm_params.get("text", "靠谱的不靠谱工坊"))
-            wm_pos = str(wm_params.get("position", "BottomRight"))
-            wm_style = str(wm_params.get("style", "text") or "text").lower()
-            wm_opacity = float(wm_params.get("opacity", 0) or 0)
-            wm_extra = {k: v for k, v in wm_params.items() if k not in ("text", "position", "style", "opacity")}
-            result["watermark_text"] = wm_text
-            result["watermark_style"] = wm_style
-
-            if wm_style == "image":
-                # 图片水印：从 OBS 下载用户上传的图片素材
-                img_upload_id = str(wm_params.get("image_upload_id") or "")
-                img_filename = str(wm_params.get("image_filename") or "watermark.png")
-                if img_upload_id:
-                    img_key = obs_key(img_upload_id, Path(img_filename).name, "input")
-                    print(f"[Watermark] downloading image asset {img_key}")
-                    downloaded = download_from_obs(img_key, tmp / "wm_asset", bucket=settings.obs_bucket_upload)
-                    if downloaded:
-                        # 统一转 RGBA，供 overlay 使用
-                        watermark_path = tmp / "wm_image_rgba.png"
-                        norm_args = [
-                            "-i", str(downloaded),
-                            "-vf", f"format=rgba,scale='min({max(1,width//5)},iw)':-2:flags=lanczos",
-                            "-frames:v", "1", "-y", str(watermark_path),
-                        ]
-                        ok, msg = _run_ffmpeg(norm_args, timeout=30)
-                        if not ok or not watermark_path.exists():
-                            watermark_path = None
-                            print(f"[Watermark] normalize image failed: {msg[:200]}")
-                    else:
-                        result["warnings"] = result.get("warnings", []) + ["图片水印素材下载失败，已跳过水印。"]
-                else:
-                    result["warnings"] = result.get("warnings", []) + ["未指定图片水印素材 upload_id，已跳过。"]
-            elif wm_style == "invisible":
-                # 隐形水印只做图片（走 DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 的 8 核
-                # 机器上太慢，H.264 量化又会削弱系数，所以这里明确跳过，
-                # 而不是退回"看得见的斜纹"——那与"隐形"名实不符。
-                # 图片源不走这条分支（下面 is_still_source 会单独处理），别给它挂这条告警。
-                if not is_still_source:
-                    result["warnings"] = result.get("warnings", []) + [
-                        "隐形水印仅支持图片，本次视频未叠加水印。"
-                    ]
-            elif wm_style == "tiled":
-                # 全屏斜纹（本来就是可见水印）
-                spacing = int(wm_params.get("spacing", 24) or 24)
-                angle = float(wm_params.get("angle", 45) or 45)
-                color = str(wm_params.get("color", "0xFFFFFF") or "0xFFFFFF")
-                watermark_path = tmp / f"wm_{wm_style}.png"
-                _create_pattern_tile(watermark_path, style=wm_style, angle_deg=angle,
-                                     spacing=spacing, color=color,
-                                     width=width, height=height)
-                if not watermark_path.exists():
-                    watermark_path = None
-            elif "scroll" in wm_pos.lower():
-                print(f"[Watermark] scroll text mode: '{wm_text}' (drawtext dynamic x)")
-            else:
-                watermark_path = tmp / "watermark.png"
-                _create_watermark_png(width, height, wm_text, watermark_path)
-                if not watermark_path.exists():
-                    watermark_path = None
+            wm_prep = _prepare_watermark_asset(
+                watermark_step.get("params", {}), tmp, width, height,
+                is_still_source=is_still_source, tag="wm0",
+            )
+            watermark_path = wm_prep["path"]
+            wm_style = wm_prep["style"]
+            wm_opacity = wm_prep["opacity"]
+            wm_extra = wm_prep["extra"]
+            result["watermark_text"] = wm_prep["text"]
+            result["watermark_style"] = wm_prep["style"]
+            if wm_prep["warnings"]:
+                result["warnings"] = result.get("warnings", []) + wm_prep["warnings"]
 
         report(16, "生成水印")
         stem = Path(filename).stem or "video"
@@ -1917,28 +1958,52 @@ def transcode(
             output_filename = f"{stem}{suffix}.{out_ext}"
             output_path = tmp / "output" / output_filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            _wm_pos = watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight"
-            _wm_text = str(watermark_step.get("params", {}).get("text", "")) if watermark_step else ""
-            print(f"[Transcode] watermarking still image -> {output_filename}")
-            wi = watermark_image(
-                source_path, output_path,
-                watermark_path=watermark_path,
-                position=_wm_pos,
-                text=_wm_text,
-                style=wm_style,
-                opacity=wm_opacity,
-                extra=wm_extra,
-                width=width,
-                height=height,
-                pix_fmt=str(meta.get("pix_fmt") or ""),
-            )
+            steps_to_apply = [s for s in (watermark_steps or [watermark_step]) if s]
+            if not steps_to_apply:
+                # 没有水印步骤（只要转码/缩放）也要走一次图片重编码，保持原行为
+                steps_to_apply = [{"params": {"style": "text", "text": "", "position": "BottomRight"}}]
+            applied: list[dict[str, Any]] = []
+            current_src = source_path
+            for idx, step in enumerate(steps_to_apply):
+                prep = _prepare_watermark_asset(
+                    step.get("params", {}), tmp, width, height,
+                    is_still_source=True, tag=f"wms{idx}",
+                )
+                if prep["warnings"]:
+                    result["warnings"] = result.get("warnings", []) + prep["warnings"]
+                is_last = idx == len(steps_to_apply) - 1
+                # out_ext 不带点（"png"），中间产物必须补回扩展名分隔符，
+                # 否则 ffmpeg 拿到 solo_wm0png 直接报 Invalid argument。
+                target = output_path if is_last else (
+                    tmp / "wm_stages" / f"{stem}_wm{idx}.{out_ext}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                print(f"[Transcode] watermark {idx + 1}/{len(steps_to_apply)} "
+                      f"style={prep['style']} pos={prep['position']} -> {target.name}")
+                wi = watermark_image(
+                    current_src, target,
+                    watermark_path=prep["path"],
+                    position=prep["position"],
+                    text=prep["text"],
+                    style=prep["style"],
+                    opacity=prep["opacity"],
+                    extra=prep["extra"],
+                    width=width,
+                    height=height,
+                    pix_fmt=str(meta.get("pix_fmt") or ""),
+                )
+                if "error" in wi:
+                    result["status"] = "failed"
+                    result["error"] = wi["error"]
+                    return result
+                if wi.get("warnings"):
+                    result["warnings"] = result.get("warnings", []) + list(wi["warnings"])
+                applied.append({"style": prep["style"], "position": prep["position"],
+                                "text": prep["text"]})
+                current_src = target
+            if applied:
+                result["watermarks"] = applied
+                result["watermark_count"] = len(applied)
             report(80, "图片水印完成")
-            if "error" in wi:
-                result["status"] = "failed"
-                result["error"] = wi["error"]
-                return result
-            if wi.get("warnings"):
-                result["warnings"] = result.get("warnings", []) + list(wi["warnings"])
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path
             result["output_kind"] = "image"
@@ -2180,7 +2245,45 @@ def transcode(
             "size_mb": None,
             "obs_key": obs_key(upload_id, report_filename, out_ns),
         })
+
+        # 5c. 打包：把主产物与报告压成一个 zip，用户只需下载一个文件
+        bundle_zip_name = ""
+        bundle_zip_path: Path | None = None
+        want: set[str] = set()
+        if bundle_step:
+            bundle_params = bundle_step.get("params", {}) or {}
+            want = set(bundle_params.get("include") or ["output", "report"])
+            bundle_zip_name = str(bundle_params.get("filename") or f"{stem}_bundle.zip")
+            if not bundle_zip_name.lower().endswith(".zip"):
+                bundle_zip_name += ".zip"
+            bundle_zip_path = tmp / "output" / bundle_zip_name
+            report_payload["bundle"] = {"filename": bundle_zip_name}
         report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        if bundle_zip_path is not None:
+            try:
+                with zipfile.ZipFile(bundle_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                    if "output" in want:
+                        if output_path.exists():
+                            zf.write(output_path, output_filename)
+                        if artifact_path is not None and artifact_path.exists():
+                            zf.write(artifact_path, artifact_filename)
+                        for seg_path, _seg in highlight_files:
+                            if seg_path.exists():
+                                zf.write(seg_path, seg_path.name)
+                    if "report" in want and report_path.exists():
+                        zf.write(report_path, report_filename)
+                _register_artifact("bundle", bundle_zip_path, bundle_zip_name)
+                last = result["artifacts"][-1] if result["artifacts"] else {}
+                if last.get("kind") == "bundle":
+                    result["bundle_url"] = last.get("download_url", "")
+                    result["bundle_key"] = last.get("obs_key", "")
+                    result["bundle_filename"] = bundle_zip_name
+                    result["bundle_size_mb"] = last.get("size_mb")
+                report(95, "打包完成")
+            except Exception as _be:  # noqa: BLE001
+                result["warnings"] = result.get("warnings", []) + [f"打包失败：{_be}"]
+
         _register_artifact("report", report_path, report_filename)
 
         report(100, "完成")

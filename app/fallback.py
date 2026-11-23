@@ -215,10 +215,80 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         if not extra.get("image_upload_id"):
             warning = "图片水印需提供已上传的图片素材 upload_id；未指定时不会叠加图片。"
 
+    # 2.5 文案清洗：抓到的"文字"其实是需求描述片段时丢弃。
+    #     例："全屏斜纹水印一份，还有图片各个角落都来一份水印，然后还有隐形水印也来一个"
+    #     的正则会圈出 "一份，还有图片各个角落都来一份水印，然后还有隐形"，
+    #     这句话会被烧进画面、也会被写进报告的水印文案字段。
+    #     命中需求词或长度异常 -> 视为用户没给文案，交给第 3 步落默认值。
+    _wm_noise = (
+        "水印", "斜纹", "打包", "压缩包", "然后", "都来", "也来", "各个", "角落",
+        "隐形", "一份", "下载", "叠加", "同时", "并且", "再加", "添加",
+    )
+    if text and (len(text) > 20 or any(kw in text for kw in _wm_noise)):
+        text = ""
+
     # 3. 确有水印意图但没给文字 → 才用默认文字（不再是无条件填充）
     if not text:
         text = "靠谱的不靠谱工坊"
     return text[:24], position, style, extra, warning
+
+
+_WM_STYLE_LABEL = {"text": "文字", "image": "图片", "tiled": "全屏斜纹", "invisible": "隐形"}
+_CORNER_MARKERS = ("四个角", "四个角落", "各个角", "每个角", "四角", "各角", "所有角")
+
+
+def _wants_bundle(prompt: str) -> bool:
+    """是否要求把所有产物打成一个压缩包。"""
+    lower = prompt.lower()
+    if "zip" in lower:
+        return True
+    return any(kw in prompt for kw in ("打包", "压缩包", "压成一个包", "打包下载"))
+
+
+def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
+    """把水印需求拆成多份（全屏斜纹 / 四角 / 隐形可以同时存在）。
+
+    返回 (specs, warnings)。specs 每项是一份独立的水印参数，顺序按
+    「先全屏斜纹 → 再四角 → 最后隐形」排列：隐形水印要嵌在已经叠过可见
+    水印的图上，这样用户说的"依次叠加"和实际执行顺序一致。
+
+    旧实现只返回一份（斜纹/隐形互斥），"四个角各来一份"会被压成右下角一处。
+    """
+    text, position, style, extra, warning = _extract_watermark(prompt)
+    if not text:
+        return [], []
+    warnings = [warning] if warning else []
+
+    lower = prompt.lower()
+    has_tiled = any(kw in prompt for kw in ("全屏斜纹", "斜纹")) or "tiled" in lower
+    has_invisible = any(kw in prompt for kw in ("隐形水印", "不可见水印", "暗水印"))
+    has_corners = any(kw in prompt for kw in _CORNER_MARKERS)
+    has_image = style == "image"
+
+    specs: list[dict] = []
+    if has_tiled:
+        specs.append({
+            "text": text,
+            "position": "Center",
+            "style": "tiled",
+            # 斜纹的对比度固定 0.35：不能沿用 _extract_watermark 的 extra，
+            # 那里 style 优先级是「隐形 > 斜纹」，两者同时出现时 extra["opacity"]
+            # 会是隐形的 0.08，斜纹被压到几乎看不见。
+            "opacity": 0.35,
+            "angle": extra.get("angle", 45) if style == "tiled" else 45,
+            "spacing": extra.get("spacing", 24) if style == "tiled" else 24,
+            "color": extra.get("color", "0xFFFFFF") if style == "tiled" else "0xFFFFFF",
+        })
+    if has_corners:
+        for corner in ("TopLeft", "TopRight", "BottomLeft", "BottomRight"):
+            specs.append({"text": text, "position": corner, "style": "text", "opacity": 1.0})
+    elif has_image:
+        specs.append({"text": text, "position": position, "style": "image", **extra})
+    if has_invisible:
+        specs.append({"text": text, "position": position, "style": "invisible", "opacity": 0.08})
+    if not specs:
+        specs.append({"text": text, "position": position, "style": style, **extra})
+    return specs, warnings
 
 
 def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
@@ -240,9 +310,8 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     # 图片没有帧和时长，塞进 local.transcode 只会得到一个 0.04 秒的 mp4。
     if media.is_image:
         _img_tight = re.sub(r"\s+", "", compact.lower())
-        wm_text, wm_pos, wm_style, wm_extra, wm_warn = _extract_watermark(compact)
-        if wm_warn:
-            warnings.append(wm_warn)
+        img_specs, img_wm_warnings = _extract_watermarks(compact)
+        warnings.extend(w for w in img_wm_warnings if w not in warnings)
         img_steps: list[ActionStep] = [
             ActionStep(
                 id="inspect",
@@ -252,29 +321,24 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 params={"filename": media.filename, "width": media.width, "height": media.height},
             )
         ]
-        if wm_text:
+        # 多份水印（斜纹 / 四角 / 隐形）要逐层叠上去，不能只留一份：
+        # 用户说的"四个角各来一份"是 4 份文字水印 + 可能另有斜纹和隐形。
+        for _i, _spec in enumerate(img_specs, 1):
+            _style = str(_spec.get("style", "text"))
             img_steps.append(
                 ActionStep(
-                    id="watermark",
+                    id=f"watermark-{_i}",
                     tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
-                    title={
-                        "text": "叠加文字水印",
-                        "image": "叠加图片水印",
-                        "tiled": "叠加全屏斜纹",
-                        "invisible": "叠加隐形水印",
-                    }.get(wm_style, "叠加水印"),
+                    title=f"叠加{_WM_STYLE_LABEL.get(_style, '文字')}水印（{_spec.get('position')}）",
                     description={
-                        "text": f"将“{wm_text}”叠在图片 {wm_pos}，输出保持原格式。",
-                        "image": f"将上传的图片素材叠在图片 {wm_pos}（若未指定素材则跳过）。",
+                        "text": f"将“{_spec.get('text', '')}”叠在图片 {_spec.get('position')}，输出保持原格式。",
+                        "image": f"将上传的图片素材叠在图片 {_spec.get('position')}（若未指定素材则跳过）。",
                         "tiled": "整幅图片平铺低对比斜纹水印。",
                         "invisible": "在 DWT-DCT 变换域嵌入盲水印：肉眼不可见，可按口令提取。",
-                    }.get(wm_style, f"叠加水印（{wm_pos}）。"),
+                    }.get(_style, f"叠加水印（{_spec.get('position')}）。"),
                     params={
-                        "text": wm_text,
-                        "position": wm_pos,
-                        "style": wm_style,
+                        **_spec,
                         "text_context_base64": None,
-                        **wm_extra,
                     },
                 )
             )
@@ -282,7 +346,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             kw in _img_tight
             for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半")
         ) or ("缩放" in _img_tight and "截图" not in _img_tight)
-        if _img_resize and not wm_text:
+        if _img_resize and not img_specs:
             m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
             img_steps.append(
                 ActionStep(
@@ -294,6 +358,16 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                             "percent": 0, "fmt": ""},
                 )
             )
+        if _wants_bundle(compact):
+            img_steps.append(
+                ActionStep(
+                    id="bundle",
+                    tool=f"{tool_prefix}.bundle",  # type: ignore[arg-type]
+                    title="打包为压缩包",
+                    description="把处理后的图片与处理报告压成一个 zip，一次下载。",
+                    params={"include": ["output", "report"]},
+                )
+            )
         img_steps.append(
             ActionStep(
                 id="report",
@@ -303,14 +377,17 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 params={"include": ["size"]},
             )
         )
-        if not (wm_text or _img_resize):
+        if not (img_specs or _img_resize):
             warnings.append("只识别到一张图片，没有明确的水印或缩放需求；图片将原样回传，不重编码。")
-        _img_title = "图片水印" if wm_text else ("图片缩放" if _img_resize else "图片素材")
+        _img_title = (
+            "图片多重水印" if len(img_specs) > 1
+            else ("图片水印" if img_specs else ("图片缩放" if _img_resize else "图片素材"))
+        )
         return AgentPlan(
             title=_img_title,
             summary="识别到单张图片：服务端 FFmpeg 直接在图片上处理，输出同格式图片，不上视频转码链。",
             preset="image",
-            confidence=0.86 if (wm_text or _img_resize) else 0.55,
+            confidence=0.86 if (img_specs or _img_resize) else 0.55,
             pipeline=img_steps,
             warnings=warnings,
             assumptions=["图片按原格式输出：PNG 无损、JPEG q2、WebP 质量 92；不产生视频文件。"],
@@ -401,13 +478,18 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
                 params={"width": w, "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"})
             title = "图片缩放" + ("（HDR）" if _resize_hdr else "")
-        # 检测水印意图（逐帧/GIF/缩放分支也支持水印）
-        _wm_text, _wm_pos, _wm_style, _wm_extra, _wm_warn = _extract_watermark(compact)
+        # 检测水印意图（逐帧/GIF/缩放分支也支持水印，且支持多份叠加）
+        _wm_specs, _wm_warnings = _extract_watermarks(compact)
         _wm_steps = []
-        if _wm_text:
-            _wm_steps.append(ActionStep(id="watermark", tool=f"{tool_prefix}.watermark", title="叠加水印",
-                description=f'将"{_wm_text}"放在画面 {_wm_pos}。',
-                params={"text": _wm_text, "position": _wm_pos, "style": _wm_style, **_wm_extra}))
+        for _i, _spec in enumerate(_wm_specs, 1):
+            _label = _WM_STYLE_LABEL.get(_spec.get("style", "text"), "")
+            _wm_steps.append(ActionStep(
+                id=f"watermark-{_i}",
+                tool=f"{tool_prefix}.watermark",
+                title=f"叠加{_label}水印（{_spec.get('position', 'BottomRight')}）",
+                description=f'第 {_i} 层水印：{_label}，位置 {_spec.get("position", "BottomRight")}。',
+                params=_spec,
+            ))
         return AgentPlan(
             title=title,
             summary=f"识别出图片/动图生成意图，服务端 FFmpeg 将从 OBS 拉取源视频，{title}后传回 OBS。",
@@ -423,7 +505,9 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                            description="输出媒体文件与参数信息。",
                            params={"include": ["size", "duration"]}),
             ],
-            warnings=[] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"],
+            warnings=_wm_warnings + (
+                [] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"]
+            ),
             assumptions=["图片/动图基于已上传视频的代表帧生成。"],
         )
 
@@ -431,14 +515,22 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     shot_cfg = _extract_screenshot_config(compact)
     shot_count = shot_cfg["count"]
     resolution = _extract_resolution(compact)
-    watermark_text, watermark_position, watermark_style, watermark_extra, watermark_warning = _extract_watermark(compact)
-    if watermark_warning:
-        warnings.append(watermark_warning)
-    if watermark_text and watermark_style == "invisible":
+    watermark_specs, watermark_warnings = _extract_watermarks(compact)
+    warnings.extend(watermark_warnings)
+    watermark_text = watermark_specs[0]["text"] if watermark_specs else ""
+    watermark_style = watermark_specs[0]["style"] if watermark_specs else "text"
+    watermark_position = watermark_specs[0]["position"] if watermark_specs else "BottomRight"
+    # 静图判定：单图源叠隐形水印是支持的，别给它挂"视频不会叠加"的告警
+    _is_still = media.kind == "image" or str(media.content_type or "").startswith("image/")
+    if (
+        watermark_specs
+        and any(spec.get("style") == "invisible" for spec in watermark_specs)
+        and not _is_still
+    ):
         # 隐形水印只有图片能做（DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 机器上太慢，
         # H.264 量化也会削弱系数——所以提前告知，别让用户等到跑完才看到没加水印。
         warnings.append(
-            "隐形水印仅支持图片：本次视频不会叠加水印，可改用文字水印或全屏斜纹。"
+            "隐形水印仅支持图片：本次视频不会叠加隐形水印，可改用文字水印或全屏斜纹。"
         )
 
     wants_transcode = any(
@@ -514,33 +606,33 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             )
         )
 
-    if watermark_text:
-        _wm_title = {
-            "text": "叠加文字水印",
-            "image": "叠加图片水印",
-            "tiled": "叠加全屏斜纹",
-            "invisible": "叠加隐形水印",
-        }.get(watermark_style, "叠加水印")
-        _wm_desc = {
-            "text": f"将“{watermark_text}”放在画面 {watermark_position}，随转码一并下发。",
-            "image": f"将上传的图片素材放在画面 {watermark_position}（若未指定素材则跳过）。",
-            "tiled": f"全屏平铺斜纹水印（低对比），随转码一并下发。",
+    for _i, _spec in enumerate(watermark_specs, 1):
+        _style = _spec.get("style", "text")
+        _label = _WM_STYLE_LABEL.get(_style, "文字")
+        _desc = {
+            "text": f"将“{_spec.get('text', '')}”放在画面 {_spec.get('position')}。",
+            "image": f"将上传的图片素材放在画面 {_spec.get('position')}（若未指定素材则跳过）。",
+            "tiled": "全屏平铺斜纹水印（低对比），铺满整幅画面。",
             "invisible": "嵌入 DWT-DCT 盲水印（肉眼不可见，可按口令提取）。",
-        }.get(watermark_style, f"叠加水印（{watermark_position}）。")
-        _wm_params = {
-            "text": watermark_text,
-            "position": watermark_position,
-            "style": watermark_style,
-            "text_context_base64": None,
-        }
-        _wm_params.update(watermark_extra)
+        }.get(_style, f"叠加水印（{_spec.get('position')}）。")
         actions.append(
             ActionStep(
-                id="watermark",
+                id=f"watermark-{_i}",
                 tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
-                title=_wm_title,
-                description=_wm_desc,
-                params=_wm_params,
+                title=f"叠加{_label}水印（{_spec.get('position')}）",
+                description=f"第 {_i} 层：{_desc}",
+                params={**_spec, "text_context_base64": None},
+            )
+        )
+
+    if _wants_bundle(compact):
+        actions.append(
+            ActionStep(
+                id="bundle",
+                tool=f"{tool_prefix}.bundle",  # type: ignore[arg-type]
+                title="打包为压缩包",
+                description="把所有产物与处理报告压成一个 zip，一次下载。",
+                params={"include": ["output", "report"]},
             )
         )
 

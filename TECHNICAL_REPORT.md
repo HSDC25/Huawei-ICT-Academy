@@ -251,6 +251,15 @@ obs://video-transcode/                 # 旧桶保留：历史数据 + backup/
 链路遇到 `style=invisible` 明确跳过并在结果里告警，不退回"看得见的斜纹"。
 边界口径：**不提「防篡改 / 可追溯 / 抗裁剪」**——强裁剪、极端压缩后仍会丢失。
 
+**多层叠加与打包（2026-11-22）**：一份计划里 `.watermark` 步骤允许出现多次（上限
+`MAX_WATERMARKS = 6`），执行时按「斜纹 → 四角文字 → 隐形」顺序逐层叠加，每层单独落盘
+（`wms{idx}_*`、`wm_stages/{stem}_wm{idx}.{ext}`），隐形水印最后嵌入以保证落在最终像素上。
+解析侧的三个约束：watermark 的去重键是「工具 + 位置 + 样式」而不是工具名；prompt 只点名一种样式时
+才校正 `style`，点名多种时按兜底规格重建整串水印（否则四角文字会被统一改成隐形）；
+`pipeline` 的 middle 截断上限放宽到 `4 + MAX_WATERMARKS`，避免第 5、6 层和 `bundle` 被切掉。
+`.bundle` 步骤在报告落盘后把主产物与报告压成一个 zip（`include ∈ {output, report}`），
+登记为 `kind=bundle` 的产物，界面按钮「下载全部产物 ZIP」。
+
 ### 4.5 HDR 原样保留 / HDR Vivid 探测 / 截图（transcode_service.py）
 
 这是本系统的核心技术亮点：**默认原样保留 HDR**（而非粗暴降 8-bit SDR），仅当用户明确要「SDR / 发微信 / 兼容普通设备」时才 tone map。

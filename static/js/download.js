@@ -8,7 +8,7 @@
  *   - 拿得到且文件不大 → 直接 fetch 成 blob 再存盘，绕开浏览器对下载链路的额外判断
  *   - 文件很大（视频）→ 交回浏览器原生下载，避免把几百 MB 塞进内存
  */
-import { toast } from "./core.js?v=20261122a";
+import { toast } from "./core.js?v=20261122b";
 
 // 超过这个体积就不再整块读进内存，交回浏览器
 const BLOB_LIMIT_BYTES = 48 * 1024 * 1024;

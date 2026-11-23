@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261122a";
-import { fetchJson } from "./api.js?v=20261122a";
-import { paintPreview } from "./media.js?v=20261122a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261122b";
+import { fetchJson } from "./api.js?v=20261122b";
+import { paintPreview } from "./media.js?v=20261122b";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -445,6 +445,7 @@ export async function runTranscode() {
       const artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
       const seen = new Set();
       const labelMap = {
+        bundle: "下载全部产物 ZIP",
         frames: "下载逐帧 ZIP",
         gif: "下载 GIF",
         resize: "下载缩放图",
