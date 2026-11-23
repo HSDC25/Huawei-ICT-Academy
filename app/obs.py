@@ -127,6 +127,7 @@ def download_from_obs(obs_object_key: str, local_dir: Path, bucket: str | None =
     """从指定 OBS 桶（默认上传桶）下载文件到本地目录，返回本地路径。"""
     bucket = _resolve_bucket(bucket, settings.obs_bucket_upload)
     obs_uri = f"obs://{bucket}/{obs_object_key}"
+    local_dir = Path(local_dir)
     local_dir.mkdir(parents=True, exist_ok=True)
     result = _obsutil("cp", obs_uri, str(local_dir) + "/", "-f", "-r", timeout=300)
     if result.returncode != 0:
