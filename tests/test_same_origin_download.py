@@ -121,22 +121,64 @@ def test_range_probe_supported(gif_result: dict) -> None:
     assert resp.content[:1] == b"G"
 
 
-def test_ticket_works_without_download_secret(monkeypatch: pytest.MonkeyPatch, gif_result: dict) -> None:
-    """没配 DOWNLOAD_SECRET 时不能变成"所有下载 403"。
+def test_ticket_disabled_without_secret_and_flag_off(gif_result: dict) -> None:
+    """没配 DOWNLOAD_SECRET 且 ALLOW_INSECURE_DOWNLOADS=0 时必须明确拒绝。
 
-    那是部署时最容易漏的一项（本地 .env 有、服务器 .env 没有），一旦漏了，
-    前端只能看到浏览器那句"无法下载 - 出现问题"，完全查不出原因。
-    此时令牌本身就是 128 位随机能力凭证，放行比死路合理。
+    旧实现是无条件放行（只打一行 print），运维按 .env.example 的默认值 0 以为
+    "不安全下载已关闭"，实际仍在放行 —— 开关名不副实（审计 SEC-04）。
+    现在返回 503 而不是 403：链接本身没被伪造，是服务端没配好，运维要能一眼分清。
     """
     object.__setattr__(settings, "download_secret", "")
     object.__setattr__(settings, "allow_insecure_downloads", False)
     try:
         client = TestClient(main.app)
         resp = client.get(gif_result["file_url"])
-        assert resp.status_code == 200, resp.text
+        assert resp.status_code == 503, resp.text
+        assert "DOWNLOAD_SECRET" in resp.json()["detail"]
     finally:
-        object.__setattr__(settings, "download_secret", "test-secret-for-this-test")
+        object.__setattr__(settings, "download_secret", "")
         object.__setattr__(settings, "allow_insecure_downloads", True)
+
+
+def test_ticket_works_without_secret_when_insecure_allowed(gif_result: dict) -> None:
+    """显式打开 ALLOW_INSECURE_DOWNLOADS=1 时才放行无签名下载。
+
+    本地演示最容易漏配这一项，一旦漏了前端只能看到浏览器那句"无法下载 -
+    出现问题"，完全查不出原因；所以保留这条逃生通道，但必须显式开启。
+    """
+    object.__setattr__(settings, "download_secret", "")
+    object.__setattr__(settings, "allow_insecure_downloads", True)
+    try:
+        client = TestClient(main.app)
+        resp = client.get(gif_result["file_url"])
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"GIF89a-ticket-test"
+    finally:
+        object.__setattr__(settings, "download_secret", "")
+        object.__setattr__(settings, "allow_insecure_downloads", True)
+
+
+def test_download_is_rate_limited_per_client(gif_result: dict) -> None:
+    """票据下载要独立限流（审计 SEC-02）。
+
+    /api/files/{token} 是 GET，不走中间件里只管 POST/PUT 的那套；而每命中一次
+    就要从 OBS 完整拉一遍对象，票据又能在一小时内反复用 —— 不限就等于给了
+    一条放大带宽/磁盘 IO 的通道。
+    """
+    key = "downloads:testclient"
+    main.planner_limiter.reset(key)
+    object.__setattr__(settings, "rate_limit_downloads_per_minute", 2)
+    try:
+        client = TestClient(main.app)
+        assert client.get(gif_result["file_url"]).status_code == 200
+        assert client.get(gif_result["file_url"]).status_code == 200
+        resp = client.get(gif_result["file_url"])
+        assert resp.status_code == 429, resp.text
+        # 限流要告诉前端等多久，别让它立刻重试又撞墙
+        assert int(resp.headers["Retry-After"]) >= 1
+    finally:
+        object.__setattr__(settings, "rate_limit_downloads_per_minute", 9999)
+        main.planner_limiter.reset(key)
 
 
 def test_ticket_requires_signature_when_secret_is_set(gif_result: dict) -> None:

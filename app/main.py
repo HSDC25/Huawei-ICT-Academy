@@ -76,9 +76,31 @@ from .transcode_service import (
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    _report_download_config()
     yield
     # 关闭时排空在飞请求，避免半写计划、半传 OBS
     await aclose_http_client()
+
+
+def _report_download_config() -> None:
+    """启动时把"下载能不能用"说清楚（SEC-04）。
+
+    旧实现两处都只在第一次点击下载时才打日志，运维要等到用户报"下不了"才知道
+    漏配。这里在启动时直接给结论：要么暗示可以跳过验签，要么明确说会 503。
+    """
+    if settings.download_secret:
+        return
+    if settings.allow_insecure_downloads:
+        print(
+            "[Download] DOWNLOAD_SECRET 未配置，ALLOW_INSECURE_DOWNLOADS=1："
+            "票据下载跳过签名校验（仅限本地演示）。"
+        )
+    else:
+        print(
+            "[Download] DOWNLOAD_SECRET 未配置且 ALLOW_INSECURE_DOWNLOADS=0："
+            "所有票据下载会返回 503。请在 .env 配置 DOWNLOAD_SECRET，"
+            "或临时设 ALLOW_INSECURE_DOWNLOADS=1。"
+        )
 
 
 app = FastAPI(
@@ -92,6 +114,11 @@ app = FastAPI(
 
 # 媒体端点并发闸：与按速率的 SlidingWindowLimiter 互补，防止线程池被打满
 _MEDIA_SEM = threading.BoundedSemaphore(settings.media_concurrency)
+
+# 异步转码并发闸（SEC-03）：同一时刻最多 N 条 FFmpeg 链在跑，取不到直接 429。
+# 和 _MEDIA_SEM 一样用阻塞式信号量而非队列：排队会让前端轮询一个永远不动的 queued，
+# 直接拒绝反而能让用户看到"稍后重试"。
+_TRANSCODE_SEM = threading.BoundedSemaphore(settings.transcode_concurrency)
 
 
 def _media_limited(func):
@@ -333,15 +360,24 @@ _download_secret_warned = False
 
 def _require_download(request: Request) -> None:
     global _download_secret_warned
-    # 没配 DOWNLOAD_SECRET 时 sign_download() 原样返回路径（不带 exp/sig），
-    # 此时若照旧要求签名，所有票据下载都会 403 —— 前端只能看到浏览器那句
-    # "无法下载 - 出现问题"，用户完全无从判断。令牌本身是 128 位随机 uuid +
-    # 1 小时 TTL，够当能力凭证，这里放行并提示运维去补配密钥。
+    # 没配 DOWNLOAD_SECRET 时 sign_download() 原样返回路径（不带 exp/sig），此时照旧
+    # 要求签名会让所有票据下载都 403 —— 前端只能看到浏览器那句"无法下载 - 出现问题"。
+    # 但"放行"必须是显式选择（SEC-04）：旧实现无条件放行，运维按默认值
+    # ALLOW_INSECURE_DOWNLOADS=0 以为不安全下载已关闭，实际仍在放行，只是打一行 print。
     if not settings.download_secret:
+        if not settings.allow_insecure_downloads:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "服务端未配置 DOWNLOAD_SECRET，票据下载已禁用。"
+                    "请在 .env 配置该密钥；仅本地演示可临时设 ALLOW_INSECURE_DOWNLOADS=1。"
+                ),
+            )
         if not _download_secret_warned:
             print(
-                "[Download] DOWNLOAD_SECRET 未配置：票据下载仅凭不可猜的 token 放行。"
-                "生产环境建议在 .env 里配置该密钥。"
+                "[Download] DOWNLOAD_SECRET 未配置，且 ALLOW_INSECURE_DOWNLOADS=1："
+                "票据下载仅凭不可猜的 token 放行（无签名、无过期校验）。"
+                "生产环境务必配置 DOWNLOAD_SECRET 并关掉该开关。"
             )
             _download_secret_warned = True
         return
@@ -1100,6 +1136,20 @@ def download_by_ticket(token: str, request: Request) -> Response:
     """
     # 只校验路径签名，不校验访问口令头：下载是普通 <a> 导航，带不上自定义头
     _require_download(request)
+    # SEC-02：这是 GET，不走中间件里只管 POST/PUT 的限流；而每命中一次就要从 OBS
+    # 完整拉一遍对象（mkdtemp → 落盘 → FileResponse），票据又按对象键复用，
+    # 同一条 URL 一小时内可无限次触发。独立分桶按 IP 限速，挡住放大式下载。
+    _allowed, _retry_after = planner_limiter.allow(
+        f"downloads:{_client_key(request)}",
+        settings.rate_limit_downloads_per_minute,
+        60,
+    )
+    if not _allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="下载请求过于频繁，请稍后重试。",
+            headers={"Retry-After": str(_retry_after)},
+        )
     ticket = _recall(download_tickets, token)
     if not ticket:
         # 前端会把这个 detail 原样 toast 出来，所以要说清是哪一类失效
@@ -1277,6 +1327,8 @@ def _run_transcode_job(
     finally:
         # 失败/异常只释放在飞名额（允许重试）；成功额外登记结果供重复提交复用
         _settle_fingerprint(fingerprint, result_id)
+        # SEC-03：与 start_transcode 里的 acquire 成对，成功失败都要还名额
+        _TRANSCODE_SEM.release()
 
 
 @app.post("/api/transcode")
@@ -1382,6 +1434,22 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     if replay is not None:
         status_code = 202 if replay["status"] in ("queued", "running") else 200
         return JSONResponse(status_code=status_code, content=replay)
+
+    # SEC-03 并发闸：起线程前先占名额。取不到就回滚刚登记的任务 —— 否则前端会一直
+    # 轮询一个永远不会动的 queued，比直接 429 更难排查。
+    if not _TRANSCODE_SEM.acquire(blocking=False):
+        with _idem_lock:
+            _transcode_jobs.pop(job_id, None)
+            if _transcode_inflight.get(fingerprint) == job_id:
+                _transcode_inflight.pop(fingerprint, None)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "服务器正在处理其他转码任务"
+                f"（并发上限 {settings.transcode_concurrency}），请稍后重试。"
+            ),
+            headers={"Retry-After": "20"},
+        )
 
     threading.Thread(
         target=_run_transcode_job,

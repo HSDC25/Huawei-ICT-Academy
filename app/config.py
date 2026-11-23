@@ -135,6 +135,14 @@ class Settings:
     media_concurrency: int = field(
         default_factory=lambda: _clamp_int("MEDIA_CONCURRENCY", _env_int("MEDIA_CONCURRENCY", 2), 1, 8)
     )
+    # 异步转码并发闸（SEC-03）：/api/transcode 是"起线程就跑"，没有闸时多 IP 或共享口令
+    # 下 FFmpeg 进程数无界，8192² 水印画布 + 完整逐帧几条就能把 8 核机打满。
+    # 取不到名额直接 429，不排队 —— 排队会让前端轮询等一个永远不动的 queued。
+    transcode_concurrency: int = field(
+        default_factory=lambda: _clamp_int(
+            "TRANSCODE_CONCURRENCY", _env_int("TRANSCODE_CONCURRENCY", 2), 1, 8
+        )
+    )
     # 完整逐帧不设固定帧数上限：按"可用磁盘 + 可用内存"动态折算可导出的帧数。
     # frame_budget_mb=0 表示自动（min(磁盘剩余*0.6, 可用内存*0.35)）；显式指定则作为硬预算。
     frame_budget_mb: int = field(
@@ -150,6 +158,12 @@ class Settings:
     # 沿用 jobs 的 6/min 会在第 3 张就被 429 打回（实测）。
     rate_limit_uploads_per_minute: int = field(
         default_factory=lambda: max(1, _env_int("RATE_LIMIT_UPLOADS_PER_MINUTE", 180))
+    )
+    # 票据下载单独限流（SEC-02）：/api/files/{token} 是 GET，不走中间件里只管
+    # POST/PUT 的那套；每命中一次就要从 OBS 完整拉一遍对象，同一条票据一小时内
+    # 可无限次触发，等于任意访客都能放大带宽与磁盘 IO。
+    rate_limit_downloads_per_minute: int = field(
+        default_factory=lambda: max(1, _env_int("RATE_LIMIT_DOWNLOADS_PER_MINUTE", 30))
     )
     store_ttl_seconds: int = field(
         default_factory=lambda: max(60, _env_int("STORE_TTL_SECONDS", 3600))

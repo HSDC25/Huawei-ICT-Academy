@@ -197,12 +197,13 @@ Windows PowerShell 5.1 也能直接执行（5.1 会把无 BOM 的 UTF-8 当 GBK 
 ```powershell
 uv sync --frozen
 uv run pytest -q
-# 177 passed, 5 skipped
+# 191 passed, 5 skipped
 ```
 
-规模与范围：23 个测试文件、182 条用例，覆盖规则解析、工具白名单、参数钳制、上传探测、
-API 任务、下载清单与队伍标识；转码、逐帧、动图合成、水印（DWT-DCT 盲水印）、HDR 探测
-等用例**直接调用真实 FFmpeg** 做端到端校验，不以 mock 替代转码链路。
+规模与范围：24 个测试文件、196 条用例，覆盖规则解析、工具白名单、参数钳制、上传探测、
+API 任务、下载清单与队伍标识、转码并发闸（429 + 名额回滚）、票据下载限流与
+`ALLOW_INSECURE_DOWNLOADS` 开关语义；转码、逐帧、动图合成、水印（DWT-DCT 盲水印）、
+HDR 探测等用例**直接调用真实 FFmpeg** 做端到端校验，不以 mock 替代转码链路。
 5 条条件跳过来自未入库的大文件（如 `static/demo.mp4`）以及缺可用样本时的兜底。
 
 持续集成跑在本机 TeamCity（2026.2.2）上，构建配置「本地测试 (pytest)」由两步组成：
@@ -312,5 +313,9 @@ yanlian/
   下载目录里一眼能看出是什么、什么时候出的。
 
 - **安全修复**：上传文件名净化（防路径遍历）、流式上传（防内存 DoS，`MAX_UPLOAD_MB=2048`/2GB）、限流覆盖 `uploads*`（分块 `PUT .../chunks/*` 不限流；`/api/session` 走票据校验、不限流）、水印位置大小写修复。
+- **审计加固（2026-11-23）**：打包文件名剥目录成分（SEC-01）、`/api/files/{token}` 独立限流 30/min/IP（SEC-02）、
+  转码并发闸 `TRANSCODE_CONCURRENCY=2` 满则 429 且回滚任务登记（SEC-03）、
+  `ALLOW_INSECURE_DOWNLOADS` 真正生效——没配 `DOWNLOAD_SECRET` 且开关为 0 时下载返回 503 并在启动日志明说（SEC-04）、
+  组合水印不再丢层（CODE-01）。报告见 [`docs/代码与安全审计_20261123.md`](docs/代码与安全审计_20261123.md)。
 - **OBS 图片处理**：调研结论——当前私有桶+预签名下不可直接用（详见 `docs/UPDATE_NOTES.md`）。
 - 详细说明见 [`docs/UPDATE_NOTES.md`](docs/UPDATE_NOTES.md)。

@@ -328,9 +328,10 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 | 机制 | 说明 |
 |------|------|
 | 访问令牌 | `X-Access-Token` 请求头验证（上传/转码/计划需要） |
-| 限流 | 滑动窗口；覆盖 `/api/uploads*`（分块 `PUT .../chunks/*` 不限流）、`/api/plans`、`/api/jobs`、`/api/transcode`；`/api/session` 走票据校验、不参与限流 |
+| 限流 | 滑动窗口，按 IP 分桶；`assets`（上传/媒体/图片）180/min、`plans` 12/min、`jobs` 6/min、`downloads`（`/api/files/{token}`）30/min。分块 `PUT .../chunks/*` 不限流；`/api/session` 走票据校验、不参与限流 |
+| 并发闸 | 同步媒体端点 `MEDIA_CONCURRENCY`（默认 2）；异步转码 `TRANSCODE_CONCURRENCY`（默认 2），名额满直接 429 + `Retry-After` 并回滚任务登记，不排队 |
 | 结果下载 | OBS **短时预签名** URL（默认 600s），过期后源文件与产物**自动删除** |
-| 计划下载 | HMAC 签名链接（`DOWNLOAD_TTL_SECONDS`） |
+| 计划下载 | HMAC 签名链接（`DOWNLOAD_TTL_SECONDS`）；未配 `DOWNLOAD_SECRET` 时按 `ALLOW_INSECURE_DOWNLOADS` 决定放行或 503 |
 | 上传安全 | 文件名净化（防路径遍历）、流式写入（防内存 DoS）、上限 2GB（MAX_UPLOAD_MB=2048） |
 | CSP 头 | Caddy 设置 Content-Security-Policy，限制资源来源 |
 
@@ -363,7 +364,11 @@ AUTO_DELETE_AFTER_EXPIRY=1
 # 访问控制
 ACCESS_TOKEN=<redacted>
 TRUST_PROXY_HEADERS=1
+RATE_LIMIT_PLANS_PER_MINUTE=12
 RATE_LIMIT_JOBS_PER_MINUTE=6
+RATE_LIMIT_DOWNLOADS_PER_MINUTE=30
+MEDIA_CONCURRENCY=2
+TRANSCODE_CONCURRENCY=2
 
 # OBS（华为云对象存储）
 OBS_BUCKET=video-transcode          # 旧桶(备份)

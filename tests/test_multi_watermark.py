@@ -23,7 +23,7 @@ import pytest
 
 from app import transcode_service as ts
 from app.config import settings
-from app.fallback import build_fallback_plan
+from app.fallback import _extract_watermarks, build_fallback_plan
 from app.models import MediaInfo
 from app.planner import MAX_WATERMARKS, normalize_plan
 
@@ -204,6 +204,75 @@ def test_bundle_filename_cannot_escape_tmp() -> None:
             from pathlib import Path as _P
             base = _P("C:/tmp/transcode_x/output")
             assert (base / name).resolve().parent == base.resolve(), (evil, name)
+
+
+# ── 组合水印不丢层（CODE-01）────────────────────────────────────────────────
+# 旧实现用 if/elif 串把样式做成互斥的：先命中的样式把另一份挤掉，
+# 于是"文字水印 + 隐形水印"只剩隐形、"文字 + 斜纹"只剩斜纹。
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected_styles"),
+    [
+        ("加文字水印和隐形水印", ["text", "invisible"]),
+        ("右下角加文字水印，再叠一层全屏斜纹", ["tiled", "text"]),
+        ("加隐形水印和图片水印 素材 upload_id=0123456789abcdef", ["image", "invisible"]),
+        ("四角都加文字水印，另外加隐形水印", ["text", "text", "text", "text", "invisible"]),
+    ],
+)
+def test_combined_prompt_keeps_every_named_style(
+    prompt: str, expected_styles: list[str]
+) -> None:
+    specs, _ = _extract_watermarks(prompt)
+    assert [s["style"] for s in specs] == expected_styles, specs
+
+
+def test_text_plus_invisible_recovers_text_layer() -> None:
+    """LLM 只返一份隐形水印时，规格里点名的文字水印不能被挤掉。"""
+    raw = {
+        "pipeline": [
+            {"tool": "video.inspect", "params": {}},
+            {"tool": "local.watermark", "title": "水印", "description": "",
+             "params": {"text": "不靠谱队", "position": "BottomRight", "style": "invisible"}},
+            {"tool": "local.report", "params": {}},
+        ]
+    }
+    plan = normalize_plan(raw, "加文字水印和隐形水印", image_media(), mode="local")
+    wms = _wms(plan)
+    assert [s.params["style"] for s in wms] == ["text", "invisible"], [s.params for s in wms]
+    # 文字层沿用 LLM 给的文案，位置沿用需求里的右下角
+    assert wms[0].params["position"] == "BottomRight"
+    assert wms[0].params["text"] == "不靠谱队"
+
+
+def test_image_layer_keeps_upload_id_and_full_opacity() -> None:
+    """"隐形 + 图片水印"同现时，图片层要带 upload_id 且不能继承隐形的 0.08 透明度。"""
+    specs, _ = _extract_watermarks("加隐形水印和图片水印 素材 upload_id=0123456789abcdef")
+    image_spec = next(s for s in specs if s["style"] == "image")
+    assert image_spec["image_upload_id"] == "0123456789abcdef", image_spec
+    assert image_spec["opacity"] == pytest.approx(1.0), image_spec
+
+
+def test_tiled_plus_image_keeps_both_visual_params() -> None:
+    """斜纹 + 图片水印：斜纹 0.35、图片 1.0，不能互相串味。"""
+    specs, _ = _extract_watermarks(
+        "加全屏斜纹水印，再叠一层图片水印 素材 upload_id=0123456789abcdef"
+    )
+    tiled = next(s for s in specs if s["style"] == "tiled")
+    image = next(s for s in specs if s["style"] == "image")
+    assert tiled["opacity"] == pytest.approx(0.35)
+    assert image["opacity"] == pytest.approx(1.0)
+    assert image["image_upload_id"] == "0123456789abcdef"
+    assert [s["style"] for s in specs] == ["tiled", "image"], specs
+
+
+def test_corner_prompt_does_not_add_extra_single_text() -> None:
+    """四角 + 隐形：四角已经覆盖了文字层，不能再多出一处右下角。"""
+    specs, _ = _extract_watermarks("四角都加文字水印，另外加隐形水印")
+    assert [s["style"] for s in specs] == ["text"] * 4 + ["invisible"], specs
+    assert [s["position"] for s in specs] == [
+        "TopLeft", "TopRight", "BottomLeft", "BottomRight", "BottomRight",
+    ]
 
 
 # ── 产物命名 ──────────────────────────────────────────────────────────────

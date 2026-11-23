@@ -15,6 +15,8 @@ os.environ["ALLOW_INSECURE_DOWNLOADS"] = "1"
 os.environ["RATE_LIMIT_PLANS_PER_MINUTE"] = "9999"
 os.environ["RATE_LIMIT_JOBS_PER_MINUTE"] = "9999"
 os.environ["RATE_LIMIT_UPLOADS_PER_MINUTE"] = "9999"
+# 下载桶是所有用例共享的 "testclient" 键，不放大就会在用例之间互相 429
+os.environ["RATE_LIMIT_DOWNLOADS_PER_MINUTE"] = "9999"
 os.environ["MAAS_API_KEY"] = ""
 os.environ["MAAS_BUKAOPU_KEY"] = ""
 os.environ["LLM_API_KEY"] = ""

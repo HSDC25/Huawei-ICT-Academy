@@ -40,6 +40,13 @@ class SlidingWindowLimiter:
                 self._hits.pop(oldest, None)
         return True, 0
 
+    def reset(self, key: str | None = None) -> None:
+        """清空计数；key 为空则全清。测试要一个确定的起点时用。"""
+        if key is None:
+            self._hits.clear()
+        else:
+            self._hits.pop(key, None)
+
 
 def _safe_compare(left: str, right: str) -> bool:
     """M-4: compare_digest 对非 ASCII 会抛 TypeError，统一编码并降级为 False。"""

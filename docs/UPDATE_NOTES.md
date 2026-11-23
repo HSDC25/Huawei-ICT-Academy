@@ -494,3 +494,43 @@ GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），�
 
 **测试**：新增 4 条（命名规则、非法字符清洗、无标题时的推断、中文路径下盲水印嵌入+提取）。
 全量 176 通过 / 5 跳过。
+
+## 21. 审计四项中危全部落地（2026-11-23）
+
+`docs/代码与安全审计_20261123.md` 里的 1 高 4 中，SEC-01 之后把剩下四项一起修了。
+每条都在报告对应小节末尾补了「修复」段，这里只讲结论和踩到的坑。
+
+**CODE-01 组合水印丢层（用户可见）**
+`_extract_watermarks` 原来是 `if/elif` 串，样式互斥：先命中的把另一份挤掉。
+"加文字水印和隐形水印"只剩隐形、"右下角加文字水印，再叠一层全屏斜纹"只剩斜纹。
+现在每种样式独立判定（新增 `has_text` / `has_image` 探针），句子里点名几种就出几份，
+顺序仍是「斜纹 → 四角/文字/图片 → 隐形」。
+**连带 bug**：图片水印的参数（`upload_id` / 文件名）原本只在 `elif style == "image"` 分支里
+提取，样式被隐形或斜纹占用时根本没捞到；而 `extra` 里躺着的是别人的 `opacity`，
+`{**extra}` 一展开，logo 就被压到 0.08 或 0.35。抽出 `_pick_image_params()` 只挑图片自己的键。
+
+**SEC-03 转码并发闸**
+新增 `TRANSCODE_CONCURRENCY`（默认 2）+ `_TRANSCODE_SEM`。`/api/transcode` 起线程前先占名额，
+满了直接 429 + `Retry-After: 20`，**不排队**——排队会让前端一直轮询一个永远不动的 `queued`。
+被拒时要把刚登记的 `_transcode_jobs[job_id]` 和 `_transcode_inflight[fingerprint]` 回滚掉，
+否则会留下幽灵任务。名额在 `_run_transcode_job` 的 `finally` 里还，失败路径也还。
+
+**SEC-02 下载限流**
+`/api/files/{token}` 是 GET，不经过中间件里只管 POST/PUT 的限流；每命中一次就要从 OBS
+完整拉一遍对象，票据按对象键复用又能反复用，等于给了条放大通道。加独立桶
+`downloads:<ip>`，默认 30/min，配置项 `RATE_LIMIT_DOWNLOADS_PER_MINUTE`。
+没做"同 ticket 并发去重"：`FileResponse` 的流式发送发生在 `return` 之后，
+去重锁得活到响应体发完，复杂度和收益不匹配。
+
+**SEC-04 不安全下载开关名不副实**
+`ALLOW_INSECURE_DOWNLOADS` 在文档里写"仅本地开发可置 1"，但代码里 `DOWNLOAD_SECRET` 为空时
+**无条件放行**，默认值 0 等于没作用。现在按开关分流：`=1` 放行 + 打一次警告，`=0` 抛 503
+（不是 403：链接没被伪造，是服务端没配好）。新增 `_report_download_config()` 在 lifespan
+启动时就打印结论，不用等用户点下载才发现漏配。
+
+**配置补充**：`.env.example` 补上 `MEDIA_CONCURRENCY` / `TRANSCODE_CONCURRENCY` 与四个
+`RATE_LIMIT_*` 的注释档位；`SlidingWindowLimiter` 加了 `reset(key=None)`，测试要确定起点时用。
+
+**测试**：新增 14 条（组合水印 8 条含参数化、转码闸 4 条、下载开关 2 条），
+改写 1 条（`test_ticket_works_without_download_secret` 拆成"开关关=503 / 开关开=200"两条）。
+全量 191 通过 / 5 跳过。

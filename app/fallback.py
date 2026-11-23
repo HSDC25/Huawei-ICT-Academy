@@ -235,6 +235,10 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
 
 _WM_STYLE_LABEL = {"text": "文字", "image": "图片", "tiled": "全屏斜纹", "invisible": "隐形"}
 _CORNER_MARKERS = ("四个角", "四个角落", "各个角", "每个角", "四角", "各角", "所有角")
+_IMAGE_MARKERS = ("图片水印", "logo 水印", "logo水印", "图片logo")
+# 只认明确点名的"文字水印"，不能把泛指的"加个水印"也算进来 ——
+# 泛指场景由下面的"其他样式都没命中"分支兜到文字水印，语义一致。
+_TEXT_MARKERS = ("文字水印", "文字 水印", "text watermark")
 
 
 def _wants_bundle(prompt: str) -> bool:
@@ -245,14 +249,41 @@ def _wants_bundle(prompt: str) -> bool:
     return any(kw in prompt for kw in ("打包", "压缩包", "压成一个包", "打包下载"))
 
 
+def _pick_image_params(lower: str, extra: dict) -> dict:
+    """捞出图片水印自己的参数，别把别的样式的视觉参数带进来。
+
+    `_extract_watermark` 的 style 优先级是「隐形 > 斜纹 > 图片 > 文字」，所以
+    句子里同时点名"斜纹 + 图片水印"或"隐形 + 图片水印"时，图片那一步根本没进
+    `elif style == "image"` 分支，`upload_id` / 文件名不会被提取，`extra` 里躺着
+    的反而是斜纹的 opacity=0.35 或隐形的 0.08 —— 直接展开会让 logo 淡到看不见。
+    """
+    if extra.get("image_upload_id"):
+        return {
+            "image_upload_id": extra["image_upload_id"],
+            "image_filename": extra.get("image_filename"),
+        }
+    picked: dict = {}
+    m = re.search(r"(?:upload_id|素材)[=:\s]*([0-9a-f]{16})", lower)
+    if m:
+        picked["image_upload_id"] = m.group(1)
+    m = re.search(r"([\w\-]+\.(?:png|jpe?g|webp))", lower)
+    if m:
+        picked["image_filename"] = m.group(1)
+    return picked
+
+
 def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
-    """把水印需求拆成多份（全屏斜纹 / 四角 / 隐形可以同时存在）。
+    """把水印需求拆成多份（全屏斜纹 / 四角 / 文字 / 图片 / 隐形可以同时存在）。
 
     返回 (specs, warnings)。specs 每项是一份独立的水印参数，顺序按
-    「先全屏斜纹 → 再四角 → 最后隐形」排列：隐形水印要嵌在已经叠过可见
-    水印的图上，这样用户说的"依次叠加"和实际执行顺序一致。
+    「先全屏斜纹 → 再四角/文字/图片 → 最后隐形」排列：隐形水印要嵌在已经叠过
+    可见水印的图上，这样用户说的"依次叠加"和实际执行顺序一致。
 
     旧实现只返回一份（斜纹/隐形互斥），"四个角各来一份"会被压成右下角一处。
+
+    CODE-01 修复：旧实现用 `elif` 串把样式做成互斥的 —— 先命中的样式会把另一份
+    挤掉，"加文字水印和隐形水印"只剩隐形、"右下角加文字水印，再叠一层全屏斜纹"
+    只剩斜纹。现在每种样式各自独立判定，句子里点名几种就出几份。
     """
     text, position, style, extra, warning = _extract_watermark(prompt)
     if not text:
@@ -263,7 +294,10 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
     has_tiled = any(kw in prompt for kw in ("全屏斜纹", "斜纹")) or "tiled" in lower
     has_invisible = any(kw in prompt for kw in ("隐形水印", "不可见水印", "暗水印"))
     has_corners = any(kw in prompt for kw in _CORNER_MARKERS)
-    has_image = style == "image"
+    has_image = (
+        style == "image" or any(kw in prompt for kw in _IMAGE_MARKERS) or "image watermark" in lower
+    )
+    has_text = any(kw in lower for kw in _TEXT_MARKERS)
 
     specs: list[dict] = []
     if has_tiled:
@@ -282,8 +316,18 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
     if has_corners:
         for corner in ("TopLeft", "TopRight", "BottomLeft", "BottomRight"):
             specs.append({"text": text, "position": corner, "style": "text", "opacity": 1.0})
-    elif has_image:
-        specs.append({"text": text, "position": position, "style": "image", **extra})
+    else:
+        # 四角优先于单点文字：用户说"四个角各来一份"时不该再多出一处右下角。
+        if has_text or not (has_tiled or has_image or has_invisible):
+            specs.append({"text": text, "position": position, "style": "text", "opacity": 1.0})
+        if has_image:
+            specs.append({
+                **_pick_image_params(lower, extra),
+                "text": text,
+                "position": position,
+                "style": "image",
+                "opacity": 1.0,
+            })
     if has_invisible:
         specs.append({"text": text, "position": position, "style": "invisible", "opacity": 0.08})
     if not specs:
