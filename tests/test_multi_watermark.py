@@ -333,7 +333,7 @@ def still_png(tmp_path: Path) -> Path:
     out = tmp_path / "solo.png"
     subprocess.run(
         [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i",
-         "testsrc2=size=320x180:rate=1:duration=1", "-frames:v", "1", str(out)],
+         "testsrc2=size=640x360:rate=1:duration=1", "-frames:v", "1", str(out)],
         check=True,
     )
     return out
