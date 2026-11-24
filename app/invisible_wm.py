@@ -11,6 +11,14 @@ opacity ≥ 3% 才会留下 2 个灰阶的差，而规则条纹此时已经能�
 再逆变换回去。改动散布成细微噪点（平均 ~3 个灰阶、无规则条纹），肉眼不可辨，
 但知道算法与口令就能完整提取；重量化后仍能存活（实测 JPEG q70 可提取）。
 
+只嵌亮度
+--------
+库的 embed() 对 Y/U/V 三个通道都嵌。色度分辨率低，平坦色块上一点扰动就是肉眼
+可见的彩色斑块 —— 用户反馈"隐形水印把背景弄花了"（2026-11-24）。现在 embed()
+之后把色度换回原图，只保留嵌入后的 Y：最大像素差 16 → 6、平均差 2.3 → 1.4，
+PNG 往返与 JPEG q70 仍能完整提取（提取端对 3 通道 × 全部重复块求平均，
+U/V 的随机响应被平均掉，Y 的信号留下）。
+
 载荷与口令
 ----------
 - 载荷：≤10 字节的 UTF-8 文案（中文约 3 个字；默认取水印文案，没有则用 "yanlian"）
@@ -21,7 +29,7 @@ opacity ≥ 3% 才会留下 2 个灰阶的差，而规则条纹此时已经能�
 限制
 ----
 - 仅 8-bit 图片。16-bit / HDR 源不处理（降位深得不偿失，返回错误让上层提示）。
-- 小图（< 640×360）能嵌入、PNG 往返正常，但被 JPEG 重压缩后可能取不回。
+- 小图（< 1600×900）能嵌入、PNG 往返正常，但被 JPEG 重压缩后可能取不回。
 - 视频不做：逐帧 DWT 在无 GPU 的 8 核机器上太慢，H.264 量化也会削弱系数。
 """
 from __future__ import annotations
@@ -51,10 +59,12 @@ CRC_INDEX = MAX_PAYLOAD_BYTES - 2
 # 靠巧合出现的概率足够低）
 TRUST_PREFIX_BYTES = 4
 
-# 小图能嵌进去、但扛不住重压缩：320x180 实测 PNG 往返正常，一旦过一遍 JPEG
-# 就开始错位（bits 被量化抹掉）；640x360 以上 q:v 8 仍能完整取回。
-# 这里只在低于阈值时给个提示，不阻止——用户仍拿到"无损保存可提取"的产物。
-MIN_ROBUST_PIXELS = 230_400  # 640×360
+# 小图能嵌进去、但扛不住重压缩：只嵌亮度之后投票数从"3 通道×重复块"降到
+# "1 通道×重复块"，实测 640×360 与 1280×720 过 JPEG q70 都取不回来，
+# 1600×900 起 q80/q70/q60 全部通过（testsrc2 为最坏的合成图，真实照片余量更大；
+# 4096² 实测 q60 仍 verified）。这里只在低于阈值时给个提示，不阻止 ——
+# 用户仍拿到"无损保存可提取"的产物。
+MIN_ROBUST_PIXELS = 1_440_000  # 1600×900
 
 
 @contextlib.contextmanager
@@ -210,6 +220,37 @@ def _read_bgr(path: Path) -> tuple[np.ndarray, np.ndarray | None] | tuple[None, 
     return raw, None
 
 
+def _quantize(embedded: np.ndarray) -> np.ndarray:
+    """库返回 float32（已 clip 到 0..255），落盘前显式四舍五入成 uint8。
+
+    直接 imencode 一个 float32 数组会走 "fallbacked to CV_8U" 的隐式截断，
+    少 0.5 个灰阶的取整误差，在平坦区能看出来是一条条淡痕。
+    """
+    return np.rint(np.clip(embedded, 0.0, 255.0)).astype(np.uint8)
+
+
+def _keep_luma(embedded: np.ndarray, orig_bgr: np.ndarray) -> np.ndarray:
+    """只保留嵌入后的亮度，色度回填原图。
+
+    blind-watermark 的 embed() 对 Y/U/V **三个通道都做** DWT-DCT 嵌入。色度通道
+    分辨率低、平坦色块上一点扰动就会变成肉眼可见的彩色斑块 —— 用户在纯色背景上
+    看到"隐形水印把背景弄花了"就是这个原因（2026-11-24）。
+
+    实现上**不能**走 "BGR→YUV→换成原图 UV→YUV→BGR"：cv2 的 8-bit 色度是
+    带偏移量（128）的整数存储，饱和色（纯红/纯蓝）在来回转换里会被裁掉几十个
+    灰阶 —— 实测 testsrc2 上 PSNR 从 39.6 dB 掉到 26.9 dB，比不加还糟。
+
+    这里的做法是"亮度差等量加到三通道"：delta = Y(嵌入) - Y(原图)，然后
+    `原图 + delta`。三通道同加一个量 ⇒ 通道间差值（也就是色度）完全不变，
+    只有亮度被按嵌入结果改写；delta 本身只有几个灰阶，最大像素差从 16 降到 6。
+    """
+    y_weights = np.array([0.114, 0.587, 0.299], dtype=np.float32)  # BGR 顺序
+    y_emb = np.clip(embedded, 0.0, 255.0).astype(np.float32) @ y_weights
+    orig = orig_bgr.astype(np.float32)
+    delta = y_emb - (orig @ y_weights)
+    return np.rint(np.clip(orig + delta[:, :, None], 0.0, 255.0)).astype(np.uint8)
+
+
 def embed(src: Path, out: Path, payload: str = "") -> dict:
     """把 payload 嵌进 src，写到 out（保持原始尺寸与扩展名）。"""
     requested = (payload or "").strip() or "yanlian"
@@ -232,6 +273,7 @@ def embed(src: Path, out: Path, payload: str = "") -> dict:
             bwm.read_img(str(tmp))
             bwm.read_wm(_to_bits(_encode_payload(text)), mode="bit")
             embedded = bwm.embed()  # 不落盘，只拿数组
+        embedded = _keep_luma(embedded, bgr)
         if alpha is not None and embedded.ndim == 3 and embedded.shape[2] == 3 and out.suffix.lower() != ".jpg":
             # 贴回 alpha（PNG/WebP 才需要；JPEG 没有 alpha 通道）
             embedded = np.dstack([embedded, alpha])
@@ -256,16 +298,61 @@ def embed(src: Path, out: Path, payload: str = "") -> dict:
         tmp.unlink(missing_ok=True)
 
 
+def _extract_luma_only(img_bgr: np.ndarray) -> list[int]:
+    """只从 Y 通道投票，返回 0/1 位串。
+
+    库的 `extract()` 对 3 个通道 × 全部重复块求平均。现在的产物只有 Y 被嵌入，
+    U/V 是原图的响应（等于噪声）——把它们一起平均会把有效分离度稀释到约 1/3，
+    640×360 过一遍 JPEG q70 就取不回来了（实测）。
+
+    这里走库的同一套内部流程，只是把 `extract_raw()` 的三行结果**只留 Y 那一行**
+    再交给 `extract_avg()` 平均：分块索引、口令打乱、kmeans 二值化全部沿用原库，
+    所以老产物（三通道全嵌）从 Y 里同样读得回来，不存在历史不兼容。
+
+    `extract_raw` / `extract_avg` / `extract_decrypt` 是 0.4.x 的稳定实现，调用方
+    仍需兜住异常：升级到不兼容版本时 `extract()` 会回落到库的公开 `extract()`。
+    """
+    from blind_watermark import bwm_core as _core_mod
+
+    bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
+    core = bwm.bwm_core
+    # 两个 wm_size 都要设：core 的那个给 extract_avg 用，WaterMark 的那个给
+    # extract_decrypt 用（后者是独立字段，`extract()` 里也是各设一次）。
+    # 只设 core 的会得到 "shape (96,) could not be broadcast to shape (0,)"。
+    bwm.wm_size = MAX_PAYLOAD_BYTES * 8
+    core.wm_size = MAX_PAYLOAD_BYTES * 8
+    block_bit = core.extract_raw(img=img_bgr)  # (3, block_num)
+    wm_avg = core.extract_avg(block_bit[:1, :])  # 只用 Y 行
+    wm = _core_mod.one_dim_kmeans(wm_avg)  # 与库 str 分支一致的二值化
+    wm = bwm.extract_decrypt(wm_avg=wm)
+    return [int(v) for v in np.array(wm).ravel()]
+
+
 def extract(path: Path) -> dict:
     """从整幅图里读回载荷（定长 12 字节）。
 
     无水印的图也能"读"出 12 字节噪声——用返回的 `verified`（CRC8 是否对得上）
     判别，别只看 payload 非空。
     """
+    bits: list[int] | None = None
     try:
-        bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
-        with _unicode_safe_cv2():
-            bits = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
+        raw_img = _read_raw(path)
+        if raw_img is not None:
+            if raw_img.ndim == 3 and raw_img.shape[2] == 4:
+                raw_img = raw_img[:, :, :3]
+            if raw_img.ndim == 2:
+                raw_img = cv2.cvtColor(raw_img, cv2.COLOR_GRAY2BGR)
+            if raw_img.dtype == np.uint8:
+                bits = _extract_luma_only(np.ascontiguousarray(raw_img))
+    except Exception as exc:  # noqa: BLE001 - 内部实现变动时静默回落
+        print(f"[Watermark] luma-only extract failed, fallback to lib: {exc!r}")
+        bits = None
+    try:
+        if bits is None:
+            bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
+            with _unicode_safe_cv2():
+                bits = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
+                bits = [int(v) for v in np.array(bits).ravel()]
         raw = _to_bytes(bits, MAX_PAYLOAD_BYTES)
         decoded = _decode_payload(raw)
         return {"ok": True, "payload": decoded["payload"],

@@ -798,7 +798,7 @@ def _build_transcode_args(
     # （invisible 不再走这里：图片走盲水印，视频跳过，压根没有 tile。）
     if _style == "tiled" and watermark_path:
         # 强度只在这里乘一次（tile 是不透明遮罩）
-        opacity = wm_opacity if 0 < wm_opacity <= 1 else 0.12
+        opacity = wm_opacity if 0 < wm_opacity <= 1 else 0.20
         _pre = f"[0:v]{_tonemap}[vtm];" if _tonemap else ""
         _src = "[vtm]" if _tonemap else "[0:v]"
         overlay = (
@@ -1014,11 +1014,17 @@ def _create_pattern_tile(
     alpha: int = 255,
     width: int = 0,
     height: int = 0,
+    text: str = "",
+    font_size: int = 0,
 ) -> None:
     """生成可平铺的水印图案（PNG/RGBA）。
 
-    style=tiled     —— 全屏斜纹，较明显的低对比斜线
+    style=tiled     —— 全屏斜纹：**斜排重复文字** + 更淡的同角度细斜线
     style=invisible —— 弱可见水印，细密斜线（叠加时取低 opacity）
+
+    为什么斜纹必须带字：旧实现只画线不画字，用户看到的第一反应是"全屏斜纹
+    还真的是全屏斜纹啊，字都没有？"—— 只有规律条纹，既不像水印也不说明归属。
+    现在文字按 angle 旋转后平铺，线条退到 80/255 当底纹。
 
     产物是**不透明遮罩**：线 alpha 恒为 255，`alpha` 参数仅为兼容旧调用保留。
     可见强度由叠加方的 colorchannelmixer=aa=<opacity> 决定，且只乘一次 —— 乘两次
@@ -1067,10 +1073,15 @@ def _create_pattern_tile(
     # 又乘一次 opacity，实际强度 = 20/255 × 0.08 ≈ 0.63%：在纯色块上 0.08 个灰阶
     # 会被整数舍入抹掉，实测"加与不加一个像素都没变"，水印等于没加（2026-11-21）。
     a_hi = 255
-    # geq 四通道：r/g/b 常量，a 用 mod(phase,spacing) < line_w 判定斜线
+    # 斜纹铺底时压到 80/255：文字才是主体，线条只负责"斜纹"这个视觉印象
+    line_alpha = 80 if (style == "tiled" and str(text or "").strip()) else a_hi
+    # geq 四通道：r/g/b 跟着 a 一起归零。只写 a 而 r/g/b 恒为 255 时，overlay
+    # 的 straight alpha 会把"透明但有颜色"的像素掺进来（实测整幅泛白）。
+    # 逗号必须转义成 `\,`，否则会被当成 filtergraph 的滤镜分隔符。
+    cond = f"lt(mod({phase}\\,{spacing})\\,{line_w})"
     ge = (
-        f"geq=r={r}:g={g}:b={b}:"
-        f"a='if(lt(mod({phase}\\,{spacing})\\,{line_w})\\,{a_hi}\\,0)'"
+        f"geq=r='if({cond}\\,{r}\\,0)':g='if({cond}\\,{g}\\,0)':b='if({cond}\\,{b}\\,0)':"
+        f"a='if({cond}\\,{line_alpha}\\,0)'"
     )
     args = [
         "-f", "lavfi", "-i", f"color=c=black@{0}:s={tile_w}x{tile_h}:d=0.04,format=rgba",
@@ -1080,6 +1091,101 @@ def _create_pattern_tile(
     ok, msg = _run_ffmpeg(args, timeout=30)
     if not ok:
         print(f"[Watermark] pattern tile generate failed: {msg[:300]}")
+        return
+
+    if style == "tiled" and str(text or "").strip() and width > 0 and height > 0:
+        # 第二层：斜排重复文字；与斜线层按原位置合成，最终仍是一张遮罩
+        words = output_path.with_name(output_path.stem + "_words.png")
+        _create_tiled_text_layer(
+            words, width, height, text, angle_deg, color, font_size
+        )
+        if words.exists():
+            merged = output_path.with_name(output_path.stem + "_merged.png")
+            ok, msg = _run_ffmpeg(
+                [
+                    "-i", str(output_path), "-i", str(words),
+                    "-filter_complex", "[0][1]overlay=0:0:format=auto",
+                    "-frames:v", "1", "-y", str(merged),
+                ],
+                timeout=60,
+            )
+            if ok and merged.exists():
+                merged.replace(output_path)
+            else:
+                print(f"[Watermark] tiled text merge failed: {msg[:300]}")
+            merged.unlink(missing_ok=True)
+            words.unlink(missing_ok=True)
+
+
+def _create_tiled_text_layer(
+    output_path: Path,
+    width: int,
+    height: int,
+    text: str,
+    angle_deg: float,
+    color: str = "0xFFFFFF",
+    font_size: int = 0,
+) -> None:
+    """斜排重复文字层（PNG/RGBA），作为"全屏斜纹"的主体。
+
+    做法是 **drawtext → rotate → loop → tile → crop**：
+    先把文案画进一个单元格，整格按 `-angle` 旋转，再复制成 cols×rows 的网格，
+    最后裁到画面尺寸。相比"逐条 drawtext 手算坐标"，网格间距天然均匀，
+    也不用担心文案长度变化时坐标算错。
+
+    关键坑（实测）：`rotate` 的 `ow=rotw(iw)` 是**错的** —— `rotw()` 的参数是
+    角度，不是宽度。写成 `rotw(iw)` 会得到一张 275×455 的怪图，后续 tile/crop
+    直接报 "Invalid too big or non positive size"。必须 `ow=rotw(<弧度>)`。
+    """
+    import math
+
+    fontfile = _resolve_cjk_font()
+    if not fontfile:
+        print("[Watermark] no CJK font, skip tiled text layer")
+        return
+    try:
+        cval = int(str(color).replace("0x", "").replace("#", ""), 16)
+        _r, _g, _b = (cval >> 16) & 0xFF, (cval >> 8) & 0xFF, cval & 0xFF
+    except (ValueError, TypeError):
+        pass  # 颜色非法时沿用传入的 color 串，drawtext 会自行回落到默认值
+
+    fs = int(font_size) if font_size and font_size > 0 else max(
+        24, round(min(width, height) * 0.024)
+    )
+    # 单元格：一行文案 + 上下留白。宽度按字符数估（中文等宽），宁可宽一点，
+    # 免得长文案被 x=(w-text_w)/2 的负偏移裁掉两端。
+    cell_w = int(fs * (len(text) * 1.10 + 2.2))
+    cell_h = int(fs * 2.0)
+    rad = math.radians(-float(angle_deg))
+    rot_w = int(abs(cell_w * math.cos(rad)) + abs(cell_h * math.sin(rad))) + 2
+    rot_h = int(abs(cell_w * math.sin(rad)) + abs(cell_h * math.cos(rad))) + 2
+    cols = max(1, math.ceil(width / rot_w))
+    rows = max(1, math.ceil(height / rot_h))
+
+    text_file = output_path.with_suffix(".txt")
+    text_file.write_text(text, encoding="utf-8")
+    drawtext = (
+        f"drawtext=textfile='{_ffmpeg_filter_path(text_file)}'"
+        f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
+        f":fontcolor={color}:fontsize={fs}"
+        f":borderw={max(2, fs // 40)}:bordercolor=black@0.45"
+        f":x=(w-text_w)/2:y=(h-text_h)/2"
+    )
+    vf = (
+        f"{drawtext},format=rgba,"
+        f"rotate={rad:.6f}:ow=rotw({rad:.6f}):oh=roth({rad:.6f}):c=black@0,"
+        f"loop=loop={cols * rows - 1}:size=1:start=0,"
+        f"tile={cols}x{rows}:padding=0:margin=0,"
+        f"crop={width}:{height},format=rgba"
+    )
+    args = [
+        "-f", "lavfi", "-i", f"color=c=black@0.0:s={cell_w}x{cell_h}:d=0.04,format=rgba",
+        "-vf", vf, "-frames:v", "1", "-y", str(output_path),
+    ]
+    ok, msg = _run_ffmpeg(args, timeout=60)
+    text_file.unlink(missing_ok=True)
+    if not ok:
+        print(f"[Watermark] tiled text layer failed: {msg[:300]}")
 
 
 def _create_watermark_png(
@@ -1158,8 +1264,9 @@ def watermark_image(
     vf = ""
     if watermark_path is not None and watermark_path.exists():
         if wm_style in ("tiled", "invisible"):
-            # 同上：tile 是不透明遮罩，强度只在这里乘一次
-            op = opacity if 0 < opacity <= 1 else (0.12 if wm_style == "tiled" else 0.04)
+            # 同上：tile 是不透明遮罩，强度只在这里乘一次。
+            # tiled 默认 0.20：斜排文字是主体，0.12 时在浅色背景上几乎读不出字。
+            op = opacity if 0 < opacity <= 1 else (0.20 if wm_style == "tiled" else 0.04)
             graph = (
                 f"[0:v]format={work_fmt}[base];"
                 f"[1:v]format={work_fmt},colorchannelmixer=aa={op:.4f}[wm];"
@@ -1484,8 +1591,9 @@ def _prepare_watermark_asset(
         angle = float(params.get("angle", 45) or 45)
         color = str(params.get("color", "0xFFFFFF") or "0xFFFFFF")
         path = tmp / f"{tag}_tiled.png"
+        # 文案跟着走：斜纹必须是"斜排文字 + 底纹线"，只有线不叫水印
         _create_pattern_tile(path, style=style, angle_deg=angle, spacing=spacing,
-                             color=color, width=width, height=height)
+                             color=color, width=width, height=height, text=text)
         if not path.exists():
             path = None
     elif "scroll" in position.lower():
@@ -2385,15 +2493,21 @@ def transcode(
             bundle_params = bundle_step.get("params", {}) or {}
             want = set(bundle_params.get("include") or ["output", "report"])
             # 与主产物同名（只是扩展名不同）：图片 + 报告都在这一个包里。
-            # 兜底再剥一次目录成分：计划虽已净化，落盘前不接受任何 ".." 成分
-            # （否则 tmp/output/../../x.zip 会逃出临时目录）。
-            bundle_zip_name = Path(str(bundle_params.get("filename") or f"{stem}.zip")).name.strip(" .")
-            if not bundle_zip_name:
-                bundle_zip_name = f"{stem}.zip"
-            if not bundle_zip_name.lower().endswith(".zip"):
-                bundle_zip_name += ".zip"
+            # 包名统一跟主产物同名（中文标题 + 时间戳）。计划里的 filename 来自 LLM，
+            # 经常是源文件名派生（`BEADS_PLAIN_watermarked.zip`），与「中文名 + 时间戳」
+            # 的产物口径冲突 —— 用户看到下载目录里一半中文一半英文。
+            bundle_zip_name = f"{stem}.zip"
             bundle_zip_path = tmp / "output" / bundle_zip_name
             report_payload["bundle"] = {"filename": bundle_zip_name}
+            # 报告里也要列这个 zip：旧实现只写 bundle.filename，artifacts 里没有
+            # bundle 项 —— 用户拿到压缩包再翻报告，会以为"报告说打了包但没有"。
+            # 顺序上这里必须赶在 report_path.write_text() 之前（zip 里装的是这份报告）。
+            report_payload.setdefault("artifacts", []).append({
+                "kind": "bundle",
+                "filename": bundle_zip_name,
+                "size_mb": None,
+                "obs_key": "",
+            })
         report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
         if bundle_zip_path is not None:

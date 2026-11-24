@@ -73,8 +73,10 @@ def build_execution(plan: AgentPlan, media: MediaInfo, config: Settings) -> Exec
         int(step.params.get("count", 0)) for step in plan.pipeline if step.tool == "mpc.thumbnail"
     )
 
-    stem = Path(media.filename).stem or "yanlian-demo"
-    output_filename = f"{stem}_yanlian.mp4"
+    # 模拟执行的输出名不带品牌拼写：旧值是 `{stem}_yanlian.mp4`，在页面上会被当成
+    # 真实产物名，和「中文名 + 时间戳」的命名口径打架（用户追问过"为什么还是 yanlian"）。
+    stem = Path(media.filename).stem or "demo"
+    output_filename = f"{stem}_演示.mp4"
 
     return ExecutionResult(
         mode="simulation",

@@ -303,10 +303,12 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
             "text": text,
             "position": "Center",
             "style": "tiled",
-            # 斜纹的对比度固定 0.35：不能沿用 _extract_watermark 的 extra，
+            # 斜纹的对比度固定 0.22：不能沿用 _extract_watermark 的 extra，
             # 那里 style 优先级是「隐形 > 斜纹」，两者同时出现时 extra["opacity"]
             # 会是隐形的 0.08，斜纹被压到几乎看不见。
-            "opacity": 0.35,
+            # 0.35 → 0.22：斜纹现在带斜排文字（主体），线条只铺到 80/255 当底纹，
+            # 文字在 0.22 已经清楚，再高就把画面压成灰片。
+            "opacity": 0.22,
             "angle": extra.get("angle", 45) if style == "tiled" else 45,
             "spacing": extra.get("spacing", 24) if style == "tiled" else 24,
             "color": extra.get("color", "0xFFFFFF") if style == "tiled" else "0xFFFFFF",

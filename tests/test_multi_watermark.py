@@ -84,7 +84,7 @@ def test_fallback_splits_six_watermarks_for_image() -> None:
         "Center", "TopLeft", "TopRight", "BottomLeft", "BottomRight", "BottomRight",
     ]
     # 斜纹可见、隐形不可见，两者不能互相覆盖透明度
-    assert wms[0].params["opacity"] == pytest.approx(0.35)
+    assert wms[0].params["opacity"] == pytest.approx(0.22)
     assert wms[-1].params["opacity"] == pytest.approx(0.08)
 
 
@@ -254,13 +254,13 @@ def test_image_layer_keeps_upload_id_and_full_opacity() -> None:
 
 
 def test_tiled_plus_image_keeps_both_visual_params() -> None:
-    """斜纹 + 图片水印：斜纹 0.35、图片 1.0，不能互相串味。"""
+    """斜纹 + 图片水印：斜纹 0.22、图片 1.0，不能互相串味。"""
     specs, _ = _extract_watermarks(
         "加全屏斜纹水印，再叠一层图片水印 素材 upload_id=0123456789abcdef"
     )
     tiled = next(s for s in specs if s["style"] == "tiled")
     image = next(s for s in specs if s["style"] == "image")
-    assert tiled["opacity"] == pytest.approx(0.35)
+    assert tiled["opacity"] == pytest.approx(0.22)
     assert image["opacity"] == pytest.approx(1.0)
     assert image["image_upload_id"] == "0123456789abcdef"
     assert [s["style"] for s in specs] == ["tiled", "image"], specs

@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -65,6 +66,7 @@ from .security import (
 )
 from .store import UploadStore
 from .transcode_service import (
+    _artifact_stem,
     build_gif,
     clip_video,
     extract_gif_frames,
@@ -1238,6 +1240,24 @@ async def create_local_plan(
     return response
 
 
+def _plan_json_headers(title: str, plan_id: str) -> dict[str, str]:
+    """计划清单 JSON 的下载名：中文计划标题 + 时间戳 +「计划」（2026-11-24）。
+
+    旧实现固定 `yanlian-local-plan-<id>.json`，和产物「中文名 + 时间戳」的口径不一致，
+    用户下载目录里一半中文一半英文（他还以为是拼音/品牌名）。
+
+    HTTP 头只能放 latin-1，中文必须按 RFC 5987 走 `filename*=UTF-8''…`；
+    同时保留一个 ASCII 的 `filename` 兜老旧客户端（它会优先用带星号的那个）。
+    """
+    name = f"{_artifact_stem([], title, '')}_计划.json"
+    return {
+        "Content-Disposition": (
+            f'attachment; filename="plan-{plan_id}.json"; '
+            f"filename*=UTF-8''{quote(name, safe='')}"
+        )
+    }
+
+
 @app.get("/api/plans/{plan_id}/plan")
 async def download_local_plan(plan_id: str, request: Request) -> Response:
     _require_download(request)
@@ -1248,9 +1268,7 @@ async def download_local_plan(plan_id: str, request: Request) -> Response:
     return Response(
         content=content,
         media_type="application/json; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="yanlian-local-plan-{plan_id}.json"'
-        },
+        headers=_plan_json_headers(getattr(plan, "title", ""), plan_id),
     )
 
 
@@ -1588,9 +1606,7 @@ async def download_plan(job_id: str, request: Request) -> Response:
     return Response(
         content=content,
         media_type="application/json; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="yanlian-plan-{job_id}.json"',
-        },
+        headers=_plan_json_headers(getattr(getattr(job, "plan", None), "title", ""), job_id),
     )
 
 

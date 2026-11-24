@@ -172,21 +172,24 @@ def test_invisible_watermark_covers_full_frame_but_stays_invisible(
 def test_invisible_watermark_survives_roundtrip(tmp_path: Path) -> None:
     """嵌入 → 提取必须还原原字符串（PNG 无损 / 重压缩 JPEG 各来一遍）。
 
-    重压缩这一段必须用 ≥640×360 的图：小图 bits 太少，过一遍 JPEG 就开始错位。
+    重压缩这一段必须用 ≥1600×900 的图：现在只嵌亮度通道（色度回填原图），
+    投票数从"3 通道 × 重复块"降到"1 通道 × 重复块"，小图重复次数不够，
+    过一遍 JPEG q70 就取不回来了（实测 640×360 / 1280×720 均失败，
+    1600×900 起 q80/q70/q60 全部通过）。
     """
     payload = "yanlian"
     src = tmp_path / "src.png"
     subprocess.run(
         [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
-         "-i", "testsrc2=size=640x360:rate=1:duration=1", "-frames:v", "1", str(src)],
+         "-i", "testsrc2=size=1600x900:rate=1:duration=1", "-frames:v", "1", str(src)],
         check=True,
     )
 
     lossless = tmp_path / "src_wm.png"
     info = watermark_image(src, lossless, text=payload, style="invisible",
-                           width=640, height=360, pix_fmt="rgb24")
+                           width=1600, height=900, pix_fmt="rgb24")
     assert "error" not in info, info
-    assert not info.get("warnings"), info  # 640×360 已达到可抗重压缩的下限
+    assert not info.get("warnings"), info  # 1600×900 已达到可抗重压缩的下限
     got = invisible_wm.extract(lossless)
     assert got.get("ok"), got
     assert got["verified"] is True, got

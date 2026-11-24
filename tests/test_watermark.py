@@ -49,7 +49,7 @@ def test_tiled_watermark_params() -> None:
     step = _wm_step("叠加全屏斜纹水印")
     assert step is not None
     assert step.params["style"] == "tiled"
-    assert step.params["opacity"] == 0.35
+    assert step.params["opacity"] == 0.22
     assert step.params["angle"] == 45
     assert step.params["spacing"] == 24
 
