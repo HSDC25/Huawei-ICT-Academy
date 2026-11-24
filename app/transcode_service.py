@@ -24,7 +24,6 @@ from .obs import (
     download_from_obs,
     obs_key,
     schedule_delete,
-    sign_url,
     sign_url_autodelete,
     upload_to_obs,
 )
@@ -206,8 +205,13 @@ def _run_ffmpeg_progress(
     )
     tail: list[str] = []
     try:
-        assert proc.stderr is not None
-        for line in proc.stderr:
+        # 显式判定而非 assert：`python -O` 会把 assert 整条删掉，
+        # 那时 proc.stderr 为 None 会在下面的 for 里抛 TypeError（审计 CODE-05）。
+        stderr = proc.stderr
+        if stderr is None:
+            proc.kill()
+            return False, "ffmpeg 未提供 stderr 管道，无法解析进度"
+        for line in stderr:
             tail.append(line)
             if len(tail) > 80:
                 tail.pop(0)
@@ -599,7 +603,6 @@ def _detect_hdr(stream: dict[str, Any]) -> dict[str, Any]:
     ct = str(stream.get("color_transfer", "")).lower()
     cs = str(stream.get("color_space", "")).lower()
 
-    pix = str(stream.get("pix_fmt", "")).lower()
     side = stream.get("side_data_list") or []
     dolby_vision = any("DOVI" in str((item or {}).get("side_data_type", "")) for item in side if isinstance(item, dict))
     is_hdr = ct in HDR_TRANSFERS or cp in HDR_PRIMARIES or dolby_vision
@@ -837,7 +840,7 @@ def _build_transcode_args(
         scroll_speed = max(80, width // 6)
         # y 位置：CenterScroll → 垂直居中，普通 Scroll → 底部
         _is_center_scroll = "center" in _wpos
-        y_expr = f"(H-text_h)/2" if _is_center_scroll else f"H-text_h-{margin}"
+        y_expr = "(H-text_h)/2" if _is_center_scroll else f"H-text_h-{margin}"
         # 滚动方向：ltr = 从左到右，rtl = 从右到左
         _scroll_dir = str(wm_extra.get("scroll_dir", "rtl") or "rtl")
         if _scroll_dir == "ltr":
@@ -983,6 +986,25 @@ def _ffmpeg_filter_path(path: str | Path) -> str:
     return text.replace(":", "\\:")
 
 
+def _tiled_geometry(
+    width: int, height: int, spacing: int, style: str = "tiled"
+) -> tuple[int, int]:
+    """按画面尺寸等比换算斜纹的线距与线宽，返回 (spacing, line_w)。
+
+    线距固定 24 px 时，1080p 上是 80 条清晰的斜线，到 4096² 就变成 170 条 3 px
+    细线：缩略图上一平均只剩一层淡淡的灰，用户看到的第一反应是"斜纹根本没加上"
+    （2026-11-23 实测 4096×4096 像素画，报告里 watermark_count=6 但肉眼看不出斜纹）。
+
+    以 1080p 为基准等比放大，保证不同分辨率下"看上去的密度"一致；小图不缩小
+    （scale 下限 1.0），否则 320 px 缩略图上的线会细到 1 px 以下而消失。
+    """
+    base_w = 3 if style == "tiled" else 2
+    if width <= 0 or height <= 0:
+        return max(4, int(spacing)), base_w
+    scale = max(1.0, min(int(width), int(height)) / 1080)
+    return max(4, int(round(spacing * scale))), max(1, int(round(base_w * scale)))
+
+
 def _create_pattern_tile(
     output_path: Path,
     style: str = "tiled",
@@ -1037,7 +1059,7 @@ def _create_pattern_tile(
     else:
         # 未给画面尺寸时退回小 tile（仅用于需要平铺的旧调用）
         tile_w = tile_h = max(32, int(spacing) * 4)
-    line_w = 3 if style == "tiled" else 2
+    spacing, line_w = _tiled_geometry(width, height, spacing, style)
     # 这个 PNG 只当"遮罩"用：线完全不透明，真实可见强度由叠加时的
     # colorchannelmixer=aa=<opacity> 决定，只乘一次。
     #
@@ -1117,7 +1139,6 @@ def watermark_image(
     ext = out.suffix.lower()
     wpos = str(position or "").lower().replace("-", "")
     wm_style = str(style or "text").lower()
-    wm_extra = extra or {}
     out.parent.mkdir(parents=True, exist_ok=True)
 
     # 隐形水印走 DWT-DCT 盲水印，不再叠图案。
@@ -1522,6 +1543,32 @@ def _artifact_stem(pipeline: list[dict[str, Any]], plan_title: str, filename: st
     return f"{title}_{stamp}"
 
 
+def _watermark_variant_label(style: str, position: str) -> str:
+    """多变体输出时给每个水印起的短标签，拼在文件名尾（`…_左上.png`）。
+
+    用户的诉求是"一个样式一张图"：隐形一张、四角各一张、斜纹一张，
+    文件名必须自己说明是哪一份，否则下载目录里 6 个 PNG 长得一样。
+    """
+    style = str(style or "text").lower()
+    position = str(position or "").lower().replace("-", "")
+    if style == "invisible":
+        return "隐形"
+    if style == "tiled":
+        return "全屏斜纹"
+    pos = {
+        "topleft": "左上",
+        "topright": "右上",
+        "bottomleft": "左下",
+        "bottomright": "右下",
+        "center": "居中",
+        "centerscroll": "居中滚动",
+        "scroll": "滚动",
+    }.get(position, "")
+    if style == "image":
+        return f"图片{pos}"
+    return pos or "水印"
+
+
 def transcode(
     upload_id: str,
     filename: str,
@@ -1545,11 +1592,11 @@ def transcode(
         if progress_cb:
             try:
                 progress_cb(max(0.0, min(100.0, float(pct))), stage)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # 进度回调由调用方提供，写坏了不能连累转码主流程；但必须留痕，
+                # 否则线上只会表现为"进度条不动"，查不出根因（审计 CODE-06）。
+                print(f"[Progress] 回调异常（已忽略，不影响转码）：{exc!r}")
 
-    bucket_upload = settings.obs_bucket_upload
-    bucket_done = settings.obs_bucket_done
     result: dict[str, Any] = {
         "status": "processing",
         "output_filename": "",
@@ -1722,6 +1769,9 @@ def transcode(
         # ── 媒体片段操作（裁剪 / 高光）：作为主输出，跳过常规转码 ──
         media_op = None
         highlight_files: list[tuple[Path, dict]] = []
+        # 单图多变体输出（每份水印一张图）：(落盘路径, 文件名, 水印元信息)。
+        # 第 0 项即主产物，其余在 5b 里登记成 artifacts 各自可下载、并全部进 zip。
+        variant_files: list[tuple[Path, str, dict[str, Any]]] = []
         if clip_step:
             cp = clip_step.get("params", {})
             s = float(cp.get("start", 0) or 0)
@@ -1736,7 +1786,9 @@ def transcode(
         elif highlight_step:
             hp = highlight_step.get("params", {})
             interval = float(hp.get("interval", 10) or 10)
-            top_k = int(hp.get("top_k", 2) or 2)
+            # top_k 之前只读不用、后面硬编码 hls[:3]，用户要 5 段也只给 3 段（审计 CODE-07）。
+            # 上限与 planner 白名单一致（1–5）：每段都是一次真实裁剪+编码。
+            top_k = max(1, min(5, int(hp.get("top_k", 2) or 2)))
             instruction = str(hp.get("instruction", "") or "")
             # 抽帧 → 视觉模型选高光 → 取第一段裁剪
             import base64 as _b64
@@ -1749,9 +1801,10 @@ def transcode(
                 fp = samp_dir / f"s_{i:03d}.jpg"
                 # 送模型的样帧同样要走 tone map：HDR 源直出是发闷偏暗的图，
                 # 视觉模型看到的画面和用户最终拿到的 SDR 成品不是同一个样子，选高光会选偏。
-                rr = subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
-                                     "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 320), "-q:v", "5", str(fp)],
-                                    capture_output=True, timeout=60)
+                # 返回值不看：抽帧失败时下面的 fp.exists() 自然为假，跳过该时间点即可
+                subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 320), "-q:v", "5", str(fp)],
+                               capture_output=True, timeout=60)
                 if fp.exists():
                     frames_b64.append((round(t, 2), _b64.b64encode(fp.read_bytes()).decode()))
             if frames_b64:
@@ -1764,7 +1817,7 @@ def transcode(
                 if hls:
                     # 多段高光全部保留：第一段作为主输出，其余段进入 artifacts
                     segs: list[dict] = []
-                    for h in hls[:3]:
+                    for h in hls[:top_k]:
                         bs = max(0.0, float(h["start"])); be = min(total_d, float(h["end"]))
                         if be > bs:
                             segs.append({"start": bs, "end": be, "reason": h.get("reason", "")})
@@ -1796,7 +1849,6 @@ def transcode(
         media_artifact = None
         artifact_path: Path | None = None
         artifact_filename = ""
-        artifact_size_mb = 0.0
         frames_total = 0
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
         frame_urls: list[str] = []
@@ -1979,7 +2031,6 @@ def transcode(
                 media_artifact = "resize"
             artifact_path = output_path
             artifact_filename = output_filename
-            artifact_size_mb = round(output_path.stat().st_size / 1024 / 1024, 3)
             frames_source = source_path
             result["media_artifact"] = media_artifact
             report(70, f"{media_artifact} 生成完成")
@@ -2002,16 +2053,20 @@ def transcode(
             # 单图源：叠水印后仍输出图片，绝不产出 0.04 秒的假视频。
             # 文件名不再拼 _watermarked/_output：stem 已经带了中文标题，
             # 再挂英文后缀只会变成「图片多重水印_20261123_220630_watermarked.png」。
+            #
+            # 多份水印 = **多个变体文件，不是多层叠加**（2026-11-23 用户明确口径）：
+            # "隐形一个图，四个角每个角一个，斜纹也是" —— 6 份水印出 6 张图，
+            # 每张只带一种水印；旧实现是把 6 层糊在同一张上，最终只剩四角文字看得见。
             out_ext = src_ext if src_ext in STILL_IMAGE_EXTS else "png"
-            output_filename = f"{stem}.{out_ext}"
-            output_path = tmp / "output" / output_filename
+            output_path = tmp / "output" / f"{stem}.{out_ext}"
             output_path.parent.mkdir(parents=True, exist_ok=True)
             steps_to_apply = [s for s in (watermark_steps or [watermark_step]) if s]
             if not steps_to_apply:
                 # 没有水印步骤（只要转码/缩放）也要走一次图片重编码，保持原行为
                 steps_to_apply = [{"params": {"style": "text", "text": "", "position": "BottomRight"}}]
+            multi_variant = len(steps_to_apply) > 1
             applied: list[dict[str, Any]] = []
-            current_src = source_path
+            used_labels: dict[str, int] = {}
             for idx, step in enumerate(steps_to_apply):
                 prep = _prepare_watermark_asset(
                     step.get("params", {}), tmp, width, height,
@@ -2019,16 +2074,21 @@ def transcode(
                 )
                 if prep["warnings"]:
                     result["warnings"] = result.get("warnings", []) + prep["warnings"]
-                is_last = idx == len(steps_to_apply) - 1
-                # out_ext 不带点（"png"），中间产物必须补回扩展名分隔符，
-                # 否则 ffmpeg 拿到 solo_wm0png 直接报 Invalid argument。
-                target = output_path if is_last else (
-                    tmp / "wm_stages" / f"{stem}_wm{idx}.{out_ext}")
+                if multi_variant:
+                    label = _watermark_variant_label(prep["style"], prep["position"])
+                    # 同名标签（例如两份都落在右下角）加序号，避免后一张覆盖前一张
+                    used_labels[label] = used_labels.get(label, 0) + 1
+                    if used_labels[label] > 1:
+                        label = f"{label}{used_labels[label]}"
+                    target = tmp / "output" / f"{stem}_{label}.{out_ext}"
+                else:
+                    target = output_path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 print(f"[Transcode] watermark {idx + 1}/{len(steps_to_apply)} "
                       f"style={prep['style']} pos={prep['position']} -> {target.name}")
+                # 每张都从**源图**开始，不在上一张的结果上继续叠
                 wi = watermark_image(
-                    current_src, target,
+                    source_path, target,
                     watermark_path=prep["path"],
                     position=prep["position"],
                     text=prep["text"],
@@ -2045,12 +2105,23 @@ def transcode(
                     return result
                 if wi.get("warnings"):
                     result["warnings"] = result.get("warnings", []) + list(wi["warnings"])
-                applied.append({"style": prep["style"], "position": prep["position"],
-                                "text": prep["text"]})
-                current_src = target
+                entry = {"style": prep["style"], "position": prep["position"],
+                         "text": prep["text"], "output_filename": target.name}
+                applied.append(entry)
+                variant_files.append((target, target.name, {
+                    "style": prep["style"], "position": prep["position"],
+                }))
             if applied:
                 result["watermarks"] = applied
                 result["watermark_count"] = len(applied)
+            if multi_variant:
+                result["watermark_variants"] = len(variant_files)
+                result["warnings"] = result.get("warnings", []) + [
+                    f"已按「一个样式一张图」输出 {len(variant_files)} 张："
+                    + "、".join(vname for _p, vname, _m in variant_files)
+                ]
+            # 主产物取第一张（与 zip 同名的那份），其余进 artifacts 各自可下载
+            output_path, output_filename, _ = variant_files[0]
             report(80, "图片水印完成")
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path
@@ -2252,6 +2323,11 @@ def transcode(
             _register_artifact("highlight", seg_path, seg_path.name,
                                {"start": seg["start"], "end": seg["end"], "reason": seg.get("reason", "")})
 
+        # 多变体水印图：第 0 张是主产物，其余各自登记（前端会各给一个下载按钮）
+        for vpath, vname, vmeta in variant_files[1:]:
+            if vpath.exists():
+                _register_artifact("watermark", vpath, vname, vmeta)
+
         report(96, "上传结果到 OBS")
         # 纯图片/动图任务（无转码、无水印、无裁剪）的主产物就是该产物本身。
         # 旧实现把源视频换个签名当成"输出"，页面上就多出一个下载原片的按钮——
@@ -2326,6 +2402,10 @@ def transcode(
                     if "output" in want:
                         if output_path.exists():
                             zf.write(output_path, output_filename)
+                        # 多变体：每份水印图都要进包，用户下的是"6 张图 + 报告"
+                        for vpath, vname, _vm in variant_files:
+                            if vpath.exists() and vpath != output_path:
+                                zf.write(vpath, vname)
                         if artifact_path is not None and artifact_path.exists():
                             zf.write(artifact_path, artifact_filename)
                         for seg_path, _seg in highlight_files:

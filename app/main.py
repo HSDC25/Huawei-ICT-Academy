@@ -53,7 +53,7 @@ from .models import (
     SessionRequest,
     SessionResponse,
 )
-from .obs import download_from_obs, obs_key, sign_url, sign_url_autodelete, sign_url_only, upload_to_obs
+from .obs import download_from_obs, obs_key, sign_url_autodelete, sign_url_only, upload_to_obs
 from .planner import plan_fingerprint
 from .security import (
     SlidingWindowLimiter,
@@ -63,7 +63,7 @@ from .security import (
     verify_download,
     verify_scoped_token,
 )
-from .store import UploadStore, probe_video
+from .store import UploadStore
 from .transcode_service import (
     build_gif,
     clip_video,
@@ -809,7 +809,7 @@ async def chunked_upload_status(upload_id: str, request: Request) -> JSONRespons
 
 @app.post("/api/uploads")
 async def upload_video(
-    file: UploadFile = File(...), request: Request = None
+    file: UploadFile = File(...), request: Request = None  # noqa: B008
 ) -> Response:
     """接收视频文件上传，存到 OBS，返回 upload_id 和元数据。"""
     _require_access(request)
@@ -1055,9 +1055,9 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
         for i in range(n):
             t = min(total - 0.1, i * payload.interval)
             fp = fd / f"s_{i:03d}.jpg"
-            r = subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(src),
-                                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", str(fp)],
-                               capture_output=True, timeout=60)
+            subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(src),
+                            "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", str(fp)],
+                           capture_output=True, timeout=60)
             if fp.exists():
                 frames_b64.append((round(t, 2), base64.b64encode(fp.read_bytes()).decode()))
         if not frames_b64:
@@ -1261,6 +1261,20 @@ async def download_local_plan(plan_id: str, request: Request) -> Response:
 _transcode_jobs: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 
 
+def _sweep_transcode_jobs() -> None:
+    """清掉过期任务（审计 CODE-02）。
+
+    旧实现只在前端**继续轮询**且发现超 TTL 时才删：用户关掉页面、或者任务跑完
+    没人再问，那条记录就永久驻留 —— 而每条都带着完整结果字典（产物清单、逐帧
+    链接、水印数组）。演示环境连跑几天就是只涨不降。
+    登记新任务时顺手扫一遍：O(n) 且 n 被 TTL 兜住，不额外起线程。
+    """
+    cutoff = monotonic() - settings.store_ttl_seconds
+    for job_id, entry in list(_transcode_jobs.items()):
+        if entry[0] <= cutoff:
+            _transcode_jobs.pop(job_id, None)
+
+
 def _settle_fingerprint(fingerprint: str, result_id: str | None = None) -> None:
     """任务结束时结算幂等状态：失败只释放在飞名额，成功额外登记可复用结果。"""
     with _idem_lock:
@@ -1363,7 +1377,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         normalized = normalize_plan(raw_plan, "", media_obj, mode="local")
         plan = normalized.model_dump()
     except Exception as _e:
-        raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}")
+        raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}") from _e
 
     # 存储桶配额闸（桶容量 20 GB / 拦截阈值 10 GB）：超阈值直接 507，不排队白跑
     quota_err = obs_quota_error(int(float(record.get("size_mb") or 0) * 1024 * 1024))

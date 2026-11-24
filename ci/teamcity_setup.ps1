@@ -201,6 +201,30 @@ if ($stepCount -eq 0) {
         'uv run pytest -q'
     )) -join "`n")
 
+    # 静态门禁：安全/质量扫描 + 依赖漏洞。基线已清零，任何一条命中都让构建变红。
+    # ruff 的规则集与忽略项写在 pyproject.toml（[tool.ruff.lint]），这里不重复配置。
+    $lintScript = ConvertTo-XmlAttr ((@(
+        'cd /d "%repo.dir%"',
+        'uv run --with ruff ruff check',
+        'if errorlevel 1 (',
+        '  echo [FAIL] ruff found issues',
+        '  exit /b 1',
+        ')',
+        'echo [OK] ruff clean'
+    )) -join "`n")
+
+    # pip-audit 默认审计当前环境（uv run 会把 pip-audit 装进项目 venv 的临时环境），
+    # 需要能访问 PyPI/OSV；离线机器上这一条会失败，属预期（门禁本来就要求联网）。
+    $auditScript = ConvertTo-XmlAttr ((@(
+        'cd /d "%repo.dir%"',
+        'uv run --with pip-audit pip-audit',
+        'if errorlevel 1 (',
+        '  echo [FAIL] pip-audit reported vulnerabilities or failed',
+        '  exit /b 1',
+        ')',
+        'echo [OK] no known vulnerabilities'
+    )) -join "`n")
+
     $step1 = '<step name="安装依赖" type="simpleRunner"><properties>' +
              '<property name="use.custom.script" value="true"/>' +
              '<property name="script.content" value="' + $installScript + '"/>' +
@@ -213,8 +237,22 @@ if ($stepCount -eq 0) {
              '<property name="teamcity.step.mode" value="default"/>' +
              '</properties></step>'
 
+    $step3 = '<step name="静态门禁（ruff）" type="simpleRunner"><properties>' +
+             '<property name="use.custom.script" value="true"/>' +
+             '<property name="script.content" value="' + $lintScript + '"/>' +
+             '<property name="teamcity.step.mode" value="default"/>' +
+             '</properties></step>'
+
+    $step4 = '<step name="依赖漏洞（pip-audit）" type="simpleRunner"><properties>' +
+             '<property name="use.custom.script" value="true"/>' +
+             '<property name="script.content" value="' + $auditScript + '"/>' +
+             '<property name="teamcity.step.mode" value="default"/>' +
+             '</properties></step>'
+
     Try-Invoke '步骤：安装依赖' -Method POST -Path "/app/rest/buildTypes/id:$BuildTypeId/steps" -Body $step1 | Out-Null
     Try-Invoke '步骤：跑测试' -Method POST -Path "/app/rest/buildTypes/id:$BuildTypeId/steps" -Body $step2 | Out-Null
+    Try-Invoke '步骤：静态门禁' -Method POST -Path "/app/rest/buildTypes/id:$BuildTypeId/steps" -Body $step3 | Out-Null
+    Try-Invoke '步骤：依赖漏洞' -Method POST -Path "/app/rest/buildTypes/id:$BuildTypeId/steps" -Body $step4 | Out-Null
 } else {
     Write-Host "  已存在 $stepCount 个步骤，跳过" -ForegroundColor DarkYellow
 }

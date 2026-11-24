@@ -1,7 +1,6 @@
 """GIF 合成/逐帧、视频裁剪、时间解析 单测。"""
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 

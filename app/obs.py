@@ -333,6 +333,35 @@ _obs_cred_signature: str | None = None
 _OBS_CRED_FILE = Path("/tmp/hw_creds.sh")
 
 
+def _creds_file_is_trusted(path: Path) -> bool:
+    """读平台注入的凭据文件前先看权限（审计 CODE-04）。
+
+    路径是固定的 /tmp/hw_creds.sh：同一台机上的其他用户若能写它，就能把我们
+    的 OBS 凭据换成自己的（上传/删除都走这个 AK）。单租户容器里属低危，但仍然
+    值得一挡 —— 判定不通过就退回 settings 里的 AK/SK，不崩、不静默用坏凭据。
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if os.name == "nt":  # Windows 无 POSIX 权限位，跳过该层校验
+        return True
+    if st.st_mode & 0o022:
+        print(
+            f"[OBS] 警告：{path} 可被组/其他用户写入（mode={oct(st.st_mode)}），"
+            "存在凭据被替换的风险，本次跳过该文件。"
+        )
+        return False
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and st.st_uid != geteuid():
+        print(
+            f"[OBS] 警告：{path} 属主 uid={st.st_uid} 与当前进程 uid={geteuid()} 不一致，"
+            "本次跳过该文件。"
+        )
+        return False
+    return True
+
+
 def refresh_obs_credentials(force: bool = False) -> bool:
     """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到私有 obsutil 配置。
 
@@ -341,7 +370,7 @@ def refresh_obs_credentials(force: bool = False) -> bool:
     """
     global _obs_cred_signature, _obs_env
     creds: dict[str, str] = {}
-    if _OBS_CRED_FILE.exists():
+    if _OBS_CRED_FILE.exists() and _creds_file_is_trusted(_OBS_CRED_FILE):
         for line in _OBS_CRED_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
             line = line.strip()
             if not line.startswith("export "):

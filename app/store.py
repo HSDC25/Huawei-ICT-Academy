@@ -5,12 +5,24 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .config import BASE_DIR, Settings
+from .config import BASE_DIR, Settings, settings
 from .models import MediaInfo
 
 
+def _ffprobe_bin() -> str:
+    """优先用配置里的 ffprobe，再回退 PATH（审计 CODE-03）。
+
+    旧实现只 which()：容器里 ffprobe 装在 /usr/local/bin 而配置指向别处时，
+    probe_video 会静默返回 {}，表现为"上传成功但没有时长/分辨率"，很难查。
+    """
+    configured = str(getattr(settings, "ffprobe_path", "") or "")
+    if configured and Path(configured).exists():
+        return configured
+    return shutil.which("ffprobe") or ""
+
+
 def probe_video(path: Path) -> dict:
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = _ffprobe_bin()
     if not ffprobe or not path.exists():
         return {}
     command = [

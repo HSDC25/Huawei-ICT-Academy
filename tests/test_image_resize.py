@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
-from app.transcode_service import probe_metadata, resize_image
+from app.transcode_service import resize_image
 
 
 SAMPLE_PNG = Path("/tmp/wm_test/logo.png")  # 120x40；CI 无此文件时跳过

@@ -534,3 +534,46 @@ GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），�
 **测试**：新增 14 条（组合水印 8 条含参数化、转码闸 4 条、下载开关 2 条），
 改写 1 条（`test_ticket_works_without_download_secret` 拆成"开关关=503 / 开关开=200"两条）。
 全量 191 通过 / 5 跳过。
+
+## 22. 口径纠正：多变体输出 + 斜纹几何 + 低危清零 + CI 门禁（2026-11-23）
+
+### 22.1 多重水印 = 一个样式一张图（不是我之前理解的"多层叠加"）
+
+用户实际口径：「隐形水印一个图，然后四个角的水印每个角一个，斜纹也是，这个样子，
+而不是都叠在一个图片上面」。我之前把「一份」理解成"叠一层"，做成了 6 层糊在同一张图上；
+实测那张 4096² 的成品里只有四角 4 处文字看得出来，用户直接说"这不还是只有一个"。
+
+现在单图多水印走**变体输出**：每张都从源图重新开始、只叠一种水印，文件名带变体标签
+（`_左上` / `_右上` / `_左下` / `_右下` / `_全屏斜纹` / `_隐形`），第一张是主产物，
+其余登记为 `kind=watermark` 产物，6 张 + 报告一起进 zip。视频源不变：仍只叠第 1 层并告警
+（多变体要跑 N 次整片编码，无 GPU 不现实）。
+
+**顺带修的第二个 bug**：斜纹线距固定 24 px、线宽 3 px，不管是 320 px 缩略图还是 4096² 原图。
+到 4K 就是 170 条 3 px 细线，缩略图上一平均只剩一层淡灰 —— 这也是"看着像没加"的另一半原因。
+新增 `_tiled_geometry()`：以 1080p 为基准等比缩放（4096² → 线距 91 px、线宽 11 px），
+小图不缩小（否则线细到 1 px 以下直接消失）。
+
+### 22.2 低危 CODE-02～08 全清
+
+| 项 | 改动 |
+|---|---|
+| CODE-02 | `_transcode_jobs` 只在被轮询且超 TTL 时才删，废弃任务永久驻留（每条含完整结果字典）。新增 `_sweep_transcode_jobs()`，登记新任务时顺手扫一遍 |
+| CODE-03 | `store.probe_video()` 只 `shutil.which("ffprobe")`，配置里的 `ffprobe_path` 被忽略 → 抽出 `_ffprobe_bin()`：先配置后 PATH |
+| CODE-04 | 读 `/tmp/hw_creds.sh` 前校验权限位（组/其他可写即拒绝）与属主 uid，不通过就退回 `settings.obs_ak/sk`，不崩 |
+| CODE-05 | `_run_ffmpeg_progress()` 的 `assert proc.stderr is not None` 改显式判定 —— `python -O` 会把 assert 删掉，那时会在 for 里抛 TypeError |
+| CODE-06 | 进度回调的 `except Exception: pass` 改成打印 cause；否则线上只表现为"进度条不动" |
+| CODE-07 | 12 处未使用变量清理。其中两处是**真 bug**：`top_k` 读了没用（后面硬编码 `hls[:3]`，用户要 5 段也只给 3 段）；`scroll_dir` 算完就丢（"从左到右"永远走默认 rtl，现在写进 `extra` 并加进参数白名单） |
+| CODE-08 | `raise HTTPException(...) from _e`，保留异常链 |
+
+### 22.3 CI 静态门禁
+
+`pyproject.toml` 里固化 ruff 规则集：`select = ["S","B","F","E9"]`，忽略项都写了理由
+（S603 list 形参无 shell=True、S311 重试抖动、S108 平台注入的只读凭据、B008 FastAPI 惯用法），
+`tests/*` 额外忽略 S101/S105。基线已清零（`ruff check` → All checks passed）。
+
+TeamCity 构建从 2 步扩到 4 步：安装依赖 → 跑测试 → 静态门禁（ruff）→ 依赖漏洞（pip-audit）。
+`pip-audit` 需要联网访问 PyPI/OSV，离线机器上这一步会失败（门禁本意如此）。
+当前 `pip-audit` 扫项目环境：**No known vulnerabilities found**。
+
+**测试**：193 通过 / 5 跳过（新增斜纹几何 1 条、变体标签 1 条、变体输出改写 1 条）。
+**文档**：README / TECHNICAL_REPORT 的多重水印小节按新口径重写，去掉"逐层叠加"表述。

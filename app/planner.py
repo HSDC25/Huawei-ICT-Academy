@@ -321,6 +321,11 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
             result["spacing"] = int(_number(source.get("spacing", defaults.get("spacing", 24)), 24, 4, 200))
         if source.get("color") or defaults.get("color"):
             result["color"] = str(source.get("color") or defaults.get("color"))[:16]
+        # 滚动方向：白名单里没有这一项时，规则层算出来的 ltr 会在净化阶段被丢掉，
+        # 下游永远走默认 rtl（"从左到右"等于没生效）。
+        if source.get("scroll_dir") or defaults.get("scroll_dir"):
+            direction = str(source.get("scroll_dir") or defaults.get("scroll_dir")).strip().lower()
+            result["scroll_dir"] = direction if direction in ("ltr", "rtl") else "rtl"
         return result
     if base_tool == "thumbnail":
         count = _number(source.get("count"), float(defaults.get("count", 3)), 1, 120)

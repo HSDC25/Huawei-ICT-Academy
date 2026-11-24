@@ -342,7 +342,12 @@ def still_png(tmp_path: Path) -> Path:
 def test_multi_watermark_transcode_produces_bundle(
     tmp_path: Path, still_png: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """6 层水印跑真链路：输出仍是 PNG，zip 里有图和报告，报告带队名。"""
+    """6 份水印跑真链路：**每份各出一张图**，zip 里是 6 张图 + 报告。
+
+    这是用户 2026-11-23 明确的口径："隐形水印一个图，四个角的水印每个角一个，
+    斜纹也是，而不是都叠在一个图片上面"。旧实现把 6 层叠在同一张图上，
+    最终只有四角文字看得见（斜纹在 4096² 上被线距稀释成一层灰）。
+    """
     monkeypatch.setattr(ts, "download_from_obs", lambda key, dest, bucket=None: Path(shutil.copy(still_png, dest)))
     monkeypatch.setattr(ts, "upload_to_obs", lambda *a, **k: True)
     monkeypatch.setattr(ts, "sign_url_autodelete", lambda *a, **k: "http://local/mock")
@@ -370,25 +375,34 @@ def test_multi_watermark_transcode_produces_bundle(
     result = ts.transcode("img" + "0" * 13, "solo.png", plan, dict(IMAGE_MEDIA))
 
     assert result["status"] == "succeeded", result.get("error")
-    # 产物名 = 中文计划标题 + 时间戳，图片与压缩包同名不同扩展名
-    assert re.fullmatch(r"图片多重水印_\d{8}_\d{6}\.png", result["output_filename"]), result["output_filename"]
+    # 主产物 = 第一份水印（斜纹）那张；文件名带变体标签，一眼看出是哪一份
+    assert re.fullmatch(r"图片多重水印_\d{8}_\d{6}_全屏斜纹\.png", result["output_filename"]), result["output_filename"]
     assert re.fullmatch(r"图片多重水印_\d{8}_\d{6}\.zip", result["bundle_filename"]), result["bundle_filename"]
-    assert result["bundle_filename"][:-4] == result["output_filename"][:-4]
     assert result.get("watermark_count") == 6, result.get("watermarks")
     assert [w.get("style") for w in result.get("watermarks", [])] == [
         "tiled", "text", "text", "text", "text", "invisible",
     ]
 
+    # 6 份水印 = 6 个不同文件，互不覆盖
+    variant_names = [w["output_filename"] for w in result["watermarks"]]
+    assert len(set(variant_names)) == 6, variant_names
+    assert variant_names[0] == result["output_filename"]
+    for label in ("全屏斜纹", "左上", "右上", "左下", "右下", "隐形"):
+        assert any(label in n for n in variant_names), (label, variant_names)
+
     kinds = {a["kind"] for a in result["artifacts"]}
     assert "bundle" in kinds, kinds
     assert "report" in kinds, kinds
-    assert result.get("bundle_filename", "").endswith(".zip")
+    # 其余 5 张各自登记成可下载产物
+    assert sum(1 for a in result["artifacts"] if a["kind"] == "watermark") == 5, result["artifacts"]
 
     zips = list(work.rglob("*.zip"))
     assert zips, "没有产出 zip"
     with zipfile.ZipFile(zips[0]) as zf:
         names = zf.namelist()
-    assert any(n.endswith(".png") for n in names), names
+    pngs = [n for n in names if n.endswith(".png")]
+    assert len(pngs) == 6, names
+    assert len(set(pngs)) == 6, names
     assert any("report" in n for n in names), names
 
     reports = [p for p in work.rglob("*report*.json")]
@@ -397,6 +411,30 @@ def test_multi_watermark_transcode_produces_bundle(
     assert payload.get("team_name") == settings.team_name, payload.get("team_name")
     assert payload.get("watermark_count") == 6, payload.get("watermark_count")
     assert payload.get("bundle", {}).get("filename", "").endswith(".zip")
+
+
+def test_variant_label_maps_style_and_position() -> None:
+    """变体标签决定文件名，必须可读且不重复。"""
+    assert ts._watermark_variant_label("invisible", "BottomRight") == "隐形"
+    assert ts._watermark_variant_label("tiled", "Center") == "全屏斜纹"
+    assert ts._watermark_variant_label("text", "TopLeft") == "左上"
+    assert ts._watermark_variant_label("text", "BottomRight") == "右下"
+    assert ts._watermark_variant_label("image", "TopRight") == "图片右上"
+    assert ts._watermark_variant_label("text", "") == "水印"
+
+
+def test_tiled_geometry_scales_with_image_size() -> None:
+    """斜纹线距按画面尺寸等比缩放。
+
+    固定 24 px 时 1080p 是 80 条清晰斜线，4096² 变成 170 条 3 px 细线，
+    缩略图上平均成一层淡灰 —— 用户会直接说"斜纹根本没加上"（2026-11-23 实测）。
+    """
+    assert ts._tiled_geometry(1920, 1080, 24, "tiled") == (24, 3)
+    spacing_4k, line_4k = ts._tiled_geometry(4096, 4096, 24, "tiled")
+    assert spacing_4k >= 60, spacing_4k
+    assert line_4k >= 8, line_4k
+    # 小图不缩小，否则线细到 1 px 以下直接消失
+    assert ts._tiled_geometry(320, 180, 24, "tiled") == (24, 3)
 
 
 DEMO = Path(__file__).resolve().parent.parent / "static" / "demo.mp4"

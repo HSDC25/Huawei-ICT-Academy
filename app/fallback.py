@@ -82,7 +82,6 @@ def _extract_clip_range(prompt: str, duration: float = 0) -> tuple[float, float]
     支持：第X到第Y秒 / X-Y秒 / 00:10-00:25 / 开头N秒到结尾M秒 / 从X秒开始持续N秒。
     """
     import re as _re
-    lo = prompt.lower()
     has_clip = any(kw in prompt for kw in ("裁剪", "剪出", "剪下", "截取", "截一段", "剪切"))
     if not has_clip:
         return None
@@ -166,13 +165,12 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         if match:
             text = match.group(1).strip()
 
-    # 滚动方向
-    if "从左到右" in prompt or "左到右" in prompt:
-        scroll_dir = "ltr"
-    elif "从右到左" in prompt or "右到左" in prompt:
-        scroll_dir = "rtl"
-    else:
-        scroll_dir = "rtl"  # 默认从右到左
+    # 滚动方向：以前算出来就丢掉了（ruff F841），下游 `wm_extra.get("scroll_dir", "rtl")`
+    # 永远拿到默认值 —— 用户说"从左到右"实际还是右到左。现在写进 extra 一路带下去。
+    if "从左到右" in prompt or "左到右" in prompt or "ltr" in lower:
+        extra["scroll_dir"] = "ltr"
+    elif "从右到左" in prompt or "右到左" in prompt or "rtl" in lower:
+        extra["scroll_dir"] = "rtl"
 
     if "左上" in prompt:
         position = "TopLeft"
@@ -365,21 +363,21 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 params={"filename": media.filename, "width": media.width, "height": media.height},
             )
         ]
-        # 多份水印（斜纹 / 四角 / 隐形）要逐层叠上去，不能只留一份：
-        # 用户说的"四个角各来一份"是 4 份文字水印 + 可能另有斜纹和隐形。
+        # 多份水印（斜纹 / 四角 / 隐形）各出一张图，不是叠在同一张上：
+        # 用户说的"四个角各来一份"是 4 份文字水印 + 可能另有斜纹和隐形，共 6 张图。
         for _i, _spec in enumerate(img_specs, 1):
             _style = str(_spec.get("style", "text"))
             img_steps.append(
                 ActionStep(
                     id=f"watermark-{_i}",
                     tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
-                    title=f"叠加{_WM_STYLE_LABEL.get(_style, '文字')}水印（{_spec.get('position')}）",
+                    title=f"{_WM_STYLE_LABEL.get(_style, '文字')}水印图（{_spec.get('position')}）",
                     description={
-                        "text": f"将“{_spec.get('text', '')}”叠在图片 {_spec.get('position')}，输出保持原格式。",
-                        "image": f"将上传的图片素材叠在图片 {_spec.get('position')}（若未指定素材则跳过）。",
-                        "tiled": "整幅图片平铺低对比斜纹水印。",
-                        "invisible": "在 DWT-DCT 变换域嵌入盲水印：肉眼不可见，可按口令提取。",
-                    }.get(_style, f"叠加水印（{_spec.get('position')}）。"),
+                        "text": f"单独输出一张只在 {_spec.get('position')} 带“{_spec.get('text', '')}”的图，不与其他水印叠加。",
+                        "image": f"单独输出一张只在 {_spec.get('position')} 叠图片素材的图（若未指定素材则跳过）。",
+                        "tiled": "单独输出一张整幅平铺低对比斜纹的图。",
+                        "invisible": "单独输出一张嵌了 DWT-DCT 盲水印的图：肉眼不可见，可按口令提取。",
+                    }.get(_style, f"单独输出一张带水印的图（{_spec.get('position')}）。"),
                     params={
                         **_spec,
                         "text_context_base64": None,
@@ -562,8 +560,8 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     watermark_specs, watermark_warnings = _extract_watermarks(compact)
     warnings.extend(watermark_warnings)
     watermark_text = watermark_specs[0]["text"] if watermark_specs else ""
-    watermark_style = watermark_specs[0]["style"] if watermark_specs else "text"
-    watermark_position = watermark_specs[0]["position"] if watermark_specs else "BottomRight"
+    # 样式/位置不再单独取一份：视频侧的告警与执行都直接看 watermark_specs 全量
+    # （多层只叠第一层时也要能说清是哪一层），单独留副本只会变成死变量。
     # 静图判定：单图源叠隐形水印是支持的，别给它挂"视频不会叠加"的告警
     _is_still = media.kind == "image" or str(media.content_type or "").startswith("image/")
     if (

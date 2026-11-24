@@ -31,3 +31,28 @@ testpaths = ["tests"]
 
 [tool.ruff]
 exclude = [".venv", ".uv-venv", "node_modules"]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# 门禁口径：安全（S）+ bugbear（B）+ pyflakes（F）+ 语法错误（E9）。
+# 只跑这四类，避免一上来开 E501/W 把长中文注释和既有风格全打红。
+select = ["S", "B", "F", "E9"]
+ignore = [
+  # subprocess 全部是 list 形参、从不带 shell=True；参数来自枚举/数值/已净化文件名，
+  # 没有命令注入面（逐条人工核过，见 docs/代码与安全审计_20261123.md「已核实为误报」）。
+  "S603",
+  # ffmpeg/ffprobe 允许走 PATH：容器里就是这么装的，路径本身由 settings 控制。
+  "S607",
+  # 重试抖动用 random，非加密用途。
+  "S311",
+  # /tmp/hw_creds.sh 是平台注入的只读凭据文件，且读取前会校验属主与权限位（CODE-04）。
+  "S108",
+  # FastAPI 的 File(...)/Depends(...) 必须写在默认参数里，是框架惯用法。
+  "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试里 assert 就是断言本身；S105 是测试专用的假密钥/假口令。
+"tests/*" = ["S101", "S105"]
+
