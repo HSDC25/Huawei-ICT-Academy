@@ -188,14 +188,24 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         position = "Center"
 
     # 水印类型识别（优先级：隐形 > 斜纹 > 图片 > 文字）
-    if "隐形水印" in prompt or "不可见水印" in prompt or "暗水印" in prompt:
-        style = "invisible"
+    if any(kw in prompt for kw in _INVISIBLE_MARKERS):
+        # 两档：抗压缩（三通道全嵌，能扛重压缩，但纯色背景有细碎色斑）
+        #      护画质（只嵌亮度，画面几乎无损，抗压缩弱）—— 默认走护画质。
+        if any(kw in prompt for kw in _INVISIBLE_ROBUST_MARKERS):
+            style = "invisible_robust"
+            warning = (
+                "隐形水印·抗压缩档（DWT-DCT 盲水印）：三通道全嵌，640×360 起可扛 JPEG 重压缩；"
+                "代价是纯色/渐变背景上会出现细碎色斑（画面有轻微损伤）。"
+            )
+        else:
+            style = "invisible"
+            warning = (
+                "隐形水印·护画质档（DWT-DCT 盲水印）：只嵌亮度通道，画面几乎无损；"
+                "代价是抗压缩较弱，建议 ≥1600×900 再转社交平台。"
+            )
         extra["opacity"] = 0.08
         # 从"弱可见图案"改成 DWT-DCT 盲水印后，这句老告警（不具备防提取能力）已经不成立
-        warning = (
-            "隐形水印为 DWT-DCT 盲水印：肉眼不可见、按口令可提取；"
-            "仅图片支持，强裁剪或极端压缩后可能取不回。"
-        )
+        warning += "仅图片支持，强裁剪或极端压缩后可能取不回。"
     elif "全屏斜纹" in prompt or "斜纹水印" in prompt or "斜纹" in prompt or "tiled" in lower:
         style = "tiled"
         extra["opacity"] = 0.35
@@ -231,7 +241,16 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     return text[:24], position, style, extra, warning
 
 
-_WM_STYLE_LABEL = {"text": "文字", "image": "图片", "tiled": "全屏斜纹", "invisible": "隐形"}
+_WM_STYLE_LABEL = {
+    "text": "文字", "image": "图片", "tiled": "全屏斜纹",
+    "invisible": "隐形（护画质）", "invisible_robust": "隐形（抗压缩）",
+}
+# 隐形水印两档的分档关键词。抗压缩档必须带"压缩/重压缩/强隐形"这类明确诉求，
+# 否则一律走护画质档 —— 用户只说了"隐形水印"时不该默认给他一张有色斑的图。
+_INVISIBLE_MARKERS = ("隐形水印", "不可见水印", "暗水印", "隐形")
+_INVISIBLE_ROBUST_MARKERS = ("抗压缩", "抗重压缩", "耐压缩", "强隐形")
+# "两个都来一份"：同时出护画质与抗压缩两张，方便并排比较（否则只出更具体的那个）
+_BOTH_INVISIBLE_MARKERS = ("两个都", "两档都", "都来一份", "各来一份", "两种隐形", "两版", "对比一下")
 _CORNER_MARKERS = ("四个角", "四个角落", "各个角", "每个角", "四角", "各角", "所有角")
 _IMAGE_MARKERS = ("图片水印", "logo 水印", "logo水印", "图片logo")
 # 只认明确点名的"文字水印"，不能把泛指的"加个水印"也算进来 ——
@@ -290,7 +309,7 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
 
     lower = prompt.lower()
     has_tiled = any(kw in prompt for kw in ("全屏斜纹", "斜纹")) or "tiled" in lower
-    has_invisible = any(kw in prompt for kw in ("隐形水印", "不可见水印", "暗水印"))
+    has_invisible = any(kw in prompt for kw in _INVISIBLE_MARKERS)
     has_corners = any(kw in prompt for kw in _CORNER_MARKERS)
     has_image = (
         style == "image" or any(kw in prompt for kw in _IMAGE_MARKERS) or "image watermark" in lower
@@ -329,7 +348,16 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
                 "opacity": 1.0,
             })
     if has_invisible:
-        specs.append({"text": text, "position": position, "style": "invisible", "opacity": 0.08})
+        # 两档各是一个独立样式：护画质（只嵌亮度）/ 抗压缩（三通道全嵌）。
+        # 默认只出护画质；点名"抗压缩"只出抗压缩；说"两个都要"才并排各出一张。
+        _robust = any(kw in prompt for kw in _INVISIBLE_ROBUST_MARKERS)
+        _both = _robust and any(kw in prompt for kw in _BOTH_INVISIBLE_MARKERS)
+        if not _robust or _both:
+            specs.append({"text": text, "position": position,
+                          "style": "invisible", "opacity": 0.08})
+        if _robust:
+            specs.append({"text": text, "position": position,
+                          "style": "invisible_robust", "opacity": 0.08})
     if not specs:
         specs.append({"text": text, "position": position, "style": style, **extra})
     return specs, warnings
@@ -378,7 +406,8 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                         "text": f"单独输出一张只在 {_spec.get('position')} 带“{_spec.get('text', '')}”的图，不与其他水印叠加。",
                         "image": f"单独输出一张只在 {_spec.get('position')} 叠图片素材的图（若未指定素材则跳过）。",
                         "tiled": "单独输出一张整幅平铺低对比斜纹的图。",
-                        "invisible": "单独输出一张嵌了 DWT-DCT 盲水印的图：肉眼不可见，可按口令提取。",
+                        "invisible": "单独输出一张嵌了 DWT-DCT 盲水印的图（护画质档）：只嵌亮度通道，画面几乎无损，可按口令提取。",
+                        "invisible_robust": "单独输出一张嵌了 DWT-DCT 盲水印的图（抗压缩档）：三通道全嵌，能扛 JPEG 重压缩；纯色背景上会有细碎色斑。",
                     }.get(_style, f"单独输出一张带水印的图（{_spec.get('position')}）。"),
                     params={
                         **_spec,
@@ -568,7 +597,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     _is_still = media.kind == "image" or str(media.content_type or "").startswith("image/")
     if (
         watermark_specs
-        and any(spec.get("style") == "invisible" for spec in watermark_specs)
+        and any(str(spec.get("style", "")).startswith("invisible") for spec in watermark_specs)
         and not _is_still
     ):
         # 隐形水印只有图片能做（DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 机器上太慢，
@@ -657,7 +686,8 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             "text": f"将“{_spec.get('text', '')}”放在画面 {_spec.get('position')}。",
             "image": f"将上传的图片素材放在画面 {_spec.get('position')}（若未指定素材则跳过）。",
             "tiled": "全屏平铺斜纹水印（低对比），铺满整幅画面。",
-            "invisible": "嵌入 DWT-DCT 盲水印（肉眼不可见，可按口令提取）。",
+            "invisible": "嵌入 DWT-DCT 盲水印（护画质档：只嵌亮度，画面几乎无损，可按口令提取）。",
+            "invisible_robust": "嵌入 DWT-DCT 盲水印（抗压缩档：三通道全嵌，能扛重压缩，纯色背景有细碎色斑）。",
         }.get(_style, f"叠加水印（{_spec.get('position')}）。")
         actions.append(
             ActionStep(

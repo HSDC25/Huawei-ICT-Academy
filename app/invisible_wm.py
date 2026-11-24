@@ -59,12 +59,13 @@ CRC_INDEX = MAX_PAYLOAD_BYTES - 2
 # 靠巧合出现的概率足够低）
 TRUST_PREFIX_BYTES = 4
 
-# 小图能嵌进去、但扛不住重压缩：只嵌亮度之后投票数从"3 通道×重复块"降到
-# "1 通道×重复块"，实测 640×360 与 1280×720 过 JPEG q70 都取不回来，
-# 1600×900 起 q80/q70/q60 全部通过（testsrc2 为最坏的合成图，真实照片余量更大；
-# 4096² 实测 q60 仍 verified）。这里只在低于阈值时给个提示，不阻止 ——
-# 用户仍拿到"无损保存可提取"的产物。
-MIN_ROBUST_PIXELS = 1_440_000  # 1600×900
+# 抗重压缩的下限按嵌法分两档（两档都能嵌，低于阈值只告警、不阻止出图）：
+#   只嵌亮度（护画质）：投票数 = 1 通道 × 重复块，实测 640×360 与 1280×720 过
+#     JPEG q70 都取不回，1600×900 起 q80/q70/q60 全过（testsrc2 是最坏的合成图，
+#     真实照片余量更大；4096² 实测 q60 仍 verified）。
+#   三通道全嵌（抗压缩）：投票数 = 3 通道 × 重复块，640×360 过 q70 仍可提取。
+MIN_ROBUST_PIXELS = 1_440_000  # 护画质档：1600×900
+MIN_ROBUST_PIXELS_ALL_CHANNELS = 230_400  # 抗压缩档：640×360
 
 
 @contextlib.contextmanager
@@ -251,8 +252,17 @@ def _keep_luma(embedded: np.ndarray, orig_bgr: np.ndarray) -> np.ndarray:
     return np.rint(np.clip(orig + delta[:, :, None], 0.0, 255.0)).astype(np.uint8)
 
 
-def embed(src: Path, out: Path, payload: str = "") -> dict:
-    """把 payload 嵌进 src，写到 out（保持原始尺寸与扩展名）。"""
+def embed(src: Path, out: Path, payload: str = "", robust: bool = False) -> dict:
+    """把 payload 嵌进 src，写到 out（保持原始尺寸与扩展名）。
+
+    两档由 `robust` 决定，产物与文案都要让用户看得懂差别：
+      - `robust=False`（**护画质**，默认）：只保留嵌入后的亮度、色度回填原图。
+        最大像素差 ~7、PSNR ~46 dB，画面基本无损；代价是投票数只剩 1/3，
+        抗重压缩下限抬到 1600×900。
+      - `robust=True`（**抗压缩**）：库里原样的三通道（Y/U/V）全嵌。投票数 ×3，
+        640×360 过 JPEG q70 仍可提取；代价是色度被改，纯色/渐变背景上能看到
+        细碎的彩色斑块（这就是用户说的"隐形水印影响画面"）。
+    """
     requested = (payload or "").strip() or "yanlian"
     text = _fit_text(requested)
     bgr, alpha = _read_bgr(src)
@@ -273,7 +283,8 @@ def embed(src: Path, out: Path, payload: str = "") -> dict:
             bwm.read_img(str(tmp))
             bwm.read_wm(_to_bits(_encode_payload(text)), mode="bit")
             embedded = bwm.embed()  # 不落盘，只拿数组
-        embedded = _keep_luma(embedded, bgr)
+        # 抗压缩档保留库的原样输出（三通道都嵌了），护画质档把色度换回原图
+        embedded = _quantize(embedded) if robust else _keep_luma(embedded, bgr)
         if alpha is not None and embedded.ndim == 3 and embedded.shape[2] == 3 and out.suffix.lower() != ".jpg":
             # 贴回 alpha（PNG/WebP 才需要；JPEG 没有 alpha 通道）
             embedded = np.dstack([embedded, alpha])
@@ -286,10 +297,19 @@ def embed(src: Path, out: Path, payload: str = "") -> dict:
                 f"隐形水印载荷上限 {TEXT_MAX_BYTES} 字节（中文约 3 字），"
                 f"实际嵌入：{text}"
             )
-        if width * height < MIN_ROBUST_PIXELS:
-            warnings.append("图片较小，重压缩（社交平台转发等）后可能无法提取水印。")
+        threshold = MIN_ROBUST_PIXELS_ALL_CHANNELS if robust else MIN_ROBUST_PIXELS
+        if width * height < threshold:
+            # 直接把建议尺寸写进告警：用户看到"1600×900"才知道该换多大的图，
+            # 写"像素数不足"等于没说。
+            hint = "640×360" if robust else "1600×900"
+            flavor = "抗压缩档" if robust else "护画质档"
+            warnings.append(
+                f"图片较小（{width}×{height}），{flavor}建议不小于 {hint}，"
+                "否则重压缩（社交平台转发等）后可能无法提取水印。"
+            )
         return {
-            "ok": True, "mode": "dwt-dct", "payload": text,
+            "ok": True, "mode": "dwt-dct" + ("-robust" if robust else ""),
+            "robust": robust, "payload": text,
             "width": width, "height": height, "warnings": warnings,
         }
     except Exception as exc:  # noqa: BLE001 - 库内部异常种类多，统一降级成错误文案
@@ -328,13 +348,15 @@ def _extract_luma_only(img_bgr: np.ndarray) -> list[int]:
     return [int(v) for v in np.array(wm).ravel()]
 
 
-def extract(path: Path) -> dict:
-    """从整幅图里读回载荷（定长 12 字节）。
+def _extract_bits(path: Path) -> dict[str, list[int] | None]:
+    """两种投票方式各解一次位串：`luma`（只 Y）与 `all3`（Y+U+V）。
 
-    无水印的图也能"读"出 12 字节噪声——用返回的 `verified`（CRC8 是否对得上）
-    判别，别只看 payload 非空。
+    产物有两档（护画质只嵌 Y、抗压缩三通道全嵌），提取端不该要求用户记得是哪档：
+    先按 luma 解，CRC 不过再按 all3 解，谁 verified 用谁。
+    两档都过不了时优先返回 all3 —— 它多两路投票，噪声里凑出"像文本"的前缀的概率
+    更低，正好对上 `looks_like_text()` 的误报判据。
     """
-    bits: list[int] | None = None
+    bits: dict[str, list[int] | None] = {"luma": None, "all3": None}
     try:
         raw_img = _read_raw(path)
         if raw_img is not None:
@@ -343,21 +365,43 @@ def extract(path: Path) -> dict:
             if raw_img.ndim == 2:
                 raw_img = cv2.cvtColor(raw_img, cv2.COLOR_GRAY2BGR)
             if raw_img.dtype == np.uint8:
-                bits = _extract_luma_only(np.ascontiguousarray(raw_img))
-    except Exception as exc:  # noqa: BLE001 - 内部实现变动时静默回落
+                bits["luma"] = _extract_luma_only(np.ascontiguousarray(raw_img))
+    except Exception as exc:  # noqa: BLE001 - 内部实现变动时静默跳过
         print(f"[Watermark] luma-only extract failed, fallback to lib: {exc!r}")
-        bits = None
     try:
-        if bits is None:
-            bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
-            with _unicode_safe_cv2():
-                bits = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
-                bits = [int(v) for v in np.array(bits).ravel()]
-        raw = _to_bytes(bits, MAX_PAYLOAD_BYTES)
-        decoded = _decode_payload(raw)
-        return {"ok": True, "payload": decoded["payload"],
-                "verified": decoded["verified"], "padded": decoded["padded"],
-                "raw": raw}
+        bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
+        with _unicode_safe_cv2():
+            got = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
+        bits["all3"] = [int(v) for v in np.array(got).ravel()]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Watermark] lib extract failed: {exc!r}")
+    return bits
+
+
+def extract(path: Path) -> dict:
+    """从整幅图里读回载荷（定长 12 字节）。
+
+    无水印的图也能"读"出 12 字节噪声——用返回的 `verified`（CRC8 是否对得上）
+    判别，别只看 payload 非空。
+    """
+    try:
+        bits_map = _extract_bits(path)
+        results: list[dict] = []
+        for name in ("all3", "luma"):  # 同为 verified 时优先 all3（投票多、误报低）
+            bits = bits_map.get(name)
+            if not bits:
+                continue
+            raw = _to_bytes(bits, MAX_PAYLOAD_BYTES)
+            decoded = _decode_payload(raw)
+            cand = {"ok": True, "payload": decoded["payload"],
+                    "verified": decoded["verified"], "padded": decoded["padded"],
+                    "raw": raw, "votes": name}
+            if decoded["verified"]:
+                return cand
+            results.append(cand)
+        if results:
+            return results[0]
+        return {"error": "提取失败：两种投票方式都没解出位串"}
     except Exception as exc:  # noqa: BLE001
         return {"error": f"提取失败：{type(exc).__name__}: {exc}"}
 

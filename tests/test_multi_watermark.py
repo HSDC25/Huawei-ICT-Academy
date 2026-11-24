@@ -415,7 +415,9 @@ def test_multi_watermark_transcode_produces_bundle(
 
 def test_variant_label_maps_style_and_position() -> None:
     """变体标签决定文件名，必须可读且不重复。"""
-    assert ts._watermark_variant_label("invisible", "BottomRight") == "隐形"
+    # 隐形两档必须在文件名里分得清：一档护画质、一档抗压缩（2026-11-24 用户要求）
+    assert ts._watermark_variant_label("invisible", "BottomRight") == "隐形-不伤画质"
+    assert ts._watermark_variant_label("invisible_robust", "Center") == "隐形-抗压缩"
     assert ts._watermark_variant_label("tiled", "Center") == "全屏斜纹"
     assert ts._watermark_variant_label("text", "TopLeft") == "左上"
     assert ts._watermark_variant_label("text", "BottomRight") == "右下"

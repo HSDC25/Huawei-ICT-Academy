@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261124a";
-import { fetchJson } from "./api.js?v=20261124a";
-import { paintPreview } from "./media.js?v=20261124a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261124b";
+import { fetchJson } from "./api.js?v=20261124b";
+import { paintPreview } from "./media.js?v=20261124b";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -410,7 +410,8 @@ export async function runTranscode() {
     // disclaimer
     const wmText = result.watermark_text;
     const wmStyle = String(result.watermark_style || "text").toLowerCase();
-    const wmLabel = wmStyle === "invisible" ? "隐形水印"
+    const wmLabel = wmStyle === "invisible" ? "隐形水印（护画质）"
+      : wmStyle === "invisible_robust" ? "隐形水印（抗压缩）"
       : wmStyle === "tiled" ? "全屏斜纹水印"
       : wmStyle === "image" ? "图片水印" : "文字水印";
     // 视频选了隐形水印时服务端会跳过（只支持图片），别在这里谎称"已叠加"

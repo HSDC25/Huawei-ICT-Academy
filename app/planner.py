@@ -46,22 +46,38 @@ LOCAL_TOOLS = {
 }
 ALLOWED_TOOLS = MPC_TOOLS | LOCAL_TOOLS
 POSITIONS = {"BottomRight", "TopRight", "BottomLeft", "TopLeft", "Center", "Scroll", "CenterScroll"}
-# 一份计划里最多允许几层水印：四角 + 全屏斜纹 + 隐形 = 6，刚好覆盖
-# 「斜纹平铺＋四角＋隐形」这种组合需求，再多就没有实际意义了。
-MAX_WATERMARKS = 6
+# 一份计划里最多允许几层水印：四角 + 全屏斜纹 + 隐形两档 = 7，刚好覆盖
+# 「斜纹平铺＋四角＋隐形（两档各一份）」这种组合需求，再多就没有实际意义了。
+MAX_WATERMARKS = 7
 RESOLUTIONS = {"source", "2160p", "1080p", "720p", "480p"}
 # 截图产出格式：jpg（默认，8bit SDR，任何设备可打开）/ hdr（额外产出 10bit HDR 主文件）
 THUMB_FORMATS = {"jpg", "hdr"}
-WM_STYLES = {"text", "image", "tiled", "invisible"}
+# 隐形水印分两档：invisible = 护画质（只嵌亮度）、invisible_robust = 抗压缩（三通道全嵌）
+WM_STYLES = {"text", "image", "tiled", "invisible", "invisible_robust"}
 
 # prompt 里点名水印样式的关键词。顺序即优先级：单一命中时按此值校正 LLM 的 style。
 # 「四个角 / 各个角」这类表述等价于文字水印（四份），所以归到 text。
+# 抗压缩那一档必须排在最前：用户说"隐形水印，要抗压缩的"时两档都会命中，
+# _implied_watermark_styles 会保留更具体的那个（见 _prefer_specific_invisible）。
 _WM_STYLE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("invisible_robust", (
+        "抗压缩", "抗重压缩", "耐压缩", "强隐形", "隐形水印抗", "抗压缩隐形",
+    )),
     ("tiled", ("全屏斜纹", "斜纹水印", "斜纹")),
-    ("invisible", ("隐形水印", "不可见水印", "暗水印")),
+    ("invisible", ("隐形水印", "不可见水印", "暗水印", "隐形")),
     ("image", ("图片水印", "logo水印", "logo 水印")),
     ("text", ("文字水印", "四个角", "四个角落", "各个角", "每个角", "四角", "各角", "所有角")),
 )
+
+# 用户明确要"两档都来一份"时的关键词：命中就同时出护画质与抗压缩两张，
+# 不命中则只出更具体的那个（说"抗压缩"就不要再塞一张护画质）。
+_BOTH_INVISIBLE_MARKERS = (
+    "两个都", "两档都", "都来一份", "各来一份", "两种隐形", "两版", "对比一下",
+)
+
+
+def _wants_both_invisible(prompt: str) -> bool:
+    return any(kw in prompt for kw in _BOTH_INVISIBLE_MARKERS)
 
 
 def _implied_watermark_styles(prompt: str) -> list[str]:
@@ -70,6 +86,10 @@ def _implied_watermark_styles(prompt: str) -> list[str]:
     只命中一种 => 用户意图明确，可以覆盖 LLM 写错的 style；
     命中多种 => 是「斜纹平铺 + 四角 + 隐形」这类叠加需求，不能统一覆盖，
     要按规格重建（见 _rebuild_multi_watermarks）。
+
+    隐形水印两档的消歧：只要点名了"抗压缩"就保留抗压缩档、丢掉泛指那一档
+    （否则"隐形水印要抗压缩的"会同时命中两档、白白多出一张图）；
+    用户明确说"两个都来一份"时才两档并存，方便并排对比。
     """
     styles: list[str] = []
     for style, keywords in _WM_STYLE_KEYWORDS:
@@ -77,6 +97,9 @@ def _implied_watermark_styles(prompt: str) -> list[str]:
             continue
         if any(kw in prompt for kw in keywords):
             styles.append(style)
+    if "invisible_robust" in styles and "invisible" in styles:
+        if not _wants_both_invisible(prompt):
+            styles.remove("invisible")
     return styles
 
 

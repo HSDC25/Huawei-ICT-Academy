@@ -183,3 +183,47 @@ def test_llm_hallucinated_watermark_is_stripped() -> None:
     # 用户明确要水印时，同样的 LLM 计划应保留水印步骤
     step = _wm_step("给视频加上靠谱工坊水印", raw=raw)
     assert step is not None, "明确要水印时不应被剥掉"
+
+
+def _img_media() -> MediaInfo:
+    return MediaInfo(kind="image", upload_id="img" + "0" * 13, filename="solo.png",
+                     content_type="image/png", width=4096, height=4096, codec="png")
+
+
+def _wm_steps(prompt: str) -> list:
+    plan = build_fallback_plan(prompt, _img_media())
+    return [s for s in plan.pipeline if s.tool.endswith(".watermark")]
+
+
+def test_invisible_has_two_tiers_with_clear_labels() -> None:
+    """隐形水印两档：只报"隐形水印"给护画质，点名抗压缩才给抗压缩档。
+
+    用户 2026-11-24 的要求是"给用户两个选择，一个有点损伤画面但抗压缩强，
+    一个不损伤画面，命名标注清楚" —— 所以默认必须是护画质，不能在用户只说
+    "隐形水印"时擅自给一张有色斑的图。
+    """
+    clean = _wm_steps("加隐形水印")
+    assert [s.params["style"] for s in clean] == ["invisible"]
+
+    robust = _wm_steps("加隐形水印，要抗压缩的")
+    assert [s.params["style"] for s in robust] == ["invisible_robust"]
+
+    both = _wm_steps("隐形水印两个都来一份，一个抗压缩一个护画质")
+    assert [s.params["style"] for s in both] == ["invisible", "invisible_robust"]
+
+
+def test_invisible_tiers_have_distinct_warnings() -> None:
+    """两档的代价要写在告警里：不写清楚用户没法选。"""
+    clean_plan = build_fallback_plan("加隐形水印", _img_media())
+    robust_plan = build_fallback_plan("加隐形水印，要抗压缩", _img_media())
+    assert any("护画质档" in w for w in clean_plan.warnings), clean_plan.warnings
+    assert any("抗压缩档" in w and "色斑" in w for w in robust_plan.warnings), robust_plan.warnings
+
+
+def test_planner_prefers_robust_tier_without_dropping_it() -> None:
+    """说"抗压缩"时不要把两档都塞进计划（否则白多一张图）。"""
+    from app.planner import _implied_watermark_styles
+
+    assert _implied_watermark_styles("加隐形水印，要抗压缩") == ["invisible_robust"]
+    assert _implied_watermark_styles("加隐形水印") == ["invisible"]
+    assert "invisible" in _implied_watermark_styles("隐形水印两个都来一份，一个抗压缩")

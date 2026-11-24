@@ -280,6 +280,12 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 # 逐帧截图：单页预览展示的最大帧数（也是批量 HDR 生成 SDR JPEG 兜底的帧数）
 FRAME_PREVIEW_LIMIT = 6
 
+# 隐形水印两档（2026-11-24 用户要求"给用户两个选择"）：
+#   invisible        护画质：只嵌亮度，色度回填原图 → 画面基本无损，抗压缩弱
+#   invisible_robust 抗压缩：Y/U/V 三通道全嵌 → 投票数 ×3，纯色背景上会有细碎色斑
+# 两档都走 DWT-DCT 盲水印，都不做视频（见 _prepare_watermark_asset）。
+INVISIBLE_STYLES = {"invisible", "invisible_robust"}
+
 
 _REPORT_DROP_KEYS = {
     # 签名 URL / STS token / 逐帧 URL 列表都属于临时凭证，不写进可下载的报告
@@ -1249,10 +1255,11 @@ def watermark_image(
 
     # 隐形水印走 DWT-DCT 盲水印，不再叠图案。
     # 图案在 8-bit 图上做不到"既看不见又测得出"：<3% 会被舍入抹平，≥3% 已能看出条纹。
-    if wm_style == "invisible":
+    # 两档：invisible 只嵌亮度（护画质）、invisible_robust 三通道全嵌（抗压缩）。
+    if wm_style in INVISIBLE_STYLES:
         from .invisible_wm import embed as _embed_blind
 
-        blind = _embed_blind(src, out, text)
+        blind = _embed_blind(src, out, text, robust=(wm_style == "invisible_robust"))
         if "error" in blind:
             return {"error": blind["error"]}
         blind["bytes"] = out.stat().st_size
@@ -1263,10 +1270,10 @@ def watermark_image(
     args = ["-i", str(src)]
     vf = ""
     if watermark_path is not None and watermark_path.exists():
-        if wm_style in ("tiled", "invisible"):
+        if wm_style == "tiled":
             # 同上：tile 是不透明遮罩，强度只在这里乘一次。
             # tiled 默认 0.20：斜排文字是主体，0.12 时在浅色背景上几乎读不出字。
-            op = opacity if 0 < opacity <= 1 else (0.20 if wm_style == "tiled" else 0.04)
+            op = opacity if 0 < opacity <= 1 else 0.20
             graph = (
                 f"[0:v]format={work_fmt}[base];"
                 f"[1:v]format={work_fmt},colorchannelmixer=aa={op:.4f}[wm];"
@@ -1285,8 +1292,10 @@ def watermark_image(
                 f"[base][wm]overlay={x}:{y}:format=auto[v]"
             )
         args += ["-i", str(watermark_path), "-filter_complex", graph, "-map", "[v]"]
-    elif text:
-        # 没有 PNG 素材（例如滚动文字样式落在静图上）：滚动对单图无意义，落成静态文字
+    elif text and wm_style not in INVISIBLE_STYLES:
+        # 没有 PNG 素材（例如滚动文字样式落在静图上）：滚动对单图无意义，落成静态文字。
+        # 隐形两档在上面已提前 return，这里再排一次是防回归：万一将来有人挪走那段
+        # 早退，也不能把"隐形水印"烧成一行看得见的文字。
         fontfile = _resolve_cjk_font()
         font_size = max(22, round(max(width or 1280, height or 720) * 0.036))
         margin = max(16, round((height or 720) * 0.05))
@@ -1581,7 +1590,7 @@ def _prepare_watermark_asset(
                 warnings.append("图片水印素材下载失败，已跳过水印。")
         else:
             warnings.append("未指定图片水印素材 upload_id，已跳过。")
-    elif style == "invisible":
+    elif style in INVISIBLE_STYLES:
         # 隐形水印只做图片（DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 机器上太慢，
         # H.264 量化又会削弱系数，所以视频明确跳过并告警，不退化成"看得见的斜纹"。
         if not is_still_source:
@@ -1656,11 +1665,17 @@ def _watermark_variant_label(style: str, position: str) -> str:
 
     用户的诉求是"一个样式一张图"：隐形一张、四角各一张、斜纹一张，
     文件名必须自己说明是哪一份，否则下载目录里 6 个 PNG 长得一样。
+
+    隐形水印有两档，标签必须把差别写出来（用户 2026-11-24 要求"命名标注清楚"）：
+    护画质 = 只嵌亮度、画面几乎无损但抗压缩弱；抗压缩 = 三通道全嵌、能扛重压缩
+    但纯色背景上会看到细碎色斑。下载目录里并排放着不能靠猜。
     """
     style = str(style or "text").lower()
     position = str(position or "").lower().replace("-", "")
+    if style == "invisible_robust":
+        return "隐形-抗压缩"
     if style == "invisible":
-        return "隐形"
+        return "隐形-不伤画质"
     if style == "tiled":
         return "全屏斜纹"
     pos = {

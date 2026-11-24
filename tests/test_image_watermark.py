@@ -206,6 +206,55 @@ def test_invisible_watermark_survives_roundtrip(tmp_path: Path) -> None:
     assert got_jpeg["payload"] == payload, got_jpeg
 
 
+def test_invisible_two_tiers_trade_off_chroma_for_robustness(tmp_path: Path) -> None:
+    """两档的差别必须真的落在像素上，而不是只换个名字。
+
+    护画质档（默认）只嵌亮度，色度逐像素回填原图；抗压缩档保留库的三通道全嵌，
+    色度会有明显改动（纯色背景上的细碎色斑就是这么来的）。两档都要能从无损
+    PNG 里取回载荷——用户选哪个都不能变成"加了提取不出来"。
+    """
+    import numpy as np
+    import cv2
+
+    src = tmp_path / "src.png"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=640x360:rate=1:duration=1", "-frames:v", "1", str(src)],
+        check=True,
+    )
+
+    def _uv(path: Path) -> np.ndarray:
+        bgr, _ = invisible_wm._read_bgr(path)
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV)[:, :, 1:].astype(int)
+
+    clean = tmp_path / "clean.png"
+    robust = tmp_path / "robust.png"
+    info_clean = invisible_wm.embed(src, clean, payload="yanlian", robust=False)
+    info_robust = invisible_wm.embed(src, robust, payload="yanlian", robust=True)
+    assert "error" not in info_clean, info_clean
+    assert "error" not in info_robust, info_robust
+    assert info_clean["mode"] == "dwt-dct"
+    assert info_robust["mode"] == "dwt-dct-robust"
+
+    uv_src = _uv(src)
+    # 色度改动比例才是两档的分水岭（单点最大差会被饱和色边缘的取整噪声带偏）：
+    # 实测 640×360 上护画质档 uv 差 >2 的像素占 0.0%（全是三通道各自取整的 ±1 抖动），
+    # 抗压缩档占 12.6% —— 那一片就是肉眼看到的"细碎色斑"。
+    share_clean = (np.abs(_uv(clean) - uv_src).max(axis=2) > 2).mean()
+    share_robust = (np.abs(_uv(robust) - uv_src).max(axis=2) > 2).mean()
+    assert share_clean <= 0.01, share_clean
+    assert share_robust >= 0.05, share_robust
+
+    assert invisible_wm.extract(clean).get("verified") is True
+    assert invisible_wm.extract(robust).get("verified") is True
+
+    # 小图告警按档区分：640×360 对护画质档偏小、对全三通道档正好够
+    warn_clean = " ".join(info_clean.get("warnings") or [])
+    warn_robust = " ".join(info_robust.get("warnings") or [])
+    assert "1600×900" in warn_clean, warn_clean
+    assert "1600×900" not in warn_robust, warn_robust
+
+
 def test_clean_image_extracts_no_meaningful_text(tmp_path: Path) -> None:
     """无水印的图也能读出 12 字节，但 CRC 必须对不上——否则判定就是误报。
 
