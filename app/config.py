@@ -184,8 +184,13 @@ class Settings:
         default_factory=lambda: os.getenv("ALLOW_INSECURE_DOWNLOADS", "0").strip().lower()
         in {"1", "true", "yes", "on"}
     )
+    # 同源下载票据（/api/files/{token} 与计划 JSON）URL 的签名有效期。
+    # 2026-11-24 修正：这里是用户**实际点击**的下载链接，旧默认 600s（10 分钟）
+    # 与 index.html / terms / privacy 承诺的「1 小时有效」冲突 —— 对象还在 OBS、
+    # 票据也还在内存，链接却先 403「下载链接已失效」。默认改为 3600 与承诺一致；
+    # main._download_url() 再按 store_ttl / signed_url_ttl 取最小值兜底。
     download_ttl_seconds: int = field(
-        default_factory=lambda: max(60, min(3600, _env_int("DOWNLOAD_TTL_SECONDS", 600)))
+        default_factory=lambda: max(60, min(3600, _env_int("DOWNLOAD_TTL_SECONDS", 3600)))
     )
     access_email_to: str = field(
         default_factory=lambda: os.getenv("ACCESS_EMAIL_TO", "").strip()

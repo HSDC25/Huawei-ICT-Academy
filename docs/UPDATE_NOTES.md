@@ -11,7 +11,7 @@
 - 相关环境变量：`OBS_BUCKET_UPLOAD`、`OBS_BUCKET_DONE`（未设置时回退到 `OBS_BUCKET`）。
 
 ## 2. 短时签名 + 过期立即删除
-- 所有对外签名链接为**短时**：`SIGNED_URL_TTL_SECONDS`（默认 600s；obsutil 要求 ≥60s）。
+- 所有对外签名链接为**短时**：`SIGNED_URL_TTL_SECONDS`（默认 **3600s = 1 小时**，与页面/协议承诺一致；obsutil 要求 ≥60s）。2026-11-24 更正：早期文档写 600s，与"1 小时有效"的承诺不符，若照旧文档在 `.env` 里写死 600 会让对象 10 分钟就被删，务必检查线上 env。
 - 链接过期后，后台调度线程会**立即删除对应 OBS 对象**（源文件 + 产物），避免视频长期滞留。
 - 开关：`AUTO_DELETE_AFTER_EXPIRY=1`（默认开）。
 - 实现：`app/obs.py` 的 `sign_url_autodelete()` / `schedule_delete()`（daemon 线程 + 最小堆调度）。
@@ -47,7 +47,7 @@
 |---|---|---|
 | `OBS_BUCKET_UPLOAD` | 上传桶 | 回退 `OBS_BUCKET` |
 | `OBS_BUCKET_DONE` | 成品桶 | 回退 `OBS_BUCKET` |
-| `SIGNED_URL_TTL_SECONDS` | 短时签名有效期（秒，≥60） | 600 |
+| `SIGNED_URL_TTL_SECONDS` | 短时签名有效期（秒，≥60） | 3600（1 小时） |
 | `AUTO_DELETE_AFTER_EXPIRY` | 过期后自动删除对象 | 1 |
 | `MAAS_BUKAOPU_KEY` | 华为云 MaaS 独立 API Key（优先） | 空 |
 | `MAAS_BUKAOPU_BASE_URL` | MaaS 端点 | `https://api.modelarts-maas.com/openai/v1` |
@@ -752,3 +752,53 @@ U/V 现在是原图响应（等于噪声），一起平均会把分离度稀释�
 上一版测试只校验文件名与数量（`_全屏斜纹.png` 存在就算过），正是这一处漏了 bug。
 
 共 198 通过 / 5 跳过，`ruff check` 全过。
+
+---
+
+## 26. 下载"没到 1 小时就失效/被删"的三处时间口径（2026-11-24）
+
+### 26.1 现象
+
+用户反馈下载的东西还没到 1 小时就没了。实际有三条独立的时间线，此前互相打架：
+
+| 时间线 | 配置项 | 修复前 | 修复后 | 作用 |
+|---|---|---|---|---|
+| OBS 对象存活 + 跨域签名 | `SIGNED_URL_TTL_SECONDS` | 3600（代码）/ 600（文档） | 3600 | 到期删对象 |
+| 内存票据 / 任务结果存活 | `STORE_TTL_SECONDS` | 3600 | 3600 | LRU + TTL 淘汰 |
+| **同源票据 URL 的 HMAC 签名** | `DOWNLOAD_TTL_SECONDS` | **600（10 分钟）** | **3600** | 用户**实际点击**的链接 |
+| 预览链接 | `PREVIEW_URL_TTL_SECONDS` | 600 | 600 | 只签名不删源 |
+
+### 26.2 真正的 bug
+
+前端按"同源优先"用 `file_url`（`_ticket_url()` → `_download_url()`），而
+`_download_url()` 旧代码只按 `download_ttl_seconds=600` 签名。于是：
+
+> OBS 对象还在、内存票据也还在，用户点的那条链接**10 分钟就先过期**，
+> 403「下载链接已失效」——观感就是"没到 1 小时就被删了"。
+
+跨域 `download_url` 签的是 3600s，同源 `file_url` 签的是 600s，同一个产物两条链接
+寿命差 6 倍，而页面/条款全在承诺 1 小时。
+
+### 26.3 修复
+
+1. `DOWNLOAD_TTL_SECONDS` 默认 600 → **3600**，与承诺一致（`.env.example` 同步）。
+2. `_download_url()` 取 `min(download_ttl, store_ttl, signed_url_ttl)`：任何一项被调小，
+   链接寿命都跟着缩，绝不会出现"链接有效但对象已删"的 404。
+3. 文档口径统一：README / TECHNICAL_REPORT / UPDATE_NOTES §2 的"（默认 600s）"全部改为 3600s。
+
+### 26.4 运维提示（云端 env 需自查）
+
+代码默认已是 3600，但**云端 `.env` 若照旧文档显式写了 `SIGNED_URL_TTL_SECONDS=600`，
+默认值救不了它**——对象仍会 10 分钟被删。检查线上 env，确认：
+
+```
+SIGNED_URL_TTL_SECONDS=3600
+DOWNLOAD_TTL_SECONDS=3600
+AUTO_DELETE_AFTER_EXPIRY=1
+```
+
+### 26.5 测试
+
+`tests/test_same_origin_download.py::test_ticket_url_lives_as_long_as_the_one_hour_promise`：
+断言默认签名寿命 ≥3500s；并分别把 `signed_url_ttl_seconds` / `store_ttl_seconds` 调小，
+断言链接寿命随之缩短（防止再次出现"链接比对象活得久"或"10 分钟就过期"）。

@@ -267,7 +267,7 @@ yanlian/
 ## 更新记录（2026-11-15）
 
 - **OBS 双桶隔离**：原始上传 → `video-transcode-upload`；转码成功后的产物 → `video-transcode-done`（旧桶保留）。
-- **短时签名过期即删**：签名链接默认 600s，过期后自动删除源文件与产物（`SIGNED_URL_TTL_SECONDS` / `AUTO_DELETE_AFTER_EXPIRY`）。
+- **短时签名过期即删**：签名链接默认 **3600s（1 小时，与页面/协议承诺一致）**，过期后自动删除源文件与产物（`SIGNED_URL_TTL_SECONDS` / `AUTO_DELETE_AFTER_EXPIRY`）。同源票据链接（`DOWNLOAD_TTL_SECONDS`）同样默认 3600s，运行时再与 `store_ttl_seconds` / `signed_url_ttl_seconds` 取最小值，避免"对象还在、链接先失效"或"链接还在、对象已删"。
 - **LLM 切换华为云 MaaS**：优先读取独立 key `MAAS_BUKAOPU_KEY`（模型 `deepseek-v4.1-flash-1017`）；未配置时回退演示用 LongCat。
 ## 水印能力
 

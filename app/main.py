@@ -354,7 +354,24 @@ def _require_access(request: Request) -> None:
 
 
 def _download_url(path: str) -> str:
-    return sign_download(path, settings.download_secret, settings.download_ttl_seconds)
+    """签发同源票据 URL，有效期同时受三道 TTL 约束，取最小值。
+
+    2026-11-24 定位：旧代码只按 ``download_ttl_seconds``（默认 600s = 10 分钟）
+    签名，但页面/协议承诺"下载链接 1 小时有效"，且票据本体在内存里存
+    ``store_ttl_seconds``（3600s）、OBS 对象在 ``signed_url_ttl_seconds``（3600s）
+    后才删。结果就是**对象还没删、票据也还在，链接先失效**：用户 10 分钟后点下载
+    拿到 403「下载链接已失效」。
+
+    这里取三者最小值：既兑现"1 小时"承诺（默认三者都是 3600），又保证任何一项
+    被调小（如运维把 OBS 签名改短）时链接不会比对象/票据活得更久，避免出现
+    "链接有效但对象已删"的 404。
+    """
+    ttl = min(
+        settings.download_ttl_seconds,
+        settings.store_ttl_seconds,
+        settings.signed_url_ttl_seconds,
+    )
+    return sign_download(path, settings.download_secret, ttl)
 
 
 _download_secret_warned = False

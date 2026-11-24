@@ -201,6 +201,48 @@ def test_ticket_requires_signature_when_secret_is_set(gif_result: dict) -> None:
         object.__setattr__(settings, "allow_insecure_downloads", True)
 
 
+def test_ticket_url_lives_as_long_as_the_one_hour_promise() -> None:
+    """同源票据必须和页面/协议承诺的「1 小时有效」一致，且不超过对象存活时间。
+
+    2026-11-24 线上问题：对象与票据本体都活 1 小时，唯独**用户实际点击**的同源
+    票据链接只签了 600s（10 分钟）。用户过一会儿再点就 403「下载链接已失效」，
+    观感就是"下载的东西还没到 1 小时就被删了"。这里同时钉住两条：
+      1. 默认签名寿命 ≥ 3500s（即兑现 1 小时承诺，允许少量时钟/测试误差）；
+      2. 永不超过 store_ttl / signed_url_ttl 的最小值（否则链接比对象活得久，
+         点开就是 404「产物不存在或已过期」）。
+    """
+    def _expire_delta() -> int:
+        signed = main._download_url("/api/files/ttl-probe")
+        query = signed.split("?", 1)[1] if "?" in signed else ""
+        exp = next(
+            (int(v) for k, v in (p.split("=", 1) for p in query.split("&")) if k == "exp"),
+            0,
+        )
+        return exp - int(__import__("time").time())
+
+    original = {
+        name: getattr(settings, name)
+        for name in ("download_secret", "download_ttl_seconds",
+                     "store_ttl_seconds", "signed_url_ttl_seconds")
+    }
+    try:
+        object.__setattr__(settings, "download_secret", "ttl-test-secret")
+        object.__setattr__(settings, "download_ttl_seconds", 3600)
+        object.__setattr__(settings, "store_ttl_seconds", 3600)
+        object.__setattr__(settings, "signed_url_ttl_seconds", 3600)
+        assert _expire_delta() >= 3500, "同源链接必须约 1 小时有效，不能只有 10 分钟"
+
+        # 任一 TTL 被调小时，链接必须跟着缩短，绝不能比对象/票据活得更久。
+        object.__setattr__(settings, "signed_url_ttl_seconds", 120)
+        assert _expire_delta() <= 120, "链接比 OBS 对象活得久，过期后会点出 404"
+        object.__setattr__(settings, "signed_url_ttl_seconds", 3600)
+        object.__setattr__(settings, "store_ttl_seconds", 90)
+        assert _expire_delta() <= 90, "链接比内存票据活得久，过期后会点出 404"
+    finally:
+        for name, value in original.items():
+            object.__setattr__(settings, name, value)
+
+
 def test_frontend_takes_over_ticket_downloads() -> None:
     """前端要拦下票据链接的点击，把服务端 detail 说给用户，而不是交给浏览器。"""
     root = Path(__file__).resolve().parent.parent

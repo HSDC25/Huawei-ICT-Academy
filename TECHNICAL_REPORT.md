@@ -88,7 +88,7 @@ Caddy (反向代理 + 静态文件)
 5. FFmpeg 加水印（overlay 滤镜）
 6. FFmpeg 截取 3 张封面帧（5s/10s/15s）
 7. obsutil cp 上传结果到**成品桶**（`obs://video-transcode-done/output/{id}/...`），仅转码成功后写入
-8. obsutil sign 生成**短时**下载 URL（默认 600s），并登记“过期即删”源文件与产物
+8. obsutil sign 生成**短时**下载 URL（默认 3600s = 1 小时），并登记“过期即删”源文件与产物
 9. 返回结果 + 下载链接
 
 **规划流程：**
@@ -354,7 +354,7 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 | 访问令牌 | `X-Access-Token` 请求头验证（上传/转码/计划需要） |
 | 限流 | 滑动窗口，按 IP 分桶；`assets`（上传/媒体/图片）180/min、`plans` 12/min、`jobs` 6/min、`downloads`（`/api/files/{token}`）30/min。分块 `PUT .../chunks/*` 不限流；`/api/session` 走票据校验、不参与限流 |
 | 并发闸 | 同步媒体端点 `MEDIA_CONCURRENCY`（默认 2）；异步转码 `TRANSCODE_CONCURRENCY`（默认 2），名额满直接 429 + `Retry-After` 并回滚任务登记，不排队 |
-| 结果下载 | OBS **短时预签名** URL（默认 600s），过期后源文件与产物**自动删除** |
+| 结果下载 | OBS **短时预签名** URL（默认 3600s = 1 小时），过期后源文件与产物**自动删除** |
 | 计划下载 | HMAC 签名链接（`DOWNLOAD_TTL_SECONDS`）；未配 `DOWNLOAD_SECRET` 时按 `ALLOW_INSECURE_DOWNLOADS` 决定放行或 503 |
 | 上传安全 | 文件名净化（防路径遍历）、流式写入（防内存 DoS）、上限 2GB（MAX_UPLOAD_MB=2048） |
 | CSP 头 | Caddy 设置 Content-Security-Policy，限制资源来源 |
@@ -382,7 +382,7 @@ LLM_MAX_RETRIES=3
 
 # 上传限制
 MAX_UPLOAD_MB=2048
-SIGNED_URL_TTL_SECONDS=600
+SIGNED_URL_TTL_SECONDS=3600
 AUTO_DELETE_AFTER_EXPIRY=1
 
 # 访问控制
@@ -553,7 +553,7 @@ done
          → ffmpeg 加水印 (overlay)
          → ffmpeg 截帧 (3 张, HDR 加 tone mapping)
          → obsutil cp 上传结果到**成品桶** output/{id}/（仅转码成功后）
-         → obsutil sign 生成短时(600s)下载 URL，过期即删源+产物
+         → obsutil sign 生成短时(3600s)下载 URL，过期即删源+产物
          → 返回 {result_id, download_url, screenshots, size, duration}
          ↓
 步骤 5: 用户点击下载链接
@@ -695,7 +695,7 @@ done
 本轮集中改造，当前系统实际状态如下：
 
 - **OBS 双桶隔离**：原始上传写入「上传桶」`video-transcode-upload`；转码/截图产物**仅在转码成功后**写入「成品桶」`video-transcode-done`。旧桶 `video-transcode` 保留历史与 `backup/`。
-- **短时签名 + 过期即删**：所有对外签名链接为短时（`SIGNED_URL_TTL_SECONDS`，默认 600s）；链接过期后后台调度线程**立即删除**对应 OBS 对象（源文件 + 产物），`AUTO_DELETE_AFTER_EXPIRY=1`。
+- **短时签名 + 过期即删**：所有对外签名链接为短时（`SIGNED_URL_TTL_SECONDS`，默认 3600s）；链接过期后后台调度线程**立即删除**对应 OBS 对象（源文件 + 产物），`AUTO_DELETE_AFTER_EXPIRY=1`。
 - **LLM 切换华为云 MaaS**：优先用独立 key `MAAS_BUKAOPU_KEY` 调用 `deepseek-v4.1-flash-1017`（便于分开统计）；未配置时回退演示用 LongCat-2.5。**提交前须配置该 key**，以与本文档 MaaS 口径一致。
 - **安全修复**：上传文件名净化（防路径遍历）、流式写入（防内存 DoS，上限 2GB）、限流覆盖 `uploads*`（分块 PUT 不限流；`/api/session` 走票据、不限流）、水印位置大小写修复。
 - **无内容审核（如实声明）**：未接入云端内容审核或人工审核；「成品桶」门禁为「转码成功」，不含内容审核。
