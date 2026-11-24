@@ -286,6 +286,12 @@ FRAME_PREVIEW_LIMIT = 6
 # 两档都走 DWT-DCT 盲水印，都不做视频（见 _prepare_watermark_asset）。
 INVISIBLE_STYLES = {"invisible", "invisible_robust"}
 
+# 水印默认文案。斜纹（tiled）**必须**有字，这一点比"文案是否优美"重要：
+# 空文案会让 _create_pattern_tile 退化成"只有斜线"的底纹（线 alpha 也从 80 回到
+# 255，反而更抢眼），用户看到的就是"全屏斜纹还真的是全屏斜纹啊，字都没有？"
+# （2026-11-24 第二次复现：LLM 计划里 tiled 的 text 是空串，产物是纯斜线）。
+DEFAULT_WATERMARK_TEXT = "靠谱的不靠谱工坊"
+
 
 _REPORT_DROP_KEYS = {
     # 签名 URL / STS token / 逐帧 URL 列表都属于临时凭证，不写进可下载的报告
@@ -1052,6 +1058,11 @@ def _create_pattern_tile(
     except (ValueError, TypeError):
         r = g = b = 255
 
+    # 兜底：斜纹的文案为空时用默认文案，绝不退化成"只有斜线"。
+    # 上游（LLM 计划 / 前端手填 / 复校验）任何一处把 text 传成空串，这里都接住。
+    if style == "tiled" and not str(text or "").strip():
+        text = DEFAULT_WATERMARK_TEXT
+
     # 斜纹相位表达式：45°→X+Y，-45°→X-Y，其他→X+tan(a)*Y
     a = float(angle_deg) % 180
     if abs(a - 45) < 3:
@@ -1559,7 +1570,9 @@ def _prepare_watermark_asset(
     第二层就可能叠成第一层的图案。
     """
     params = params or {}
-    text = str(params.get("text", "靠谱的不靠谱工坊"))
+    # 注意不能写成 params.get("text", DEFAULT)：LLM 计划里通常**有这个键但值是空串**，
+    # 默认值参数救不了空串。斜纹在下面单独兜底，其余样式保留"空文案=不加字"的老行为。
+    text = str(params.get("text") or "").strip()
     position = str(params.get("position", "BottomRight"))
     style = str(params.get("style", "text") or "text").lower()
     opacity = float(params.get("opacity", 0) or 0)
@@ -1599,6 +1612,10 @@ def _prepare_watermark_asset(
         spacing = int(params.get("spacing", 24) or 24)
         angle = float(params.get("angle", 45) or 45)
         color = str(params.get("color", "0xFFFFFF") or "0xFFFFFF")
+        if not text:
+            # 斜纹的主体是斜排文字，空文案只剩底纹线 —— 这条路 2026-11-24 被用户
+            # 连提两次（"字都没有"），所以无文案时强制回落到默认文案。
+            text = DEFAULT_WATERMARK_TEXT
         path = tmp / f"{tag}_tiled.png"
         # 文案跟着走：斜纹必须是"斜排文字 + 底纹线"，只有线不叫水印
         _create_pattern_tile(path, style=style, angle_deg=angle, spacing=spacing,

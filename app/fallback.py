@@ -165,6 +165,11 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         if match:
             text = match.group(1).strip()
 
+    # 括号只是用户标注队名/备注的写法，不属于水印内容：
+    # "图片全屏斜纹水印（不靠谱队）" 会连全角括号一起烧进画面（2026-11-24 实测）。
+    # 剥空则交给第 3 步落默认文案。
+    text = text.strip("（）()【】[]「」『』“”\"'　 ")
+
     # 滚动方向：以前算出来就丢掉了（ruff F841），下游 `wm_extra.get("scroll_dir", "rtl")`
     # 永远拿到默认值 —— 用户说"从左到右"实际还是右到左。现在写进 extra 一路带下去。
     if "从左到右" in prompt or "左到右" in prompt or "ltr" in lower:

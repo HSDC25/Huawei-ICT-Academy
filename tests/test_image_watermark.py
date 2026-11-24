@@ -456,3 +456,55 @@ def test_tiled_watermark_visible_pattern(tmp_path: Path) -> None:
     after = _phase_score(out, 192, 144)
     assert abs(before) < 0.5, f"干净图不该有相位结构（score={before:+.2f}）"
     assert after > 1.5, f"斜纹水印强度不足（score={after:+.2f}）"
+
+
+def _tile_alpha_stats(path: Path) -> tuple[int, int]:
+    """统计斜纹素材两层的像素数：(底纹线 alpha≈80 的个数, 文字 alpha≈255 的个数)。
+
+    斜纹素材是"斜排文字 + 更淡的同角度细线"两层合成的遮罩，alpha 天然分档：
+    线固定 80/255、文字 255/255。按档计数就能分别判定"线在不在""字在不在"，
+    不用解 PNG、也不依赖 OpenCV —— 上一版测试只校验文件名和数量，
+    正好漏掉了"文件名叫全屏斜纹、实际上只有条纹没有字"这个 bug。
+    """
+    size = subprocess.run(
+        [_ffprobe(), "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip().split(",")
+    width, height = int(size[0]), int(size[1])
+    raw = subprocess.run(
+        [_ffmpeg(), "-v", "error", "-i", str(path), "-vf", "format=rgba",
+         "-f", "rawvideo", "-"],
+        capture_output=True,
+    ).stdout
+    assert len(raw) == width * height * 4, f"rgba 帧长度异常：{len(raw)} != {width * height * 4}"
+    alpha = raw[3::4]
+    line = sum(1 for a in alpha if 60 <= a <= 100)
+    text = sum(1 for a in alpha if a >= 200)
+    return line, text
+
+
+def test_tiled_pattern_always_ships_text(tmp_path: Path) -> None:
+    """斜纹必须带斜排文字 —— 文案为空时回落默认文案，而不是退化成纯条纹。
+
+    用户 2026-11-24 连提两次"全屏斜纹还真的是全屏斜纹啊，字都没有？""为什么还是没有
+    文字，默认也没有，指定也没有"。根因有两层：
+      1. 旧实现只画 geq 斜线，压根没有文字层；
+      2. 加了文字层之后，文案为空串时仍走"只有线"的分支，而且线的 alpha 会从 80
+         回到 255 —— 比带字时更亮，于是线上产物看上去就是"一屏更亮的纯斜纹"。
+    这里直接从素材的 alpha 分档判定，任一层缺失都会失败。
+    """
+    _ffmpeg()
+    _ffprobe()
+    from app import transcode_service as ts
+
+    prep = ts._prepare_watermark_asset(
+        {"style": "tiled", "text": "", "position": "Center"},
+        tmp_path, 800, 600, is_still_source=True, tag="t",
+    )
+    assert prep["path"] is not None and prep["path"].exists()
+    assert prep["text"].strip(), "斜纹文案为空时必须回落默认文案，否则退化成纯条纹"
+
+    line, text = _tile_alpha_stats(prep["path"])
+    assert line > 0, "斜纹素材缺少底纹线层"
+    assert text > 200, f"斜纹素材里没有文字像素（text={text}）"
