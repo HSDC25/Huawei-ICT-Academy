@@ -391,6 +391,42 @@ def test_pipeline_skips_invisible_watermark_for_video(tmp_path: Path, obs_stub) 
     assert any("仅支持图片" in w for w in (result.get("warnings") or [])), result.get("warnings")
 
 
+@pytest.mark.parametrize("position", ["Scroll", "CenterScroll"])
+@pytest.mark.parametrize("style", ["invisible", "invisible_robust"])
+def test_video_invisible_watermark_never_burns_visible_scrolling_text(
+    tmp_path: Path, position: str, style: str
+) -> None:
+    """视频压根不给隐形水印这个功能：滚动位置也不能把文案烧成可见字。
+
+    2026-11-25 审计 H2：_prepare_watermark_asset 只把素材 path 置 None 并告警，
+    文案 text 仍留着；_build_transcode_args 的滚动分支只看 `watermark_text`
+    是否非空、不看 style，于是 "滚动的隐形水印" 会被 drawtext 画成一行明字，
+    与"视频跳过隐形水印"的口径直接冲突。
+    """
+    from app import transcode_service as ts
+
+    # 素材准备层：视频隐形档必须连文案一起清空。
+    prep = ts._prepare_watermark_asset(
+        {"style": style, "text": "客户名单", "position": position},
+        tmp_path, 320, 180, is_still_source=False, tag="vid",
+    )
+    assert prep["path"] is None
+    assert prep["text"] == "", "视频隐形水印的文案必须一并清掉，否则滚动分支会烧成可见字"
+    assert any("仅支持图片" in w for w in prep["warnings"])
+
+    # 滤镜层双保险：即使绕过素材准备、直接传 text + invisible，也不准出 drawtext。
+    args = ts._build_transcode_args(
+        tmp_path / "in.mp4", tmp_path / "out.mp4", None, 2.0, 1.0,
+        watermark_path=None, watermark_position=position, watermark_text="客户名单",
+        width=320, height=180, wm_style=style, wm_opacity=0.08,
+    )
+    vf = args[args.index("-vf") + 1] if "-vf" in args else ""
+    complex_filter = args[args.index("-filter_complex") + 1] if "-filter_complex" in args else ""
+    assert "drawtext" not in vf and "drawtext" not in complex_filter, (
+        f"视频隐形水印被烧成可见滚动字：style={style} position={position}"
+    )
+
+
 def _phase_score(path: Path, width: int, height: int, spacing: int = 24, line_w: int = 2) -> float:
     """45° 斜纹的可检出度：(x+y)%spacing 落在 [0,line_w) 的相位均值 − 其余相位均值。
 

@@ -842,8 +842,11 @@ def _build_transcode_args(
             "-map", "[v]", "-map", "0:a?",
         ])
         used_complex = True
-    elif _is_scroll and watermark_text:
-        # 文字滚动水印：drawtext 动态 x
+    elif _is_scroll and watermark_text and _style not in INVISIBLE_STYLES:
+        # 文字滚动水印：drawtext 动态 x。
+        # 隐形两档在视频上必须彻底跳过：_prepare_watermark_asset 已把这类 text 清空，
+        # 这里再挡一次，防止将来有调用点绕过素材准备、直接传 text+invisible 进来
+        # 把"隐形水印"烧成一行看得见的滚动字（图片链 watermark_image 有同样的早退）。
         fontfile = _resolve_cjk_font()
         font_size = max(22, round(max(width, height) * 0.036))
         margin = max(16, round(height * 0.05))
@@ -1607,6 +1610,11 @@ def _prepare_watermark_asset(
         # 隐形水印只做图片（DWT-DCT 盲水印）。视频逐帧 DWT 在无 GPU 机器上太慢，
         # H.264 量化又会削弱系数，所以视频明确跳过并告警，不退化成"看得见的斜纹"。
         if not is_still_source:
+            # 关键：连文案一起清掉。只把 path 设为 None 不够 —— 滚动位置分支
+            # （_build_transcode_args 的 `elif _is_scroll and watermark_text`）
+            # 不看 style，会拿这段 text 走 drawtext 烧成可见滚动字。
+            # 视频压根不给隐形水印这个功能，文案必须一起消失。
+            text = ""
             warnings.append("隐形水印仅支持图片，本次视频未叠加水印。")
     elif style == "tiled":
         spacing = int(params.get("spacing", 24) or 24)
