@@ -284,6 +284,102 @@ def test_obs_credentials_not_in_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         assert (tmp_path / ".obsutilconfig").stat().st_mode & 0o777 == 0o600
 
 
+# ── 自动删除：同一对象重复调度只留最新、失败重试、重启可恢复 ──────────────
+def test_delete_scheduling_dedupes_and_persists(monkeypatch, tmp_path: Path) -> None:
+    """同一 key 重复签名不得让旧 deadline 提前删对象；重启后待删任务要能重建。
+
+    2026-11-25 审计 H5：旧 schedule_delete 直接 heappush，同一对象被多次签名时
+    堆里多条 deadline，最早那条到点就把仍被新链接引用的对象删了；且队列只在
+    内存，服务重启后对象永远不删，违背"1 小时过期即删"的协议承诺。
+    """
+    import json
+
+    from app import obs
+
+    state_file = tmp_path / "pending-deletes.json"
+    monkeypatch.setattr(obs, "_DELETE_STATE_FILE", state_file)
+    monkeypatch.setattr(obs, "settings", Settings(
+        obs_ak="ak", obs_sk="sk", auto_delete_after_expiry=True,
+    ))
+    # 阻止 worker 真起线程：这里只验证调度/持久化的数据结构。
+    monkeypatch.setattr(obs, "_ensure_delete_worker", lambda: None)
+    with obs._delete_lock:
+        obs._delete_heap.clear()
+        obs._delete_deadlines.clear()
+        obs._delete_seq = 0
+
+    try:
+        obs.schedule_delete("done", "input/u/f.mp4", 100)
+        first = obs._delete_deadlines[("done", "input/u/f.mp4")]
+        obs.schedule_delete("done", "input/u/f.mp4", 300)
+        second = obs._delete_deadlines[("done", "input/u/f.mp4")]
+        assert second > first, "重复调度应更新为更晚的 deadline"
+        assert len(obs._delete_heap) == 2, "旧任务留在堆里但出队时会被 seq 校验丢弃"
+        assert len(obs._delete_deadlines) == 1
+
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        assert len(data) == 1 and data[0]["key"] == "input/u/f.mp4"
+
+        # 模拟重启：清空内存，从文件重建。
+        with obs._delete_lock:
+            obs._delete_heap.clear()
+            obs._delete_deadlines.clear()
+        obs._load_delete_state()
+        assert obs._delete_deadlines[("done", "input/u/f.mp4")] == second
+    finally:
+        with obs._delete_lock:
+            obs._delete_heap.clear()
+            obs._delete_deadlines.clear()
+
+
+# ── OBS 大输出：下载走 DEVNULL，上传走临时文件（保留 403 自愈） ────────────
+def test_obsutil_output_modes_avoid_pipe_and_keep_errors(monkeypatch, tmp_path: Path) -> None:
+    """下载/上传都必须避开 obsutil 进度条撑爆管道，但上传要留住错误文本。
+
+    2026-11-25 审计 H3：55db3f5 只给下载加了 quiet=True；上传侧仍是
+    capture_output=True，同样的管道阻塞风险。但不能照抄 quiet —— 上传靠
+    stderr 里的 403/ExpiredToken 关键字做凭证自愈，导 DEVNULL 会废掉自愈。
+    方案：上传用 stderr_to_file，stderr 写临时文件（无管道缓冲限制）。
+    """
+    import subprocess
+
+    from app import obs
+
+    monkeypatch.setattr(obs, "_obs_env", {"OBS_ACCESS_KEY_ID": "ak", "OBS_SECRET_ACCESS_KEY": "sk"})
+    calls: list[dict] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(obs.subprocess, "run", fake_run)
+
+    # 下载：stdout/stderr 都导 DEVNULL，不产生管道。
+    obs._obsutil("cp", "obs://b/k", str(tmp_path), quiet=True, timeout=1)
+    assert calls[-1].get("stdout") == subprocess.DEVNULL
+    assert calls[-1].get("stderr") == subprocess.DEVNULL
+    assert "capture_output" not in calls[-1]
+
+    # 上传：stdout 导 DEVNULL、stderr 写文件，且能读回错误文本供自愈识别。
+    real_run = subprocess.run
+
+    def run_with_stderr(cmd, **kwargs):
+        err_file = kwargs.get("stderr")
+        if hasattr(err_file, "write"):
+            err_file.write(b"ERROR: ExpiredToken, please refresh\n")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(obs.subprocess, "run", run_with_stderr)
+    result = obs._obsutil("cp", str(tmp_path / "x"), "obs://b/k",
+                          stderr_to_file=True, timeout=1)
+    assert "ExpiredToken" in (result.stderr or "")
+
+    # 默认模式仍走 capture_output（sign/rm/du/ls 需要文本回显）。
+    monkeypatch.setattr(obs.subprocess, "run", fake_run)
+    obs._obsutil("sign", "obs://b/k", timeout=1)
+    assert calls[-1].get("capture_output") is True
+
+
 # ── H-3: Caddy 配置必须删除认证头 ────────────────────────────────────────
 def test_caddy_config_redacts_auth_headers():
     root = Path(__file__).resolve().parents[1]
@@ -291,3 +387,138 @@ def test_caddy_config_redacts_auth_headers():
         text = (root / name).read_text(encoding="utf-8")
         assert "request>headers>X-Access-Token delete" in text, name
         assert "request>headers>Authorization delete" in text, name
+
+# ── 审计 M3/M4：凭证过期统一自愈 + 配置写入/配额缓存并发安全 ──────────────
+def test_obsutil_refreshes_credentials_on_expired_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """STS 过期时 sign/rm/du/ls 也必须强制刷新一次并重跑，不能一直 403。"""
+    import subprocess
+
+    from app import obs
+
+    monkeypatch.setattr(obs, "_obs_env", {"OBS_ACCESS_KEY_ID": "ak"})
+    calls: list[tuple[tuple[str, ...], dict]] = []
+
+    def fake_once(*args, **kwargs):
+        calls.append((args, kwargs))
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(list(args), 403, "", "ERROR: ExpiredToken")
+        return subprocess.CompletedProcess(list(args), 0, "https://signed.example/f", "")
+
+    refreshed: list[bool] = []
+    monkeypatch.setattr(obs, "_obsutil_once", fake_once)
+    monkeypatch.setattr(
+        obs, "refresh_obs_credentials", lambda force=False: refreshed.append(force) or True
+    )
+    obs._credential_retry_local.retrying = False
+
+    result = obs._obsutil("sign", "obs://b/k", timeout=1)
+
+    assert result.returncode == 0 and "https://signed.example/f" in result.stdout
+    assert len(calls) == 2 and calls[0] == calls[1], "刷新后必须用同样参数重跑一次"
+    assert refreshed == [True], "必须 force=True 刷新，否则签名未变还会 403"
+
+    # 二次仍失败时不能无限递归：thread-local 标志只允许刷新一轮。
+    obs._credential_retry_local.retrying = False
+    calls.clear()
+    refreshed.clear()
+    def always_expired(*args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(list(args), 403, "", "ExpiredToken")
+
+    monkeypatch.setattr(obs, "_obsutil_once", always_expired)
+    failed = obs._obsutil("sign", "obs://b/k", timeout=1)
+    assert failed.returncode == 403
+    assert len(calls) == 2 and refreshed == [True], "只刷新一轮，不能无限重试"
+
+    # 下载走 quiet，拿不到 stderr；cp -f 幂等，失败同样刷新重试一次。
+    obs._credential_retry_local.retrying = False
+    calls.clear()
+    refreshed.clear()
+
+    def fake_quiet(*args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(list(args), 1, None, None)
+
+    monkeypatch.setattr(obs, "_obsutil_once", fake_quiet)
+    obs._obsutil("cp", "obs://b/k", "/tmp/dst", quiet=True, timeout=1)
+    assert len(calls) == 2 and refreshed == [True], "quiet 下载失败也要自愈重试一次"
+
+
+def test_obs_config_refresh_is_serialized(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """并发刷新同一份凭据时，签名比对与写文件必须在同一临界区内。"""
+    import threading
+    import time
+
+    from app import obs
+
+    monkeypatch.setattr(obs, "settings", Settings(
+        obs_ak="ak", obs_sk="sk", obs_endpoint="obs.test"
+    ))
+    monkeypatch.setattr(obs, "_OBS_HOME", tmp_path)
+    monkeypatch.setattr(obs, "_OBS_CONFIG", tmp_path / ".obsutilconfig")
+    monkeypatch.setattr(obs, "_OBS_CRED_FILE", tmp_path / "no-such-creds")
+    monkeypatch.setattr(obs, "_obs_env", {})
+    monkeypatch.setattr(obs, "_obs_cred_signature", None)
+
+    writes: list[str] = []
+
+    def counted_write(ak: str, sk: str, token: str) -> None:
+        writes.append(ak)
+        time.sleep(0.03)  # 放大临界区，旧代码会在这里被其他线程穿透
+
+    monkeypatch.setattr(obs, "_write_obs_config", counted_write)
+
+    barrier = threading.Barrier(5)
+    outcomes: list[bool] = []
+
+    def worker() -> None:
+        barrier.wait()
+        outcomes.append(obs.refresh_obs_credentials(force=False))
+
+    threads = [threading.Thread(target=worker) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert all(outcomes) and len(outcomes) == 5
+    assert writes == ["ak"], f"同一凭据并发刷新只应写一次，实际写了 {len(writes)} 次"
+
+
+def test_bucket_usage_probe_is_single_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """配额缓存失效时，并发请求只能有一个线程真去跑 du/ls。"""
+    import threading
+    import time
+
+    from app import obs
+
+    cache: dict = {}
+    monkeypatch.setattr(obs, "_usage_cache", cache)
+    probes: list[str] = []
+
+    def fake_probe(bucket: str) -> int:
+        probes.append(bucket)
+        time.sleep(0.03)
+        return 123456
+
+    monkeypatch.setattr(obs, "_probe_bucket_usage", fake_probe)
+
+    barrier = threading.Barrier(6)
+    results: list[int | None] = []
+
+    def worker() -> None:
+        barrier.wait()
+        results.append(obs.bucket_usage_bytes("single-flight-test-bucket"))
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert probes == ["single-flight-test-bucket"], probes
+    assert results == [123456] * 6
+
+

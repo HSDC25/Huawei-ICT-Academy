@@ -278,3 +278,51 @@ def test_frontend_prefers_file_url() -> None:
     assert "result.frames_zip_file_url || result.frames_zip_url" in transcode_js
     # 其余产物链接同样优先同源
     assert "a.file_url || a.download_url" in transcode_js
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("output/abc123/pic.png", "done"),
+        ("done/abcdef/animation.gif", "done"),
+        ("done/abcdef/clip.mp4", "done"),
+        ("input/abcdef/src.mp4", "upload"),
+    ],
+)
+def test_ticket_bucket_matches_product_namespace(key: str, expected: str) -> None:
+    """同源票据必须按产物所在的桶找对象，否则点下载就是 404。
+
+    2026-11-25 审计 H1：_bucket_for_key 只认 ``output/``；但图片缩放、GIF 合成、
+    GIF 帧 ZIP、视频裁剪、高光片段这 5 个同步端点都把产物存进 ``done/`` 前缀
+    （实际落在成品桶），票据却判成上传桶 → 用户点 file_url 拿不到对象。
+    """
+    bucket = main._bucket_for_key(key)
+    want = settings.obs_bucket_done if expected == "done" else settings.obs_bucket_upload
+    assert bucket == want, f"{key} 应落在 {want}，实际 {bucket}"
+
+
+def test_ticket_index_and_store_evict_together(monkeypatch) -> None:
+    """两套 LRU 必须同步淘汰：不能让索引指向已被存储侧清掉的死票据。
+
+    2026-11-25 审计 M1：download_tickets 与 _ticket_index 各自按 max_stored_items
+    淘汰，命中时又都没 move_to_end。高并发下索引可能留着已淘汰的 token，
+    页面拿到链接点下去就是 403。
+    """
+    from dataclasses import replace
+
+    main.download_tickets.clear()
+    main._ticket_index.clear()
+    monkeypatch.setattr(main, "settings", replace(main.settings, max_stored_items=2))
+    try:
+        urls = [main._ticket_url(f"done/u/{i}.png", f"{i}.png") for i in range(4)]
+        tokens = [u.split("/api/files/")[1].split("?")[0] for u in urls]
+        assert len(main._ticket_index) == 2
+        assert set(main.download_tickets) == {tokens[-1], tokens[-2]}
+
+        # 命中旧产物也要刷新 LRU 位置，不能让它立刻被下一次签发挤掉
+        main._ticket_url("done/u/2.png", "2.png")
+        assert list(main._ticket_index)[-1][0] == "done/u/2.png"
+        assert tokens[-2] in main.download_tickets
+    finally:
+        main.download_tickets.clear()
+        main._ticket_index.clear()

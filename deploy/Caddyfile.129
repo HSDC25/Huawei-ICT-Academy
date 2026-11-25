@@ -63,7 +63,12 @@ https://129.204.17.193 {
 			request_body {
 				max_size 128KB
 			}
-			reverse_proxy 127.0.0.1:8000
+			reverse_proxy 127.0.0.1:8000 {
+				# 覆盖客户端可能伪造的 X-Real-IP：应用层 TRUST_PROXY_HEADERS=1 时
+				# 信任此头做限流分桶；若代理不覆盖，攻击者可每请求换一个 IP
+				# 绕过 plans/jobs/uploads/downloads 全部分桶（审计 M2）。
+				header_up X-Real-IP {http.request.remote.host}
+			}
 		}
 
 		# 静态资源由 Caddy 直接提供（/static/* 去掉前缀后映射到 static 目录）

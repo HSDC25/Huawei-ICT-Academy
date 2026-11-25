@@ -1,6 +1,7 @@
 """GIF 合成/逐帧、视频裁剪、时间解析 单测。"""
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -202,3 +203,63 @@ def test_resize_image_priority(tmp_path: Path, src_video: Path) -> None:
 
     r = resize_image(frame, tmp_path / "none.png")
     assert "error" in r
+
+
+# ── 审计 M5：裁剪 + 水印/转码组合，裁剪必须真正作用到主输出 ──────────────
+def test_clip_and_watermark_compose(
+    tmp_path: Path, src_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一份计划里同时要裁剪和加水印时，成品必须是裁剪后的片段加水印。
+
+    旧代码只有"纯裁剪"分支会调用 clip_video；一旦计划里还有 watermark/transcode
+    步，就落进通用编码分支，media_op 被静默忽略——用户拿到整片加水印，
+    完全不是他要求的时间窗。修法：裁剪作为前置步骤执行，编码链以其为输入。
+    """
+    from app import transcode_service as ts
+    from app.models import MediaInfo
+
+    uploaded: dict[str, Path] = {}
+
+    def fake_download(key, dest, bucket=None):
+        return src_video
+
+    def fake_upload(path, key, bucket=None):
+        target = tmp_path / "uploaded" / Path(key).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        uploaded[key] = target
+        return True
+
+    monkeypatch.setattr(ts, "download_from_obs", fake_download)
+    monkeypatch.setattr(ts, "upload_to_obs", fake_upload)
+    monkeypatch.setattr(ts, "sign_url_autodelete", lambda *a, **k: "https://example.invalid/f")
+    monkeypatch.setattr(ts, "schedule_delete", lambda *a, **k: None)
+
+    media = MediaInfo(
+        kind="upload", upload_id="clipwm" + "0" * 10, filename="src.mp4",
+        content_type="video/mp4", size_bytes=src_video.stat().st_size,
+        duration_seconds=3.0, width=320, height=180, codec="mpeg4", probe_status="ok",
+    )
+    plan = {
+        "title": "裁剪并加文字水印",
+        "pipeline": [
+            {"id": "inspect", "tool": "video.inspect", "title": "读元数据",
+             "description": "", "params": {}},
+            {"id": "clip", "tool": "media.clip", "title": "裁剪 0.5-1.5 秒",
+             "description": "", "params": {"start": 0.5, "end": 1.5, "precise": False}},
+            {"id": "wm", "tool": "local.watermark", "title": "文字水印",
+             "description": "", "params": {"style": "text", "text": "测试水印",
+                                            "position": "BottomRight"}},
+        ],
+    }
+    result = ts.transcode(media.upload_id, media.filename, plan, media.model_dump(), None)
+    assert result["status"] == "succeeded", result.get("error")
+    assert result.get("clip_applied_before_encode") is True, result
+    assert any("裁剪已作为前置步骤" in w for w in (result.get("warnings") or [])), result
+
+    outputs = [p for p in uploaded.values() if p.suffix == ".mp4" and "clipped" not in p.name]
+    assert outputs, uploaded
+    info = ts.probe_metadata(outputs[0])
+    assert 0.4 <= float(info.get("duration_seconds") or 0) <= 1.6, (
+        f"成品时长应接近裁剪后的 1 秒，而不是整片 3 秒：{info}"
+    )

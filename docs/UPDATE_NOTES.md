@@ -802,3 +802,41 @@ AUTO_DELETE_AFTER_EXPIRY=1
 `tests/test_same_origin_download.py::test_ticket_url_lives_as_long_as_the_one_hour_promise`：
 断言默认签名寿命 ≥3500s；并分别把 `signed_url_ttl_seconds` / `store_ttl_seconds` 调小，
 断言链接寿命随之缩短（防止再次出现"链接比对象活得久"或"10 分钟就过期"）。
+
+---
+
+## 27. 全面审计后的 12 项修复（2026-11-25）
+
+> 完整清单与复现细节见 `docs/全面审计报告_20261125.md`。本次只动本机代码，
+> **未推送、未重启云端服务**。修复后 `pytest` 214 通过 / 5 跳过，`ruff check .` 全过。
+
+### 27.1 会直接坏功能的三项
+
+- **同源下载拿错桶（H1）**：5 个同步媒体端点（缩放 / GIF / 帧 ZIP / 裁剪 / 高光）产物用
+  `done/` 前缀，票据只认 `output/`，点下载就去上传桶找 → 404。现按 `output/` + `done/`
+  双前缀判成品桶，并加参数化测试。
+- **视频隐形水印烧成滚动明字（H2）**：产品口径是视频根本不给这个功能，但滚动位置会绕过
+  早退走 drawtext。现入口连文案一起清空 + 滤镜分支排除隐形两档，四种组合参数化回归。
+- **裁剪 + 水印组合丢裁剪（M5）**：一份计划里同时有 `media.clip` 与 watermark 时，
+  旧代码走进通用编码分支，`media_op` 被静默忽略。现把裁剪真正执行成中间文件，
+  编码链以它为输入、按裁剪后时长算码率；裁剪失败显式报错，绝不拿整片冒充。
+
+### 27.2 OBS 层四项
+
+- **上传管道阻塞（H3）**：上传不再 `capture_output=True` 吞进度条，改 `stderr_to_file=True`
+  写临时文件；stdout 导 `DEVNULL`，但保留 stderr 里的 403/ExpiredToken 供自愈。
+- **凭证过期统一自愈（M3）**：以前只有上传会识别 403；现在 `_obsutil` 统一包装，
+  sign/download/list/du/rm 任一条命令发现凭证过期都强制刷新并重跑一次，thread-local 防递归。
+- **配置并发写（M4）**：刷新凭据加写锁、临时文件名带 pid/thread、原子替换；
+  配额探测按桶 single-flight，并发请求不再各自跑一遍 `du`/`ls`。
+- **删除任务重启丢失（H5）**：待删队列落 `pending-deletes.json`，同 key 去重 + seq 校验 +
+  失败重试，服务重启后按原 deadline 继续删，兑现"1 小时过期即删"。
+
+### 27.3 鉴权与工程化五项
+
+- 票据两套 LRU 同步淘汰（M1）：命中也 `move_to_end`，淘汰索引时同步清存储侧 token。
+- 代理层强制覆盖 `X-Real-IP`（M2）：客户端伪造 IP 绕限流的口子堵上。
+- 文档水印上限 6 → 7（M6）；`static/app.js` 版本串补到 `20261124b` 并纳入测试（M7）。
+- ruff py311 语法错误（H4）：f-string 复用外层引号改为局部变量。
+- 技术报告 §7.2 的 STS 描述改正：不再写"通过 MCP 从全局凭证库同步"，
+  实际是"重读本地注入凭据文件 + 上传/签名等链路 403 自愈一次"。

@@ -24,6 +24,8 @@ node_modules/
 
 # 运行数据与日志
 data/uploads/
+# obsutil 私有 HOME：.obsutilconfig（凭据）与待删队列持久化状态，均为运行时产物
+data/obs-home/
 log/
 logs/
 *.log

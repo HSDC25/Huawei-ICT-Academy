@@ -28,7 +28,10 @@ def test_entry_and_modules_share_one_version() -> None:
     entry = ENTRY_RE.search(index)
     assert entry, "首页未引用 app.js"
     module_versions: set[str] = set()
-    for path in (ROOT / "static" / "js").glob("*.js"):
+    # 必须把 app.js 自己那行 import 也纳入：它是首页入口，
+    # 旧实现只扫 static/js/*.js，漏掉 app.js 的 main.js?v=20261122b，
+    # 导致入口与其余模块版本不一致且门禁测不出来（2026-11-25 审计 M7）。
+    for path in list((ROOT / "static" / "js").glob("*.js")) + [ROOT / "static" / "app.js"]:
         for match in IMPORT_RE.finditer(path.read_text(encoding="utf-8")):
             module_versions.add(match.group(2))
     assert module_versions == {entry.group(1)}, (module_versions, entry.group(1))

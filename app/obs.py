@@ -14,6 +14,7 @@ import heapq
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -28,13 +29,60 @@ _OBS_HOME = Path(
 _OBS_CONFIG = _OBS_HOME / ".obsutilconfig"
 _obs_env: dict[str, str] = {}
 _obs_lock = threading.Lock()
+# 凭据配置写锁：上传/下载/签名/配额检查可能并发触发 refresh_obs_credentials，
+# 固定 .tmp 路径 + os.replace 在并发下会互相覆盖或抛 FileNotFoundError（审计 M4）。
+_obs_config_lock = threading.RLock()
 
 
-def _obsutil(*args: str, timeout: int = 120, quiet: bool = False) -> subprocess.CompletedProcess:
+def _obsutil(
+    *args: str,
+    timeout: int = 120,
+    quiet: bool = False,
+    stderr_to_file: bool = False,
+) -> subprocess.CompletedProcess:
+    """带凭证过期自愈的 obsutil 包装（审计 M3）。
+
+    旧实现只有 upload/delete 自己判断 403 刷新，sign/download/list 在 STS token
+    过期后会一直 403。这里统一：任何命令检测到凭证过期 → 强制刷新 → 重跑一次。
+    quiet 模式（下载）没有 stderr 可判断，但 cp -f 是幂等的：失败时同样刷新重试
+    一次，避免"STS 过期 → 源码下载不下来 → 整条转码失败"。
+    """
+    result = _obsutil_once(*args, timeout=timeout, quiet=quiet,
+                           stderr_to_file=stderr_to_file)
+    if not _is_credential_expired(result):
+        return result
+    if getattr(_credential_retry_local, "retrying", False):
+        return result
+    _credential_retry_local.retrying = True
+    try:
+        print(f"[OBS] credential expired on '{args[0]}', refreshing and retrying once")
+        refresh_obs_credentials(force=True)
+        return _obsutil_once(*args, timeout=timeout, quiet=quiet,
+                             stderr_to_file=stderr_to_file)
+    finally:
+        _credential_retry_local.retrying = False
+
+
+def _obsutil_once(
+    *args: str,
+    timeout: int = 120,
+    quiet: bool = False,
+    stderr_to_file: bool = False,
+) -> subprocess.CompletedProcess:
     """执行 obsutil 命令，凭据只通过私有配置文件和子进程环境传递。
 
-    quiet=True 时把 stdout/stderr 导到 DEVNULL 而非管道，避免大文件下载时
-    obsutil 进度条输出量巨大撑爆管道缓冲区导致进程阻塞失败。
+    三种输出模式，按"是否会被大输出撑爆管道"选：
+
+    - 默认 ``capture_output=True``：短输出命令（sign / rm / du / ls）拿文本回显。
+    - ``quiet=True``：stdout/stderr 都导 DEVNULL。用于**下载**——obsutil 进度条
+      输出量巨大，管道缓冲写满会让进程阻塞（55db3f5）。下载失败只需 returncode。
+    - ``stderr_to_file=True``：stdout 导 DEVNULL，stderr 写**临时文件**而非管道。
+      用于**上传**——同样要避开进度条撑爆管道，但 ``upload_to_obs`` 依赖 stderr
+      里的 403/ExpiredToken 等关键字做凭证自愈重试，不能直接导 DEVNULL。
+      临时文件随进程结束自动回收；失败时读尾部 300 字符填回 result.stderr。
+
+    注意：模式必须显式选，不能为了"统一"把上传也改成 quiet=True —— 那会让
+    凭证过期时无法识别错误、自愈逻辑永久失效。
     """
     if not _obs_env:
         refresh_obs_credentials()
@@ -48,6 +96,16 @@ def _obsutil(*args: str, timeout: int = 120, quiet: bool = False) -> subprocess.
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=timeout, check=False, env=env
             )
+        if stderr_to_file:
+            # 临时文件不受管道缓冲区大小限制：进度条写多少都不会阻塞子进程。
+            with tempfile.TemporaryFile(mode="w+b") as err_file:
+                result = subprocess.run(
+                    cmd, stdout=subprocess.DEVNULL, stderr=err_file,
+                    timeout=timeout, check=False, env=env
+                )
+                err_file.seek(0)
+                tail = err_file.read(8192).decode("utf-8", errors="replace")[-300:]
+            return subprocess.CompletedProcess(cmd, result.returncode, "", tail)
         return subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env
         )
@@ -61,35 +119,47 @@ def _obsutil(*args: str, timeout: int = 120, quiet: bool = False) -> subprocess.
         return subprocess.CompletedProcess(
             cmd, 124, stdout="", stderr=f"obsutil timeout after {timeout}s: {exc}"
         )
+    except UnicodeDecodeError as exc:
+        # capture_output=True + text=True 遇到非 UTF-8 输出会抛；按普通 OBS 失败处理。
+        return subprocess.CompletedProcess(
+            cmd, 125, stdout="", stderr=f"obsutil output decode failed: {exc}"
+        )
 
 
 def _write_obs_config(ak: str, sk: str, token: str) -> None:
-    """原子写入 obsutil 配置，权限收紧到 0600。"""
-    _OBS_HOME.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(_OBS_HOME, 0o700)
-    except OSError:
-        pass
-    lines = [
-        f"endpoint={settings.obs_endpoint}",
-        f"ak={ak}",
-        f"sk={sk}",
-        f"token={token}",
-        # 允许 obsutil 从 OBS_ACCESS_KEY_ID 等环境变量链式获取凭据（新版本支持）。
-        "autoChooseSecurityProvider=true",
-        "",
-    ]
-    tmp = _OBS_CONFIG.with_name(".obsutilconfig.tmp")
-    tmp.write_text("\n".join(lines), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, _OBS_CONFIG)
-    try:
-        os.chmod(_OBS_CONFIG, 0o600)
-    except OSError:
-        pass
+    """原子写入 obsutil 配置，权限收紧到 0600。
+
+    审计 M4：刷新凭据可能由多个请求线程同时触发，写 .tmp + os.replace 必须串行；
+    .tmp 文件名带 pid/thread id，避免同机多进程实例互相踩对方的中转文件。
+    """
+    with _obs_config_lock:
+        _OBS_HOME.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(_OBS_HOME, 0o700)
+        except OSError:
+            pass
+        lines = [
+            f"endpoint={settings.obs_endpoint}",
+            f"ak={ak}",
+            f"sk={sk}",
+            f"token={token}",
+            # 允许 obsutil 从 OBS_ACCESS_KEY_ID 等环境变量链式获取凭据（新版本支持）。
+            "autoChooseSecurityProvider=true",
+            "",
+        ]
+        tmp = _OBS_CONFIG.with_name(
+            f".obsutilconfig.tmp.{os.getpid()}.{threading.get_ident()}"
+        )
+        tmp.write_text("\n".join(lines), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, _OBS_CONFIG)
+        try:
+            os.chmod(_OBS_CONFIG, 0o600)
+        except OSError:
+            pass
 
 
 def obs_key(upload_id: str, filename: str, prefix: str = "input") -> str:
@@ -112,7 +182,10 @@ def upload_to_obs(local_path: Path, obs_object_key: str, bucket: str | None = No
         if attempt == 2:
             print("[OBS] retry with refreshed credentials")
             refresh_obs_credentials(force=True)
-        result = _obsutil("cp", str(local_path), obs_uri, "-f", "-r", timeout=300)
+        # stderr_to_file 而非 quiet：避开大文件上传时进度条撑爆管道，
+        # 同时保留 403/ExpiredToken 关键字供下方凭证自愈重试使用。
+        result = _obsutil("cp", str(local_path), obs_uri, "-f", "-r",
+                          timeout=300, stderr_to_file=True)
         if result.returncode == 0:
             print(f"[OBS] upload OK: {obs_uri}")
             return True
@@ -140,7 +213,10 @@ def download_from_obs(obs_object_key: str, local_dir: Path, bucket: str | None =
     local_dir.mkdir(parents=True, exist_ok=True)
     result = _obsutil("cp", obs_uri, str(local_dir) + "/", "-f", "-r", timeout=300, quiet=True)
     if result.returncode != 0:
-        print(f"[OBS] download failed: rc={result.returncode} {(result.stderr or "")[:200]}")
+        # 注意：ruff 的 target-version=py311，f-string 内嵌表达式不能复用外层双引号
+        # （那是 3.12+ 才支持的 PEP 701）。先把错误截到局部变量，避免 CI 静态门禁挂掉。
+        err_tail = (result.stderr or "")[:200]
+        print(f"[OBS] download failed: rc={result.returncode} {err_tail}")
         return None
     filename = Path(obs_object_key).name
     local_file = local_dir / filename
@@ -211,7 +287,21 @@ def _sum_obs_listing_sizes(stdout: str) -> int | None:
 
 _usage_cache: dict[str, tuple[float, int | None]] = {}
 _usage_cache_lock = threading.Lock()
+# 审计 M4：原来的"查缓存 → 探测 → 写缓存"三段式没有跨段锁，并发请求会同时
+# 穿透缓存、各自跑一遍 du/ls（且都慢 90–120s）。按桶加 single-flight 锁，
+# 拿到锁后再复查一次缓存，确保每个桶每 30s 最多探测一次。
+_usage_probe_locks: dict[str, threading.Lock] = {}
+_usage_probe_locks_guard = threading.Lock()
 _USAGE_TTL_SECONDS = 30
+
+
+def _usage_probe_lock(bucket: str) -> threading.Lock:
+    with _usage_probe_locks_guard:
+        lock = _usage_probe_locks.get(bucket)
+        if lock is None:
+            lock = threading.Lock()
+            _usage_probe_locks[bucket] = lock
+        return lock
 
 
 def bucket_usage_bytes(bucket: str | None = None) -> int | None:
@@ -219,19 +309,25 @@ def bucket_usage_bytes(bucket: str | None = None) -> int | None:
 
     优先 obsutil du；不同版本输出差异较大时回退 ls -s 逐条累加。
     结果缓存 30 秒：配额闸每次请求都会查，不能让 du 变成新瓶颈。
+    并发访问同一桶时只有一个线程真去探测，其余等待后复用结果。
     """
     bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
     if not bucket:
         return None
-    now = time.time()
     with _usage_cache_lock:
         cached = _usage_cache.get(bucket)
-    if cached and now - cached[0] < _USAGE_TTL_SECONDS:
+    if cached and time.time() - cached[0] < _USAGE_TTL_SECONDS:
         return cached[1]
-    value = _probe_bucket_usage(bucket)
-    with _usage_cache_lock:
-        _usage_cache[bucket] = (now, value)
-    return value
+    with _usage_probe_lock(bucket):
+        # 等锁期间别的线程可能已经探测完并写了缓存，必须复查。
+        with _usage_cache_lock:
+            cached = _usage_cache.get(bucket)
+        if cached and time.time() - cached[0] < _USAGE_TTL_SECONDS:
+            return cached[1]
+        value = _probe_bucket_usage(bucket)
+        with _usage_cache_lock:
+            _usage_cache[bucket] = (time.time(), value)
+        return value
 
 
 def _probe_bucket_usage(bucket: str) -> int | None:
@@ -274,27 +370,121 @@ def list_objects(prefix: str = "", bucket: str | None = None) -> list[str]:
 
 
 # --- 短时签名过期后自动删除 -------------------------------------------------
-_delete_heap: list[tuple[float, str, str]] = []
+# 堆元素：(deadline, seq, bucket, key)。seq 用来在"同一 key 被重复调度"时
+# 让旧任务失效——否则最早那条 deadline 会把刚被新签名引用的对象提前删掉。
+_delete_heap: list[tuple[float, int, str, str]] = []
+_delete_deadlines: dict[tuple[str, str], float] = {}  # (bucket, key) -> 最新 deadline
+_delete_seq = 0
 _delete_lock = threading.Lock()
 _delete_worker_started = False
+
+# 凭证过期自愈：_obsutil 统一在 403/ExpiredToken 时强制刷新并重跑一次。
+# refresh_obs_credentials 不调 _obsutil，但保险起见用标志位挡住递归。
+_credential_retry_local = threading.local()
+_CRED_EXPIRED_MARKERS = (
+    "InvalidAccessKeyId", "AccessDenied", "ExpiredToken",
+    "SecurityToken", "403",
+)
+
+
+def _is_credential_expired(result: subprocess.CompletedProcess) -> bool:
+    if result.returncode == 0:
+        return False
+    text = f"{result.stderr or ''} {result.stdout or ''}"
+    if not text.strip():
+        # quiet 模式 stdout/stderr 都是 DEVNULL，拿不到错误文本。下载失败时
+        # 一律按"可能凭证过期"处理：cp -f 幂等，重试一次成本很低。
+        return True
+    return any(k in text for k in _CRED_EXPIRED_MARKERS)
+
+
+_DELETE_RETRIES = 3
+# 持久化：进程重启后堆不会消失，对象仍会在到期后被删（协议承诺"1 小时过期即删"）。
+_DELETE_STATE_FILE = _OBS_HOME / "pending-deletes.json"
+
+
+def _save_delete_state() -> None:
+    """把待删任务落盘（调用方已持有 _delete_lock）。写失败只告警，不影响主流程。"""
+    try:
+        _OBS_HOME.mkdir(parents=True, exist_ok=True)
+        payload = [
+            {"deadline": deadline, "bucket": bucket, "key": key}
+            for (bucket, key), deadline in _delete_deadlines.items()
+        ]
+        tmp = _DELETE_STATE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(__import__("json").dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_DELETE_STATE_FILE)
+    except OSError as exc:
+        print(f"[OBS] persist delete state failed: {exc}")
+
+
+def _load_delete_state() -> None:
+    """启动时重建待删队列：已过期的立即入堆，未过期的按原 deadline 等待。"""
+    global _delete_seq
+    if not _DELETE_STATE_FILE.exists():
+        return
+    try:
+        import json
+        items = json.loads(_DELETE_STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"[OBS] load delete state failed: {exc}")
+        return
+    for item in items:
+        try:
+            deadline = float(item["deadline"])
+            bucket, key = str(item["bucket"]), str(item["key"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not bucket or not key:
+            continue
+        _delete_seq += 1
+        heapq.heappush(_delete_heap, (deadline, _delete_seq, bucket, key))
+        _delete_deadlines[(bucket, key)] = deadline
 
 
 def _delete_worker() -> None:
     while True:
         now = time.time()
-        due: list[tuple[str, str]] = []
+        due: list[tuple[float, int, str, str]] = []
         with _delete_lock:
             while _delete_heap and _delete_heap[0][0] <= now:
-                _, bucket, key = heapq.heappop(_delete_heap)
-                due.append((bucket, key))
+                entry = heapq.heappop(_delete_heap)
+                deadline, seq, bucket, key = entry
+                # seq 与当前登记不一致 = 已被后续调度取代，丢弃这条旧任务。
+                if _delete_deadlines.get((bucket, key)) != deadline:
+                    continue
+                due.append(entry)
         if not due:
             time.sleep(2)
             continue
-        for bucket, key in due:
-            try:
-                delete_from_obs(key, bucket=bucket)
-            except Exception as exc:  # noqa: BLE001
-                print(f"[OBS] auto-delete error obs://{bucket}/{key}: {exc}")
+        for _deadline, _seq, bucket, key in due:
+            ok = False
+            for attempt in range(_DELETE_RETRIES):
+                try:
+                    ok = bool(delete_from_obs(key, bucket=bucket))
+                    if ok:
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[OBS] auto-delete error obs://{bucket}/{key} attempt={attempt+1}: {exc}")
+                if attempt + 1 < _DELETE_RETRIES:
+                    time.sleep(2 * (attempt + 1))
+            with _delete_lock:
+                if not ok:
+                    # 删除失败：重新入队限次重试，避免"弹栈后失败即永久丢失"。
+                    seq = _next_delete_seq()
+                    heapq.heappush(
+                        _delete_heap, (time.time() + 60, seq, bucket, key)
+                    )
+                    print(f"[OBS] auto-delete retry scheduled obs://{bucket}/{key}")
+                else:
+                    _delete_deadlines.pop((bucket, key), None)
+                _save_delete_state()
+
+
+def _next_delete_seq() -> int:
+    global _delete_seq
+    _delete_seq += 1
+    return _delete_seq
 
 
 def _ensure_delete_worker() -> None:
@@ -302,17 +492,25 @@ def _ensure_delete_worker() -> None:
     with _delete_lock:
         if _delete_worker_started:
             return
+        _load_delete_state()
         threading.Thread(target=_delete_worker, daemon=True, name="obs-autodelete").start()
         _delete_worker_started = True
 
 
 def schedule_delete(bucket: str, key: str, delay_seconds: int) -> None:
-    """在 delay_seconds 之后删除指定对象（短时签名过期即删）。"""
+    """在 delay_seconds 之后删除指定对象（短时签名过期即删）。
+
+    同一 (bucket, key) 重复调度时只保留最新 deadline：旧任务留在堆里但在出队时
+    被 seq 校验丢弃，避免"旧的删除时间到了，把新链接还在用的对象删掉"。
+    """
     if not settings.auto_delete_after_expiry:
         return
     _ensure_delete_worker()
     with _delete_lock:
-        heapq.heappush(_delete_heap, (time.time() + max(1, int(delay_seconds)), bucket, key))
+        deadline = time.time() + max(1, int(delay_seconds))
+        _delete_deadlines[(bucket, key)] = deadline
+        heapq.heappush(_delete_heap, (deadline, _next_delete_seq(), bucket, key))
+        _save_delete_state()
     print(f"[OBS] scheduled delete obs://{bucket}/{key} in {delay_seconds}s")
 
 
@@ -392,23 +590,26 @@ def refresh_obs_credentials(force: bool = False) -> bool:
     if not ak or not sk:
         return False
     signature = hashlib.sha256((ak + sk + token).encode()).hexdigest()[:12]
-    if not force and signature == _obs_cred_signature:
-        return True
-    try:
-        _write_obs_config(ak, sk, token)
-    except OSError as exc:
-        print(f"[OBS] credential file write failed: {exc}")
-        return False
-    new_env = {
-        "HOME": str(_OBS_HOME),
-        "OBS_ACCESS_KEY_ID": ak,
-        "OBS_SECRET_ACCESS_KEY": sk,
-        "OBS_SECURITY_TOKEN": token,
-        "OBSUTIL_CONFIG": str(_OBS_CONFIG),
-    }
-    with _obs_lock:
-        _obs_env.clear()
-        _obs_env.update(new_env)
-    _obs_cred_signature = signature
+    # 审计 M4：签名比对、配置写入、子进程环境更新必须在一个临界区内，
+    # 否则并发刷新会重复写文件，甚至把旧凭据写回 _obs_env。
+    with _obs_config_lock:
+        if not force and signature == _obs_cred_signature:
+            return True
+        try:
+            _write_obs_config(ak, sk, token)
+        except OSError as exc:
+            print(f"[OBS] credential file write failed: {exc}")
+            return False
+        new_env = {
+            "HOME": str(_OBS_HOME),
+            "OBS_ACCESS_KEY_ID": ak,
+            "OBS_SECRET_ACCESS_KEY": sk,
+            "OBS_SECURITY_TOKEN": token,
+            "OBSUTIL_CONFIG": str(_OBS_CONFIG),
+        }
+        with _obs_lock:
+            _obs_env.clear()
+            _obs_env.update(new_env)
+        _obs_cred_signature = signature
     print(f"[OBS] credentials synced (sig={signature})")
     return True

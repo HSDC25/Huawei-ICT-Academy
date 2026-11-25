@@ -1992,6 +1992,38 @@ def transcode(
         needs_video_encode = bool(watermark_step) or bool(transcode_step)
         if media_op:
             needs_video_encode = True  # 让输出走编码/上传分支，但下方用 clip 替代常规 ffmpeg
+
+        # 审计 M5：裁剪 + 水印/转码同在一份计划时，旧代码只走"常规编码"分支，
+        # media_op 被静默忽略——用户拿到的是整片加水印，不是裁剪片段加水印。
+        # 这里把裁剪真正执行成中间文件，后续编码链改以它为输入；失败就显式报错，
+        # 绝不退回"未裁剪"的成品冒充成功。
+        encode_source = source_path
+        encode_duration = duration
+        if media_op and (watermark_step or transcode_step):
+            if is_still_source:
+                result["warnings"] = result.get("warnings", []) + [
+                    "裁剪仅支持视频源，本次为图片源，已跳过裁剪。"
+                ]
+            else:
+                clipped = tmp / "clip" / f"{stem}_clipped.mp4"
+                clipped.parent.mkdir(parents=True, exist_ok=True)
+                ci = clip_video(
+                    source_path, clipped, media_op[1]["start"], end=media_op[1]["end"],
+                    precise=media_op[1]["precise"], is_hdr=is_hdr, color_meta=meta,
+                )
+                if "error" in ci or not clipped.exists():
+                    result["status"] = "failed"
+                    result["error"] = "裁剪失败（与水印/转码组合时）: " + str(
+                        ci.get("error") or "未生成片段文件"
+                    )
+                    return result
+                encode_source = clipped
+                # 码率按裁剪后的真实时长算，否则整片时长会把片段码率压得过低。
+                encode_duration = float(ci.get("duration_seconds") or 0) or duration
+                result["clip_applied_before_encode"] = True
+                result["warnings"] = result.get("warnings", []) + [
+                    "裁剪已作为前置步骤执行，水印/转码作用于裁剪后的片段。"
+                ]
         # 图片/动图生成（视频源 → GIF / 逐帧 ZIP / 首帧缩放图）
         # 与转码/水印不再互斥：产物各自独立，统一进入 result["artifacts"]。
         media_artifact = None
@@ -2287,7 +2319,7 @@ def transcode(
             _wm_pos = watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight"
             _wm_text = str(watermark_step.get("params", {}).get("text", "")) if watermark_step else ""
             args = _build_transcode_args(
-                source_path, output_path, target_mb, duration, source_size_mb,
+                encode_source, output_path, target_mb, encode_duration, source_size_mb,
                 watermark_path,
                 _wm_pos,
                 _wm_text,
@@ -2302,7 +2334,7 @@ def transcode(
                 wm_extra=wm_extra,
             )
             print(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
-            ok, msg = _run_ffmpeg_progress(args, 1800, duration, lambda p: report(16 + p * 0.66, "转码中"))
+            ok, msg = _run_ffmpeg_progress(args, 1800, encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
             if not ok:
                 result["status"] = "failed"
                 result["error"] = f"FFmpeg 转码失败: {msg}"

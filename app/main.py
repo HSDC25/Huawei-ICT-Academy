@@ -165,7 +165,12 @@ def _idempotency_fingerprint(request: Request, upload_id: str, plan: dict) -> st
 
 
 def _remember(store: OrderedDict, key: str, value: object) -> None:
+    # OrderedDict 对已存在的 key 重新赋值**不会**移到末尾，旧实现注释说
+    # "刷新 LRU 位置"其实是 FIFO：一个被反复轮询、用户正持有的票据，
+    # 会因为它是最早签发的而被 popitem(last=False) 淘汰 → 链接 403。
+    # 这里显式 move_to_end 才是真 LRU（2026-11-25 审计 M1）。
     store[key] = (monotonic(), value)
+    store.move_to_end(key)
     while len(store) > settings.max_stored_items:
         store.popitem(last=False)
 
@@ -196,8 +201,18 @@ _ticket_lock = threading.Lock()
 
 
 def _bucket_for_key(obs_object_key: str) -> str:
-    """按对象键前缀判断落在哪个桶：产物 output/ 走成品桶，其余走上传桶。"""
-    if obs_object_key.startswith("output/"):
+    """按对象键前缀判断落在哪个桶。
+
+    成品桶有两个命名空间：
+      - ``output/{fingerprint}/...`` —— 异步转码主链（transcode_service.py:1762）
+      - ``done/{upload_id}/...``     —— 5 个同步媒体端点：图片缩放、GIF 合成、
+        GIF 帧 ZIP、视频裁剪、高光片段（main.py:936/978/1006/1043/1116）
+
+    旧实现只认 ``output/``，导致同步端点用 ``done/`` 前缀的产物流向上传桶：
+    ``file_url`` 票据拿错桶、点下载就是 404「产物不存在或已过期」。
+    其余前缀（input/ 等源文件）仍走上传桶。
+    """
+    if str(obs_object_key).startswith(("output/", "done/")):
         return settings.obs_bucket_done
     return settings.obs_bucket_upload
 
@@ -214,9 +229,14 @@ def _ticket_url(obs_object_key: str, filename: str, media_type: str = "applicati
     cache_key = (obs_object_key, safe_name, media_type)
     with _ticket_lock:
         cached = _ticket_index.get(cache_key)
-        if cached:
+        if cached and cached[0] in download_tickets:
+            # 审计 M1：两套 LRU 必须同步淘汰顺序，命中也要 move_to_end，
+            # 否则索引里留着已被存储侧淘汰的 token，页面拿到的是死链。
             token, value = cached
+            _ticket_index.move_to_end(cache_key)
         else:
+            if cached:
+                _ticket_index.pop(cache_key, None)
             token = uuid.uuid4().hex
             value = {
                 "key": obs_object_key,
@@ -226,7 +246,8 @@ def _ticket_url(obs_object_key: str, filename: str, media_type: str = "applicati
             }
             _ticket_index[cache_key] = (token, value)
             while len(_ticket_index) > settings.max_stored_items:
-                _ticket_index.popitem(last=False)
+                _old_key, (old_token, _) = _ticket_index.popitem(last=False)
+                download_tickets.pop(old_token, None)
         # 每次签发都刷新存储里的时间戳与 LRU 位置，避免"页面开着就被 TTL 淘汰"
         _remember(download_tickets, token, value)
     return _download_url(f"/api/files/{token}")
