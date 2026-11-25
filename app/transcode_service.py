@@ -435,46 +435,70 @@ def _measure_frame_bytes(
     按 duration 比例在视频前中后各取一帧，取中位数；任一帧失败则该样本作废，
     全部失败返回 None，调用方回退到 _frame_bytes_estimate。
     duration<=0 时退化为按采样序号取秒（短片段兜底）。
+
+    HDR 模式（want_hdr=True 且源片 is_hdr）下 _extract_thumbnails 的 complete
+    路径每帧产出两个文件：JXL（HDR 主文件）+ JPG（SDR 兜底，供 <picture> 回退）。
+    旧实现只测 JXL，低估约 59%（JPG 兜底与 JXL 同帧号、同分辨率，体积相当），
+    导致 10 分钟 1080p 视频投影 6.3 GB、实际 15.4 GB，越过 10 GB 拦截阈值
+    却被放行。现在 HDR 时同时测两种格式，返回中位数合计。
     """
     cm = color_meta or {}
     ml = max(64, int(max_length or 1920))
     scale_vf = f"scale='min({ml},iw)':-2:flags=lanczos"
     is_hdr = bool(cm.get("color_transfer") or cm.get("color_primaries"))
 
+    # HDR 路径的编码参数
+    hdr_codec_args: list[str] | None = None
+    hdr_vf = ""
     if want_hdr and is_hdr:
         prim = str(cm.get("color_primaries") or "bt2020")
         trc = str(cm.get("color_transfer") or "arib-std-b67")
         matrix = str(cm.get("color_space") or "bt2020nc")
-        codec_args = [
+        hdr_codec_args = [
             "-c:v", "libjxl", "-distance", "1.0", "-pix_fmt", "yuv420p10le",
             "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
             "-color_range", "tv",
         ]
-        vf = scale_vf  # HDR 基础层不做 tone map，与批量导出一致
-        ext = "jxl"
-    else:
-        codec_args = ["-q:v", "2"]
-        vf = _shot_vf(cm, is_hdr, ml)
-        ext = "jpg"
+        hdr_vf = scale_vf  # HDR 基础层不做 tone map，与批量导出一致
 
-    sizes: list[int] = []
+    # SDR 兜底始终用 JPG（tone map + 降噪 + 缩放 / mjpeg q:v 2）
+    sdr_codec_args = ["-q:v", "2"]
+    sdr_vf = _shot_vf(cm, is_hdr, ml)
+
+    # 要测的格式列表：HDR 时 [JXL, JPG]，SDR 时 [JPG]
+    probes: list[tuple[str, str, list[str]]] = []
+    if hdr_codec_args:
+        probes.append(("jxl", hdr_vf, hdr_codec_args))
+    probes.append(("jpg", sdr_vf, sdr_codec_args))
+
+    # 每种格式独立采样，取各自中位数，最后求和
+    per_format_medians: list[int] = []
     with tempfile.TemporaryDirectory(prefix="frame-probe-") as td:
         td_path = Path(td)
-        for i in range(samples):
-            frac = (i + 1) / (samples + 1)
-            t = frac * duration if duration > 0 else float(i + 1)
-            fp = td_path / f"probe_{i}.{ext}"
-            args = [
-                "-y", "-v", "error", "-ss", f"{t:.4f}", "-i", str(video_path),
-                "-frames:v", "1", "-vf", vf, *codec_args, str(fp),
-            ]
-            ok, _ = _run_ffmpeg(args, timeout=90)
-            if ok and fp.exists() and fp.stat().st_size > 0:
-                sizes.append(fp.stat().st_size)
-    if not sizes:
+        for ext, vf, codec_args in probes:
+            sizes: list[int] = []
+            for i in range(samples):
+                frac = (i + 1) / (samples + 1)
+                t = frac * duration if duration > 0 else float(i + 1)
+                fp = td_path / f"probe_{ext}_{i}.{ext}"
+                args = [
+                    "-y", "-v", "error", "-ss", f"{t:.4f}", "-i", str(video_path),
+                    "-frames:v", "1", "-vf", vf, *codec_args, str(fp),
+                ]
+                ok, _ = _run_ffmpeg(args, timeout=90)
+                if ok and fp.exists() and fp.stat().st_size > 0:
+                    sizes.append(fp.stat().st_size)
+            if not sizes:
+                # HDR 的 JXL 测不到（编码器缺失等）不算致命：只测到 JPG 也比没有强
+                if ext == "jxl":
+                    continue
+                return None  # SDR JPG 都测不到 → 放弃，调用方回退到估算
+            sizes.sort()
+            per_format_medians.append(sizes[len(sizes) // 2])
+
+    if not per_format_medians:
         return None
-    sizes.sort()
-    return sizes[len(sizes) // 2]
+    return sum(per_format_medians)
 
 
 def obs_quota_status(projected_bytes: int = 0) -> dict[str, Any]:
@@ -1866,15 +1890,18 @@ def transcode(
             out_h = max(1, int(round((height or 1080) * out_w / src_w)))
 
             # 方案 B：真实编码 3 帧测平均大小，替代拍脑袋的 w*h*per_px。
-            # 批量路径只产 JXL 一种 HDR 主文件（AVIF 已停产），不再需要 1.6 冗余。
+            # _measure_frame_bytes 在 HDR 时已同时测 JXL+JPG 两种文件，返回合计。
+            # 实测路径加 ×1.2 安全冗余：帧间体积差异（I/P/B 帧复杂度不同）可能
+            # 让采样帧偏小，1.2 倍覆盖正常波动而不至于像旧 fallback 的 1.6 倍那样
+            # 把能跑的任务误拦。
             # 采样失败（编码器缺失等）则回退到保守估算，不阻塞任务。
             measured = _measure_frame_bytes(
                 source_path, meta, want_hdr=(est_fmt == "avif"),
                 duration=float(meta.get("duration_seconds") or duration), max_length=1920)
             if measured:
-                frames_projection = est_total * measured
+                frames_projection = int(est_total * measured * 1.2)
                 print(f"[OBS] quota projection: measured {measured // 1024}KB/frame "
-                      f"x {est_total} frames = {frames_projection / 1024 / 1024:.0f} MB")
+                      f"x {est_total} frames x 1.2 = {frames_projection / 1024 / 1024:.0f} MB")
             else:
                 frames_projection = int(
                     est_total * _frame_bytes_estimate(out_w, out_h, est_fmt) * 1.6)
