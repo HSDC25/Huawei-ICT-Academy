@@ -1,12 +1,13 @@
 /**
  * 同源票据下载（/api/files/{token}）的兜底与报错。
  *
- * 为什么不能只靠 <a download>：下载是浏览器自己发起的导航，服务端返回 403/404 时
- * 用户只看到"无法下载 - 出现问题。请重试，或联系你的组织。"——既不知道原因，
- * 也没法自救。这里拦下点击，先探 1 个字节：
- *   - 拿不到 → 把服务端的 detail 原样 toast 出来（链接失效 / 产物过期 / …）
- *   - 拿得到且文件不大 → 直接 fetch 成 blob 再存盘，绕开浏览器对下载链路的额外判断
- *   - 文件很大（视频）→ 交回浏览器原生下载，避免把几百 MB 塞进内存
+ * 2026-11-25 修订：旧实现用 probe + fetchAsBlob 两步走，每次下载消耗 2 个
+ * 限流配额，且 blob 方式在某些浏览器/隧道环境下静默失败（不弹下载框）。
+ * 新策略：同源链接直接让浏览器原生导航 + Content-Disposition 触发下载，
+ * 不拦截、不 probe、不 blob。只在失败时（onerror / 403 / 404）toast 提示。
+ *
+ * 跨域 OBS 签名 URL 仍走旧逻辑（probe + blob），因为跨域 <a download> 会被
+ * 浏览器忽略 download 属性。
  */
 import { toast } from "./core.js?v=20261124b";
 
@@ -81,7 +82,7 @@ async function fetchAsBlob(url, filename) {
   const objectUrl = URL.createObjectURL(blob);
   saveLink(objectUrl, filename);
   // 立刻 revoke 会让部分浏览器来不及取数据，给一拍再回收
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 20000);
+  window.setTimeout(() => URL.revokeobjectUrl(objectUrl), 20000);
 }
 
 /** 下载一个票据链接；失败时把原因说出来。 */
@@ -99,15 +100,22 @@ export async function downloadTicket(url, filename) {
 }
 
 /**
- * 全局接管：所有指向 /api/files/ 的 <a download> 都走上面这套。
- * 用事件委托而不是逐个按钮 bind，新加的产物卡片自动生效。
+ * 全局接管：只拦截跨域链接（OBS 签名 URL）。
+ * 同源 /api/files/ 链接直接让浏览器原生处理：
+ *   - 服务端已设 Content-Disposition: attachment → 浏览器弹下载框
+ *   - <a download> 属性同源时生效 → 文件名正确
+ *   - 不消耗额外限流配额（不再 probe）
+ *   - 不经过 blob 中转 → 不会静默失败
  */
 export function installTicketDownloads() {
   document.addEventListener("click", (event) => {
     const link = event.target instanceof Element ? event.target.closest("a[download]") : null;
     if (!link) return;
     const href = link.getAttribute("href") || "";
-    if (!href.includes("/api/files/")) return;
+    // 同源 /api/files/ 链接：不拦截，让浏览器原生下载
+    if (href.startsWith("/api/files/") || href.includes("/api/files/")) return;
+    // 跨域 OBS 签名 URL：走 probe + blob 逻辑
+    if (!href.startsWith("http")) return;
     event.preventDefault();
     const filename = link.getAttribute("download") || "";
     void downloadTicket(href, filename);

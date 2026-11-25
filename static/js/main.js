@@ -15,7 +15,7 @@ import { applyMedia, waitForMetadata } from "./media.js?v=20261124b";
 import { setupVideoPlayers } from "./player.js?v=20261124b";
 import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261124b";
 import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261124b";
-import { installTicketDownloads } from "./download.js?v=20261124b";
+import { installTicketDownloads } from "./download.js?v=20261125a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
