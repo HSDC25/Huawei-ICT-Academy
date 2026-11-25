@@ -840,3 +840,78 @@ AUTO_DELETE_AFTER_EXPIRY=1
 - ruff py311 语法错误（H4）：f-string 复用外层引号改为局部变量。
 - 技术报告 §7.2 的 STS 描述改正：不再写"通过 MCP 从全局凭证库同步"，
   实际是"重读本地注入凭据文件 + 上传/签名等链路 403 自愈一次"。
+
+---
+
+## 28. 配额误报「已用 16.9 GB」：统计口径用错了命令（2026-11-25）
+
+### 28.1 现象
+
+站点提交任务被拦：
+
+> 存储桶已用 16.9 GB，超过 10 GB 拦截阈值，请先清理过期产物再提交。
+
+但 OBS 控制台里两个桶加起来不到 2 GB。
+
+### 28.2 根因（代码侧，已确认）
+
+1. **用错了命令**：华为云 obsutil 的官方统计方式是
+   `obsutil ls obs://bucket -du -limit=0`（输出 `[DU] Total bucket size: …`），
+   代码却用了 `obsutil du`。不同构建下 `du` 是否存在、语义是否包含历史版本/分片
+   都不确定，拿到的数字不可解释。
+2. **回退分支等于在对象名里找大小**：`du` 失败后走 `ls -s`，再对每行做
+   「数字 + 单位」正则求和。而华为 obsutil 的 `-s` 是**精简输出、只留对象名**，
+   压根没有大小列。对象名里一旦出现 `…_1080p`、`frame_20260101GB.png` 这类片段，
+   就会拼出几 GB 甚至 PB 级的假容量。
+3. **汇总行解析太宽**：旧 `_parse_obs_total_size` 只要求行内含 `total`，
+   再抓第一串「数字+单位」，`Total number is: 1342` 也能被当成容量。
+4. **同桶双算**：上传桶与成品桶配成同一个名字时，用量会被加两遍。
+
+### 28.3 修复
+
+- 统计改为官方口径，按可靠性逐级回退，每一步都打日志（便于下次对账）：
+  1. `ls obs://bucket -du -limit=0 -bf=raw` → 纯字节，直接采用；
+  2. `ls obs://bucket -du -limit=0` → `[DU] Total bucket size: 16.88GB`；
+  3. `ls obs://bucket -limit=0 -bf=raw` → 只累加「日期 + 纯字节 + 存储类 + 32 位 ETag」的对象行；
+  4. 全部失败 → `None`（配额闸放行并告警），**绝不用猜出来的数字拦人**。
+- 汇总行只认 `[DU] Total (bucket|prefix) … size:` 与 `Total size of (bucket|prefix) …:`，
+  不再"含 total 就抓数字"。
+- 双桶同名只算一次；报错文案带上分桶明细，例如
+  `已用 11.00 GB（up-bucket 1.00 GB，done-bucket 10.00 GB）`，
+  转码结果里的 `obs_usage` 也新增 `buckets_mb`。
+- 新增只读诊断脚本 `scripts/obs_usage_report.py`：按桶 + 按前缀（`input/` / `output/` /
+  `done/`）打印真实占用，并附 `obsutil stat` 原始输出；不删除任何对象。
+
+### 28.4 如果修复后数字仍然很大
+
+那说明桶里确实有 16.9 GB，只是控制台没体现。按顺序排查：
+
+1. 控制台「存储用量」**按天更新**，刚跑完的大批量产物还没计入；
+2. 开过**版本控制**：覆盖写会保留历史版本，`obsutil ls -v` 能看到；
+3. **未完成的分片**：对象列表里看不见，但仍占容量，`obsutil stat` 的容量与对象数会对不上。
+
+定位命令（只读）：
+
+```bash
+uv run python scripts/obs_usage_report.py
+obsutil stat obs://<bucket>                       # 对象数 + 各存储类型容量
+obsutil ls obs://<bucket>/output/ -du -limit=0    # 单个前缀的真实占用
+obsutil ls obs://<bucket> -v -limit=20            # 是否有历史版本
+```
+
+确认前缀后再手工清理（脚本不会替你删）：
+
+```bash
+obsutil rm obs://<bucket>/output/ -r -f
+```
+
+### 28.5 测试
+
+新增 `tests/test_obs_usage.py`（13 条）：
+
+- 官方三种汇总行都能解析（raw 字节 / `16.88GB` / `Total size of bucket is: 200B`）；
+- `Total number is: 1342`、空输出不会被当成容量；
+- `ls -s` 精简对象名（含 `…20260101GB.png`）**不得**被求和；
+- 探测顺序必须是 `ls -du -bf=raw` 优先，超时 ≥180s；
+- 解析失败返回 `None`（放行），不误拦；
+- 双桶同名只算一次；报错含分桶明细。

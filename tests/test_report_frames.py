@@ -157,8 +157,22 @@ def test_budget_derives_from_disk_and_memory(tmp_path) -> None:
 GB = 1024 ** 3
 
 
+def _two_buckets(monkeypatch) -> None:
+    """显式声明双桶：默认环境两个桶名都取 OBS_BUCKET，去重后只算一份。
+
+    单桶部署去重是正确行为（2026-11-25 修复），所以这些"双桶各 N GB"的用例
+    必须自己把桶名配成两个，否则测的就不是双桶了。
+    """
+    from dataclasses import replace
+
+    monkeypatch.setattr(ts, "settings", replace(
+        ts.settings, obs_bucket_upload="up-bucket", obs_bucket_done="done-bucket",
+    ))
+
+
 def test_obs_quota_blocks_when_used_passes_threshold(monkeypatch) -> None:
     """桶已用超过 10 GB 拦截阈值：任何新任务直接拒绝。"""
+    _two_buckets(monkeypatch)
     monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 11 * GB)
     status = ts.obs_quota_status(0)
     assert status["used"] == 22 * GB  # 双桶各 11 GB
@@ -168,6 +182,7 @@ def test_obs_quota_blocks_when_used_passes_threshold(monkeypatch) -> None:
 
 def test_obs_quota_blocks_when_projection_exceeds(monkeypatch) -> None:
     """本次预计新增会把合计推过阈值时，也在开跑前拒绝。"""
+    _two_buckets(monkeypatch)
     monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 3 * GB)
     status = ts.obs_quota_status(3 * GB)  # 双桶 6 GB + 新增 3 GB = 9 GB < 10 GB
     assert status["error"] is None
@@ -178,6 +193,7 @@ def test_obs_quota_blocks_when_projection_exceeds(monkeypatch) -> None:
 
 
 def test_obs_quota_allows_when_room_available(monkeypatch) -> None:
+    _two_buckets(monkeypatch)
     monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 1 * GB)
     status = ts.obs_quota_status(1 * GB)
     assert status["error"] is None
@@ -203,6 +219,7 @@ def test_frame_budget_respects_bucket_room(monkeypatch) -> None:
 @pytest.mark.skipif(not DEMO.exists(), reason="缺少示例视频")
 def test_transcode_refuses_when_bucket_over_block_threshold(monkeypatch) -> None:
     """桶用量越过 10 GB 时在转码入口就失败，不白跑一遍导出。"""
+    _two_buckets(monkeypatch)
     monkeypatch.setattr(ts, "download_from_obs", lambda key, dest, bucket=None: Path(shutil.copy(DEMO, dest)))
     monkeypatch.setattr(ts, "bucket_usage_bytes", lambda bucket=None: 6 * GB)  # 双桶 12 GB
     uploaded: list[str] = []

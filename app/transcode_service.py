@@ -483,45 +483,51 @@ def obs_quota_status(projected_bytes: int = 0) -> dict[str, Any]:
     桶容量 20 GB / 拦截阈值 10 GB 来自 settings.obs_quota_mb / obs_block_mb。
     取不到用量时 used=None 且不拦截（开发环境无 obsutil），并在日志中说明。
     """
-    usages = [
-        used for used in (
-            bucket_usage_bytes(settings.obs_bucket_upload),
-            bucket_usage_bytes(settings.obs_bucket_done),
-        ) if used is not None
-    ]
+    # 双桶可能是同一个桶（单桶部署）：同一名字只算一次，避免用量凭空翻倍。
+    names = [settings.obs_bucket_upload, settings.obs_bucket_done]
+    buckets: dict[str, int] = {}
+    for name in dict.fromkeys(n for n in names if n):
+        value = bucket_usage_bytes(name)
+        if value is not None:
+            buckets[name] = value
+    usages = list(buckets.values())
     block = max(1, settings.obs_block_mb) * 1024 * 1024
     quota = max(1, settings.obs_quota_mb) * 1024 * 1024
     if not usages:
         print("[OBS] quota guard skipped: bucket usage unavailable")
         return {
             "used": None, "block": block, "quota": quota,
-            "available": None, "error": None,
+            "available": None, "error": None, "buckets": {},
         }
     used = sum(usages)
     gb = 1024 ** 3
     available = max(0, block - used)
+    # 报错必须说清"哪个桶占了多少"：只有一个总数时，用户无法判断是上传桶积压
+    # 还是成品桶没删，也没法和控制台逐个核对（2026-11-25 16.9GB 误报就是这么来的）。
+    breakdown = "，".join(f"{name} {size / gb:.2f} GB" for name, size in buckets.items())
     error: str | None = None
     if used >= block:
         error = (
-            f"存储桶已用 {used / gb:.1f} GB，超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值，"
+            f"存储桶已用 {used / gb:.2f} GB（{breakdown}），"
+            f"超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值，"
             "请先清理过期产物再提交。"
         )
     elif used + max(0, projected_bytes) > quota:
         error = (
-            f"存储桶容量不足：已用 {used / gb:.1f} GB，本次预计新增 "
-            f"{projected_bytes / gb:.1f} GB，超过 {settings.obs_quota_mb / 1024:.0f} GB 总容量。"
+            f"存储桶容量不足：已用 {used / gb:.2f} GB（{breakdown}），本次预计新增 "
+            f"{projected_bytes / gb:.2f} GB，超过 {settings.obs_quota_mb / 1024:.0f} GB 总容量。"
         )
     elif used + max(0, projected_bytes) > block:
         error = (
             f"本次预计新增 {projected_bytes / 1024 / 1024:.0f} MB，"
-            f"存储桶合计将达 {(used + projected_bytes) / gb:.1f} GB，"
+            f"存储桶合计将达 {(used + projected_bytes) / gb:.2f} GB（当前 {breakdown}），"
             f"超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值"
             f"（桶容量 {settings.obs_quota_mb / 1024:.0f} GB）。"
             "请降低分辨率 / 帧数，或先清理产物。"
         )
     return {
         "used": used, "block": block, "quota": quota,
-        "available": available, "error": error,
+        "available": available, "error": error, "buckets": buckets,
     }
 
 
@@ -1880,6 +1886,11 @@ def transcode(
             "block_mb": settings.obs_block_mb,
             "quota_mb": settings.obs_quota_mb,
             "projected_mb": round(frames_projection / 1024 / 1024, 1),
+            # 分桶明细：排查"到底是哪个桶涨了"时不用再猜
+            "buckets_mb": {
+                name: round(size / 1024 / 1024, 1)
+                for name, size in (quota.get("buckets") or {}).items()
+            },
         }
         if quota.get("error"):
             print(f"[OBS] quota blocked: {quota['error']}")

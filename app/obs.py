@@ -255,34 +255,84 @@ def delete_from_obs(obs_object_key: str, bucket: str | None = None) -> bool:
     return False
 
 
-_SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
-_SIZE_RE = re.compile(r"([\d.]+)\s*(B|KB|MB|GB|TB)", re.IGNORECASE)
+_SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4,
+               "PB": 1024**5}
+_SIZE_RE = re.compile(r"([\d.]+)\s*(B|KB|MB|GB|TB|PB)", re.IGNORECASE)
+
+# 华为云 obsutil 的官方统计口径是 `ls -du`（不是 `du`）：
+#   obsutil ls obs://bucket -du -limit=0 -bf=raw
+# 输出（raw）:  [DU] Total bucket size: 18119393280
+# 输出（human）: [DU] Total bucket size: 16.88GB
+#               [DU] Total prefix [input/] size: 990.85MB
+_DU_TOTAL_RE = re.compile(
+    r"\[DU\]\s*Total\s+(?:bucket|prefix)[^:]*?:\s*([\d.]+)\s*([KMGTP]?B)?",
+    re.IGNORECASE,
+)
+# 不带 -du 的普通列举结尾：[DU] 缺失时用这行兜底
+#   Total size of bucket is: 200B / Total size of prefix [x]:: 0B
+_LS_TOTAL_RE = re.compile(
+    r"Total\s+size\s+of\s+(?:bucket|prefix)[^:]*:+\s*([\d.]+)\s*([KMGTP]?B)?",
+    re.IGNORECASE,
+)
+# 有日期 + 纯字节 + 存储类 + ETag 的才是对象行；只有这种行的大小可以累加。
+# 旧实现拿 `ls -s` 的每一行做"数字+单位"正则，等于在**对象名**里找大小，
+# 会把 payload 里的数字算成容量（2026-11-25 16.9GB 误报的来源之一）。
+_OBJECT_LINE_RE = re.compile(
+    r"^obs://\S+\s+\d{4}-\d{2}-\d{2}T\S+\s+(\d+)\s+\S+\s+\"?[0-9a-fA-F]{32}",
+    re.MULTILINE,
+)
+
+
+def _size_to_bytes(value: str, unit: str | None) -> int | None:
+    unit = (unit or "B").upper()
+    factor = _SIZE_UNITS.get(unit)
+    if factor is None:
+        return None
+    try:
+        num = float(value)
+    except ValueError:
+        return None
+    # 纯字节必须是整数；出现小数点说明单位判断错了，宁可放弃也不瞎猜
+    if unit == "B" and num != int(num):
+        return None
+    return int(num * factor)
 
 
 def _parse_obs_total_size(text: str) -> int | None:
-    """从 obsutil du 输出里取"总大小"（中英文两种输出都兼容）。"""
-    for line in text.splitlines():
-        low = line.lower()
-        if "total" not in low and "总大小" not in line and "合计" not in line:
+    """从 obsutil 输出里取桶/前缀总大小，返回字节数。
+
+    只认官方两种汇总行，不再"含 total 就抓第一串数字+单位"——那个写法会
+    把 `Total number is: 1342` 或对象名里的数字误当容量。
+    """
+    for regex in (_DU_TOTAL_RE, _LS_TOTAL_RE):
+        m = regex.search(text or "")
+        if not m:
             continue
-        m = _SIZE_RE.search(line)
+        parsed = _size_to_bytes(m.group(1), m.group(2))
+        if parsed is not None:
+            return parsed
+    # 中文环境兜底：只接受带冒号的"总大小/合计"行
+    for line in (text or "").splitlines():
+        if "总大小" not in line and "合计" not in line:
+            continue
+        if ":" not in line and "：" not in line:
+            continue
+        m = _SIZE_RE.search(line.split(":", 1)[-1].split("：", 1)[-1])
         if m:
-            return int(float(m.group(1)) * _SIZE_UNITS[m.group(2).upper()])
+            parsed = _size_to_bytes(m.group(1), m.group(2))
+            if parsed is not None:
+                return parsed
     return None
 
 
-def _sum_obs_listing_sizes(stdout: str) -> int | None:
-    """回退方案：ls -s 每行带对象大小，逐行累加。"""
-    total = 0
-    seen = False
-    for line in stdout.splitlines():
-        if not line.strip().startswith("obs://"):
-            continue
-        m = _SIZE_RE.search(line)
-        if m:
-            total += int(float(m.group(1)) * _SIZE_UNITS[m.group(2).upper()])
-            seen = True
-    return total if seen else None
+def _sum_object_line_bytes(stdout: str) -> int | None:
+    """老版本没有 -du 时的兜底：只累加标准对象行的纯字节 Size 列。
+
+    必须匹配"日期 + 纯字节 + 存储类 + 32 位 ETag"，否则宁可返回 None，
+    也不要把对象名/文件数当容量（这正是 16.9GB 误报的根因）。
+    """
+    sizes = [int(m.group(1)) for m in _OBJECT_LINE_RE.finditer(stdout or "")]
+    return sum(sizes) if sizes else None
 
 
 _usage_cache: dict[str, tuple[float, int | None]] = {}
@@ -331,21 +381,52 @@ def bucket_usage_bytes(bucket: str | None = None) -> int | None:
 
 
 def _probe_bucket_usage(bucket: str) -> int | None:
+    """探测单个桶已用字节数；任何不确定都返回 None（放行），绝不误拦。
+
+    2026-11-25 排查：旧实现用 `obsutil du`（华为云没有这个子命令的等价物，
+    官方是 `ls -du`），且回退到 `ls -s` 后逐行用"数字+单位"正则求和 ——
+    而 `-s` 是"精简输出、只留对象名"，结果等于在**对象名里**找容量，
+    拼出 16.9 GB 这种远超实际的数字，把正常提交拦死。
+
+    现在的顺序（每一步都可审计）：
+      1. `ls obs://bucket -du -limit=0 -bf=raw`  → [DU] Total bucket size: <纯字节>
+      2. `ls obs://bucket -du -limit=0`          → [DU] Total bucket size: 16.88GB
+      3. `ls obs://bucket -limit=0 -bf=raw`      → 只累加"日期+纯字节+ETag"对象行
+      4. 全失败 → None（配额闸放行并打日志），绝不用猜的数字拦截用户
+    """
+    uri = f"obs://{bucket}"
     try:
-        result = _obsutil("du", f"obs://{bucket}", timeout=90)
-        text = (result.stdout or "") + "\n" + (result.stderr or "")
-        if result.returncode == 0:
+        for args, label in (
+            (("ls", uri, "-du", "-limit=0", "-bf=raw"), "ls -du -bf=raw"),
+            (("ls", uri, "-du", "-limit=0"), "ls -du"),
+        ):
+            result = _obsutil(*args, timeout=180)
+            text = f"{result.stdout or ''}\n{result.stderr or ''}"
+            if result.returncode != 0:
+                print(f"[OBS] usage probe {label} failed for {bucket}: "
+                      f"{(result.stderr or '').strip()[:160]}")
+                continue
             total = _parse_obs_total_size(text)
             if total is not None:
+                print(f"[OBS] usage {bucket}: {total} bytes (via {label})")
                 return total
-        fallback = _obsutil("ls", f"obs://{bucket}", "-s", timeout=120)
-        if fallback.returncode != 0:
-            print(f"[OBS] usage probe failed for {bucket}: {(fallback.stderr or '')[:160]}")
-            return None
-        total = _sum_obs_listing_sizes(fallback.stdout or "")
-        if total is None:
-            print(f"[OBS] usage parse failed for {bucket}")
-        return total
+            print(f"[OBS] usage parse failed via {label} for {bucket}: "
+                  f"{text.strip()[:200]!r}")
+
+        # 老版本 obsutil 没有 -du：严格按对象行累加，累加不到就放弃。
+        fallback = _obsutil("ls", uri, "-limit=0", "-bf=raw", timeout=180)
+        if fallback.returncode == 0:
+            total = _sum_object_line_bytes(fallback.stdout or "")
+            if total is not None:
+                print(f"[OBS] usage {bucket}: {total} bytes (via object lines)")
+                return total
+        else:
+            print(f"[OBS] usage object-line fallback failed for {bucket}: "
+                  f"{(fallback.stderr or '').strip()[:160]}")
+
+        print(f"[OBS] usage unavailable for {bucket}: 无法从 obsutil 输出解析容量，"
+              "本次跳过配额拦截（建议升级 obsutil ≥5.4.6 以支持 -du）")
+        return None
     except (OSError, subprocess.SubprocessError) as exc:
         # obsutil 缺失/超时只应让配额闸失效，绝不能把请求打成 500
         print(f"[OBS] usage probe unavailable for {bucket}: {exc}")
