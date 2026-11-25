@@ -202,10 +202,11 @@ if ($stepCount -eq 0) {
     )) -join "`n")
 
     # 静态门禁：安全/质量扫描 + 依赖漏洞。基线已清零，任何一条命中都让构建变红。
+    # P2 / S2-19：扫描工具锁版本，避免每次 CI 解析到不同的新包（供应链可复现）。
     # ruff 的规则集与忽略项写在 pyproject.toml（[tool.ruff.lint]），这里不重复配置。
     $lintScript = ConvertTo-XmlAttr ((@(
         'cd /d "%repo.dir%"',
-        'uv run --with ruff ruff check',
+        'uv run --with ruff==0.14.4 ruff check',
         'if errorlevel 1 (',
         '  echo [FAIL] ruff found issues',
         '  exit /b 1',
@@ -217,7 +218,7 @@ if ($stepCount -eq 0) {
     # 需要能访问 PyPI/OSV；离线机器上这一条会失败，属预期（门禁本来就要求联网）。
     $auditScript = ConvertTo-XmlAttr ((@(
         'cd /d "%repo.dir%"',
-        'uv run --with pip-audit pip-audit',
+        'uv run --with pip-audit==2.10.1 pip-audit',
         'if errorlevel 1 (',
         '  echo [FAIL] pip-audit reported vulnerabilities or failed',
         '  exit /b 1',

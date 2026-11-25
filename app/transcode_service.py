@@ -29,6 +29,9 @@ from .obs import (
     upload_to_obs,
 )
 from .planner import plan_fingerprint, sanitize_font_color
+from .logging_utils import get_logger
+
+_log = get_logger(__name__)
 
 # 单张图片源支持的扩展名（上传白名单只放行这三类）
 STILL_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
@@ -200,7 +203,7 @@ def _run_ffmpeg_progress(
 ) -> tuple[bool, str]:
     """执行 ffmpeg 并从 stderr 的 time= 解析真实进度（0-100）。"""
     cmd = [settings.ffmpeg_path, *args]
-    print(f"[FFmpeg] {' '.join(cmd[:8])}...")
+    _log.info(f"[FFmpeg] {' '.join(cmd[:8])}...")
     proc = subprocess.Popen(
         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         # ffmpeg 输出是 UTF-8；Windows 默认用 GBK 解码会在读线程里抛
@@ -240,7 +243,7 @@ def _run_ffmpeg_progress(
             proc.communicate(timeout=10)
         except Exception as exc:  # noqa: BLE001
             # 回收失败只影响资源清理，不改变"已超时"这一结论；留个痕迹便于排查。
-            print(f"[FFmpeg] reap after timeout failed: {exc}")
+            _log.info(f"[FFmpeg] reap after timeout failed: {exc}")
         reader.join(timeout=5)
         return False, "ffmpeg timeout"
     reader.join(timeout=10)
@@ -261,7 +264,7 @@ def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
     否则异常会穿透到 transcode 顶层，整条任务失败（例如 AVIF 序列超时）。
     """
     cmd = [settings.ffmpeg_path, *args]
-    print(f"[FFmpeg] {' '.join(cmd[:8])}...")
+    _log.info(f"[FFmpeg] {' '.join(cmd[:8])}...")
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -541,7 +544,7 @@ def obs_quota_status(projected_bytes: int = 0) -> dict[str, Any]:
     block = max(1, settings.obs_block_mb) * 1024 * 1024
     quota = max(1, settings.obs_quota_mb) * 1024 * 1024
     if not usages:
-        print("[OBS] quota guard skipped: bucket usage unavailable")
+        _log.info("[OBS] quota guard skipped: bucket usage unavailable")
         return {
             "used": None, "block": block, "quota": quota,
             "available": None, "error": None, "buckets": {},
@@ -1163,7 +1166,7 @@ def _create_pattern_tile(
     ]
     ok, msg = _run_ffmpeg(args, timeout=30)
     if not ok:
-        print(f"[Watermark] pattern tile generate failed: {msg[:300]}")
+        _log.info(f"[Watermark] pattern tile generate failed: {msg[:300]}")
         return
 
     if style == "tiled" and str(text or "").strip() and width > 0 and height > 0:
@@ -1185,7 +1188,7 @@ def _create_pattern_tile(
             if ok and merged.exists():
                 merged.replace(output_path)
             else:
-                print(f"[Watermark] tiled text merge failed: {msg[:300]}")
+                _log.info(f"[Watermark] tiled text merge failed: {msg[:300]}")
             merged.unlink(missing_ok=True)
             words.unlink(missing_ok=True)
 
@@ -1214,7 +1217,7 @@ def _create_tiled_text_layer(
 
     fontfile = _resolve_cjk_font()
     if not fontfile:
-        print("[Watermark] no CJK font, skip tiled text layer")
+        _log.info("[Watermark] no CJK font, skip tiled text layer")
         return
     # 审计 S2-13：规划层已做白名单，执行层再兜一次——
     # 任何一层漏网都不会把原始字符串拼进 filtergraph。
@@ -1261,7 +1264,7 @@ def _create_tiled_text_layer(
     ok, msg = _run_ffmpeg(args, timeout=60)
     text_file.unlink(missing_ok=True)
     if not ok:
-        print(f"[Watermark] tiled text layer failed: {msg[:300]}")
+        _log.info(f"[Watermark] tiled text layer failed: {msg[:300]}")
 
 
 def _create_watermark_png(
@@ -1290,7 +1293,7 @@ def _create_watermark_png(
     ]
     ok, msg = _run_ffmpeg(args, timeout=30)
     if not ok:
-        print(f"[Watermark] generate failed: {msg[:300]}")
+        _log.info(f"[Watermark] generate failed: {msg[:300]}")
 
 
 def watermark_image(
@@ -1436,7 +1439,7 @@ def _extract_thumbnails(
         prim = cm.get("color_primaries") or "bt2020"
         trc = cm.get("color_transfer") or "arib-std-b67"
         matrix = cm.get("color_space") or "bt2020nc"
-        print(f"[Frames] HDR src (CICP {prim}/{trc}/{matrix}); want_hdr={want_hdr} -> "
+        _log.info(f"[Frames] HDR src (CICP {prim}/{trc}/{matrix}); want_hdr={want_hdr} -> "
               f"{'JXL + SDR JPEG' if want_hdr else 'SDR JPEG only (tone mapped)'}")
     else:
         prim = trc = matrix = None
@@ -1444,7 +1447,7 @@ def _extract_thumbnails(
     # ── count 模式：逐次 seek（少量帧，精确控制时间点）──
     if mode == "count":
         count = max(1, min(120, count))
-        print(f"[Frames] count mode: {count} frames from {duration:.1f}s, HDR={is_hdr}")
+        _log.info(f"[Frames] count mode: {count} frames from {duration:.1f}s, HDR={is_hdr}")
         for i in range(count):
             point = duration * ((i + 1) / (count + 1))
             tag = f"frame-{i+1:04d} @ {point:.1f}s/{duration:.1f}s"
@@ -1463,9 +1466,9 @@ def _extract_thumbnails(
                     ok, err = _run_ffmpeg(args, timeout=60)
                     if ok and fp.exists():
                         frames.append(fp)
-                        print(f"[Frames]   {tag} OK ({ext})")
+                        _log.info(f"[Frames]   {tag} OK ({ext})")
                     else:
-                        print(f"[Frames]   {tag} FAILED {ext}: {err[:80]}")
+                        _log.info(f"[Frames]   {tag} FAILED {ext}: {err[:80]}")
                 # count 模式的 SDR JPEG 兜底：与批量模式一致，一次 tone map。
                 # 同帧号同 stem → result.frames 自动带 jpg_url → 前端 <picture> 回退。
                 # 用户下载到本机双击时，Windows 照片 / macOS 预览 / 手机相册一定能打开。
@@ -1477,9 +1480,9 @@ def _extract_thumbnails(
                 ok, err = _run_ffmpeg(sdr_args, timeout=60)
                 if ok and sdr_fp.exists():
                     frames.append(sdr_fp)
-                    print(f"[Frames]   {tag} OK (jpg fallback)")
+                    _log.info(f"[Frames]   {tag} OK (jpg fallback)")
                 else:
-                    print(f"[Frames]   {tag} FAILED jpg fallback: {err[:80]}")
+                    _log.info(f"[Frames]   {tag} FAILED jpg fallback: {err[:80]}")
             elif is_hdr:
                 # 默认路径：HDR 源只出 SDR JPEG（tone map 一次），不产出 HDR 主文件
                 sdr_fp = output_dir / f"frame-{i+1:04d}.jpg"
@@ -1490,9 +1493,9 @@ def _extract_thumbnails(
                 ok, err = _run_ffmpeg(sdr_args, timeout=60)
                 if ok and sdr_fp.exists():
                     frames.append(sdr_fp)
-                    print(f"[Frames]   {tag} OK (jpg, SDR)")
+                    _log.info(f"[Frames]   {tag} OK (jpg, SDR)")
                 else:
-                    print(f"[Frames]   {tag} FAILED jpg: {err[:80]}")
+                    _log.info(f"[Frames]   {tag} FAILED jpg: {err[:80]}")
             else:
                 fp = output_dir / f"frame-{i+1:04d}.jpg"
                 args = ["-ss", f"{point:.2f}", "-i", str(video_path),
@@ -1500,10 +1503,10 @@ def _extract_thumbnails(
                 ok, err = _run_ffmpeg(args, timeout=60)
                 if ok and fp.exists():
                     frames.append(fp)
-                    print(f"[Frames]   {tag} OK (jpg)")
+                    _log.info(f"[Frames]   {tag} OK (jpg)")
                 else:
-                    print(f"[Frames]   {tag} FAILED: {err[:80]}")
-        print(f"[Frames] done: {len(frames)} files for {count} frames")
+                    _log.info(f"[Frames]   {tag} FAILED: {err[:80]}")
+        _log.info(f"[Frames] done: {len(frames)} files for {count} frames")
         return frames
 
     # ── fps / interval / complete 模式：FFmpeg fps 滤镜批量截取 ──
@@ -1512,16 +1515,16 @@ def _extract_thumbnails(
         frame_interval = max(2, int(fps_value or 2))
         fps_filter = f"select=not(mod(n\\,{frame_interval}))"
         est = int(duration * 30 / frame_interval)  # 粗估，实际取决于源 fps
-        print(f"[Frames] fps mode: every {frame_interval} frames ≈ {est} frames, HDR={is_hdr}")
+        _log.info(f"[Frames] fps mode: every {frame_interval} frames ≈ {est} frames, HDR={is_hdr}")
     elif mode == "interval":
         interval = max(0.5, float(fps_value or 5))
         fps_filter = f"fps=1/{interval}"
         est = int(duration / interval)
-        print(f"[Frames] interval mode: every {interval}s ≈ {est} frames, HDR={is_hdr}")
+        _log.info(f"[Frames] interval mode: every {interval}s ≈ {est} frames, HDR={is_hdr}")
     else:  # complete
         fps_filter = ""
         est = int(duration * 30)
-        print(f"[Frames] complete mode: every frame, HDR={is_hdr}")
+        _log.info(f"[Frames] complete mode: every frame, HDR={is_hdr}")
 
     # 构建 vf 链
     vf = f"{fps_filter},{scale_vf}" if fps_filter else scale_vf
@@ -1536,7 +1539,7 @@ def _extract_thumbnails(
     if mode == "complete":
         cap = max_frames
         if cap:
-            print(f"[Frames] complete mode capped at {cap} frames (resource budget)")
+            _log.info(f"[Frames] complete mode capped at {cap} frames (resource budget)")
     else:
         # 审计 S2-06：fps/interval 旧实现 cap 恒为 0，既不传 -frames:v，
         # 也不参与 OBS 配额投影。长视频在 300s 超时窗口内就能写满磁盘。
@@ -1550,7 +1553,7 @@ def _extract_thumbnails(
                 est, ml, max(1, int(ml * 9 / 16)), est_fmt, output_dir)[0]
             cap = min(est, budget_cap)
         if cap < est:
-            print(f"[Frames] {mode} mode capped at {cap}/{est} frames (resource budget)")
+            _log.info(f"[Frames] {mode} mode capped at {cap}/{est} frames (resource budget)")
 
     if is_hdr and want_hdr:
         # 1) JXL 序列（HDR 基础层；CICP 由 -color_* 写入码流）
@@ -1570,9 +1573,9 @@ def _extract_thumbnails(
         if ok:
             gen = sorted(output_dir.glob("frame_*.jxl"))
             frames.extend(gen)
-            print(f"[Frames]   jxl: {len(gen)} files")
+            _log.info(f"[Frames]   jxl: {len(gen)} files")
         else:
-            print(f"[Frames]   jxl FAILED: {err[:120]}")
+            _log.info(f"[Frames]   jxl FAILED: {err[:120]}")
 
         # 1b) 批量路径不再产 AVIF：libaom 的 image2 序列只有第 1 帧可靠，
         #     其余大量空壳帧（实测 1075 帧中 92.7% 的 mdat 异常）。
@@ -1589,9 +1592,9 @@ def _extract_thumbnails(
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
             frames.extend(gen)
-            print(f"[Frames]   jpg(fallback): {len(gen)} files")
+            _log.info(f"[Frames]   jpg(fallback): {len(gen)} files")
         else:
-            print(f"[Frames]   jpg fallback FAILED: {err[:120]}")
+            _log.info(f"[Frames]   jpg fallback FAILED: {err[:120]}")
     elif is_hdr:
         # 默认路径：HDR 源只出 SDR JPEG 序列（tone map 一次），不产出 HDR 主文件
         jpg_vf = ((fps_filter + ",") if fps_filter else "") + _shot_vf(cm, True, ml)
@@ -1605,9 +1608,9 @@ def _extract_thumbnails(
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
             frames.extend(gen)
-            print(f"[Frames]   jpg(SDR only): {len(gen)} files")
+            _log.info(f"[Frames]   jpg(SDR only): {len(gen)} files")
         else:
-            print(f"[Frames]   jpg FAILED: {err[:120]}")
+            _log.info(f"[Frames]   jpg FAILED: {err[:120]}")
     else:
         jpg_pattern = str(output_dir / "frame_%05d.jpg")
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
@@ -1619,12 +1622,12 @@ def _extract_thumbnails(
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
             frames.extend(gen)
-            print(f"[Frames]   jpg: {len(gen)} files")
+            _log.info(f"[Frames]   jpg: {len(gen)} files")
         else:
-            print(f"[Frames]   jpg FAILED: {err[:120]}")
+            _log.info(f"[Frames]   jpg FAILED: {err[:120]}")
 
     frames.sort()
-    print(f"[Frames] done: {len(frames)} files")
+    _log.info(f"[Frames] done: {len(frames)} files")
     return frames
 
 
@@ -1661,7 +1664,7 @@ def _prepare_watermark_asset(
         img_filename = str(params.get("image_filename") or "watermark.png")
         if img_upload_id:
             img_key = obs_key(img_upload_id, Path(img_filename).name, "input")
-            print(f"[Watermark] downloading image asset {img_key}")
+            _log.info(f"[Watermark] downloading image asset {img_key}")
             downloaded = download_from_obs(img_key, tmp / "wm_asset", bucket=settings.obs_bucket_upload)
             if downloaded:
                 path = tmp / f"{tag}_image_rgba.png"
@@ -1673,7 +1676,7 @@ def _prepare_watermark_asset(
                 ok, msg = _run_ffmpeg(norm_args, timeout=30)
                 if not ok or not path.exists():
                     path = None
-                    print(f"[Watermark] normalize image failed: {msg[:200]}")
+                    _log.info(f"[Watermark] normalize image failed: {msg[:200]}")
                     # 这里以前只有一行 print：解码失败时成品照常 succeeded，
                     # 报告里 style 还写着 image，用户只能看到"没有图片"却查不到原因。
                     warnings.append(
@@ -1709,7 +1712,7 @@ def _prepare_watermark_asset(
         if not path.exists():
             path = None
     elif "scroll" in position.lower():
-        print(f"[Watermark] scroll text mode: '{text}' (drawtext dynamic x)")
+        _log.info(f"[Watermark] scroll text mode: '{text}' (drawtext dynamic x)")
     else:
         path = tmp / f"{tag}_text.png"
         _create_watermark_png(width, height, text, path)
@@ -1827,7 +1830,7 @@ def transcode(
             except Exception as exc:  # noqa: BLE001
                 # 进度回调由调用方提供，写坏了不能连累转码主流程；但必须留痕，
                 # 否则线上只会表现为"进度条不动"，查不出根因（审计 CODE-06）。
-                print(f"[Progress] 回调异常（已忽略，不影响转码）：{exc!r}")
+                _log.info(f"[Progress] 回调异常（已忽略，不影响转码）：{exc!r}")
 
     result: dict[str, Any] = {
         "status": "processing",
@@ -1885,7 +1888,7 @@ def transcode(
         # 1. 从 OBS 下载源文件
         source_key = obs_key(upload_id, filename, "input")
         report(4, "从 OBS 下载源文件")
-        print(f"[Transcode] downloading {source_key} from OBS...")
+        _log.info(f"[Transcode] downloading {source_key} from OBS...")
         source_path = download_from_obs(source_key, tmp / "source", bucket=settings.obs_bucket_upload)
         if not source_path:
             result["status"] = "failed"
@@ -1905,12 +1908,12 @@ def transcode(
         hdr_type = meta.get("hdr_type", "unknown")
         preserve_hdr = os.getenv("PRESERVE_HDR", "1").lower() not in ("0", "false", "no")
         if is_hdr:
-            print(f"[Transcode] HDR detected: {hdr_type} "
+            _log.info(f"[Transcode] HDR detected: {hdr_type} "
                   f"(primaries={meta.get('color_primaries')}, "
                   f"transfer={meta.get('color_transfer')})")
             result["hdr_type"] = hdr_type
         else:
-            print(f"[Transcode] SDR content (transfer={meta.get('color_transfer', 'unknown')})")
+            _log.info(f"[Transcode] SDR content (transfer={meta.get('color_transfer', 'unknown')})")
 
         # 单张图片源：没有帧/时长概念，水印要叠在图上，不能走视频编码。
         # 判定用 media.is_image（上传时已标）或扩展名 + 无时长双保险。
@@ -1919,7 +1922,7 @@ def transcode(
             src_ext in STILL_IMAGE_EXTS and not meta.get("duration_seconds")
         )
         if is_still_source:
-            print(f"[Transcode] still image source detected (ext={src_ext})")
+            _log.info(f"[Transcode] still image source detected (ext={src_ext})")
         elif len(watermark_steps) > 1:
             # 视频链只把第一层水印并进同一次编码的滤镜图（叠 6 层要重编码 6 次，
             # 无 GPU 机器上时间与画质都不可接受）。做不到就如实说明，不能让报告
@@ -1965,12 +1968,12 @@ def transcode(
                 duration=float(meta.get("duration_seconds") or duration), max_length=1920)
             if measured:
                 frames_projection = int(est_total * measured * 1.2)
-                print(f"[OBS] quota projection: measured {measured // 1024}KB/frame "
+                _log.info(f"[OBS] quota projection: measured {measured // 1024}KB/frame "
                       f"x {est_total} frames x 1.2 = {frames_projection / 1024 / 1024:.0f} MB")
             else:
                 frames_projection = int(
                     est_total * _frame_bytes_estimate(out_w, out_h, est_fmt) * 1.6)
-                print(f"[OBS] quota projection: sampling failed, fallback estimate "
+                _log.info(f"[OBS] quota projection: sampling failed, fallback estimate "
                       f"{frames_projection / 1024 / 1024:.0f} MB")
         quota = obs_quota_status(frames_projection)
         result["obs_usage"] = {
@@ -1985,7 +1988,7 @@ def transcode(
             },
         }
         if quota.get("error"):
-            print(f"[OBS] quota blocked: {quota['error']}")
+            _log.info(f"[OBS] quota blocked: {quota['error']}")
             result["status"] = "failed"
             result["error"] = quota["error"]
             return result
@@ -2061,7 +2064,7 @@ def transcode(
             if frames_b64:
                 # 注意：抽帧会以 base64 送到视觉模型（MaaS），画面离开本机。
                 # 材料口径必须如实写「高光识别会上传抽帧」，不能笼统宣称数据不外传。
-                print(f"[Highlight] sending {len(frames_b64)} frames to vision model "
+                _log.info(f"[Highlight] sending {len(frames_b64)} frames to vision model "
                       f"(画面帧会离开本机)")
                 from .llm import request_vision_highlights
                 hls, herr = request_vision_highlights(frames_b64, settings, instruction)
@@ -2187,7 +2190,7 @@ def transcode(
                         total_frames, out_w, out_h, estimate_fmt,
                         out_dir, max_bytes=quota_available)
                     result["frame_budget"] = cap_reason
-                    print(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
+                    _log.info(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
                 if source_path.suffix.lower() == ".gif":
                     # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
                     ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
@@ -2198,7 +2201,7 @@ def transcode(
                 elif want_hdr_frames:
                     # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径；
                     # count 模式产 10-bit AVIF+JXL，批量模式只产 10-bit JXL + SDR JPG
-                    print(f"[Frames] HDR mode: fmt={fmt} count={cnt} mode={frames_mode} src_hdr={is_hdr}")
+                    _log.info(f"[Frames] HDR mode: fmt={fmt} count={cnt} mode={frames_mode} src_hdr={is_hdr}")
                     frames_out = _extract_thumbnails(
                         source_path, seq2, count=max(1, cnt), duration=duration,
                         is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
@@ -2208,7 +2211,7 @@ def transcode(
                     if frames_mode == "complete":
                         # 完整模式：用 _extract_thumbnails 的 complete 路径
                         # want_hdr 必须跟随 fmt（旧代码写死 False，导致"HDR 逐帧"永远只出 SDR）
-                        print(f"[Frames] complete mode: every frame, HDR={want_hdr_frames}")
+                        _log.info(f"[Frames] complete mode: every frame, HDR={want_hdr_frames}")
                         frames_out = _extract_thumbnails(
                             source_path, seq2, count=0, duration=duration,
                             is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
@@ -2367,7 +2370,7 @@ def transcode(
                 else:
                     target = output_path
                 target.parent.mkdir(parents=True, exist_ok=True)
-                print(f"[Transcode] watermark {idx + 1}/{len(steps_to_apply)} "
+                _log.info(f"[Transcode] watermark {idx + 1}/{len(steps_to_apply)} "
                       f"style={prep['style']} pos={prep['position']} -> {target.name}")
                 # 每张都从**源图**开始，不在上一张的结果上继续叠
                 wi = watermark_image(
@@ -2418,7 +2421,7 @@ def transcode(
             _resolution = transcode_step.get("params", {}).get("resolution", "source") if transcode_step else "source"
             target_height = _res_map.get(_resolution, 0)  # source → 0（不缩放）
             if target_height:
-                print(f"[Transcode] target resolution: {_resolution} (scale to height {target_height})")
+                _log.info(f"[Transcode] target resolution: {_resolution} (scale to height {target_height})")
             _wm_pos = watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight"
             _wm_text = str(watermark_step.get("params", {}).get("text", "")) if watermark_step else ""
             args = _build_transcode_args(
@@ -2436,7 +2439,7 @@ def transcode(
                 wm_opacity=wm_opacity,
                 wm_extra=wm_extra,
             )
-            print(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
+            _log.info(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
             ok, msg = _run_ffmpeg_progress(args, 1800, encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
             if not ok:
                 result["status"] = "failed"
@@ -2478,7 +2481,7 @@ def transcode(
             want_hdr = shot_fmt in ("hdr", "avif", "jxl", "hdr10")
             frames_dir = tmp / "frames"
             max_len = int(thumbnail_step.get("params", {}).get("max_length") or 1920)
-            print(f"[Frames] format={shot_fmt} want_hdr={want_hdr} src_hdr={is_hdr}")
+            _log.info(f"[Frames] format={shot_fmt} want_hdr={want_hdr} src_hdr={is_hdr}")
             shot_cap, shot_cap_reason = 0, ""
             if shot_mode == "complete":
                 shot_total = int(meta.get("total_frames") or 0) or int(
@@ -2505,7 +2508,7 @@ def transcode(
                 result["warnings"] = result.get("warnings", []) + [
                     f"完整逐帧受资源预算限制（{shot_cap_reason}），本次导出 {screenshot_count} 帧。"
                 ]
-            print(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
+            _log.info(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             report(86, "截取封面")
 
             # 全部帧入 ZIP 上传 OBS
@@ -2533,7 +2536,7 @@ def transcode(
             preview_stems = set(stems_in_order[:FRAME_PREVIEW_LIMIT])
             preview_frames = [f for f in frames if f.stem in preview_stems]
             if len(stems_in_order) > FRAME_PREVIEW_LIMIT:
-                print(f"[Frames] {len(stems_in_order)} frames total, uploading first {FRAME_PREVIEW_LIMIT} for preview + ZIP for all")
+                _log.info(f"[Frames] {len(stems_in_order)} frames total, uploading first {FRAME_PREVIEW_LIMIT} for preview + ZIP for all")
 
             if is_hdr and want_hdr:
                 # 按帧号配对所有 HDR 后缀（count: avif+jxl+jpg；批量: jxl+jpg）
@@ -2564,7 +2567,7 @@ def transcode(
         # 5. 上传结果到 OBS（仅重编码时上传；仅截帧时复用源文件）
         if needs_video_encode:
             output_key = obs_key(upload_id, output_filename, out_ns)
-            print(f"[Transcode] uploading result to OBS: {output_key}")
+            _log.info(f"[Transcode] uploading result to OBS: {output_key}")
             if not upload_to_obs(output_path, output_key, bucket=settings.obs_bucket_done):
                 result["status"] = "failed"
                 result["error"] = "上传转码结果到 OBS 失败"
@@ -2716,6 +2719,6 @@ def transcode(
         _register_artifact("report", report_path, report_filename)
 
         report(100, "完成")
-        print(f"[Transcode] done in {elapsed}s, output {output_size_mb} MB"
+        _log.info(f"[Transcode] done in {elapsed}s, output {output_size_mb} MB"
               f"{' (HDR→SDR tone mapped)' if is_hdr else ''}")
         return result

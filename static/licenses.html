@@ -77,7 +77,7 @@
           </tr>
         </thead>
         <tbody>
-          <tr><td data-label="组件">fastapi</td><td data-label="版本">0.162.0</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/fastapi/fastapi" target="_blank" rel="noopener">fastapi/fastapi</a></td></tr>
+          <tr><td data-label="组件">fastapi</td><td data-label="版本">0.165.0</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/fastapi/fastapi" target="_blank" rel="noopener">fastapi/fastapi</a></td></tr>
           <tr><td data-label="组件">starlette</td><td data-label="版本">1.10.0</td><td data-label="许可">BSD-3-Clause</td><td data-label="项目主页"><a href="https://github.com/encode/starlette" target="_blank" rel="noopener">encode/starlette</a></td></tr>
           <tr><td data-label="组件">pydantic</td><td data-label="版本">2.14.2</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/pydantic/pydantic" target="_blank" rel="noopener">pydantic/pydantic</a></td></tr>
           <tr><td data-label="组件">pydantic-core</td><td data-label="版本">2.50.2</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/pydantic/pydantic-core" target="_blank" rel="noopener">pydantic/pydantic-core</a></td></tr>
@@ -101,7 +101,11 @@
           <tr><td data-label="组件">python-multipart</td><td data-label="版本">0.0.33</td><td data-label="许可">Apache-2.0</td><td data-label="项目主页"><a href="https://github.com/Kludex/python-multipart" target="_blank" rel="noopener">Kludex/python-multipart</a></td></tr>
           <tr><td data-label="组件">opentelemetry-api</td><td data-label="版本">1.45.2</td><td data-label="许可">Apache-2.0</td><td data-label="项目主页"><a href="https://github.com/open-telemetry/opentelemetry-python" target="_blank" rel="noopener">open-telemetry/opentelemetry-python</a></td></tr>
           <tr><td data-label="组件">colorama</td><td data-label="版本">0.4.6</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/tartley/colorama" target="_blank" rel="noopener">tartley/colorama</a></td></tr>
-        </tbody>
+                  <tr><td data-label="组件">blind-watermark</td><td data-label="版本">0.4.4</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/guofei9987/blind_watermark" target="_blank" rel="noopener">guofei9987/blind_watermark</a></td></tr>
+          <tr><td data-label="组件">numpy</td><td data-label="版本">2.5.5</td><td data-label="许可">BSD-3-Clause</td><td data-label="项目主页"><a href="https://github.com/numpy/numpy" target="_blank" rel="noopener">numpy/numpy</a></td></tr>
+          <tr><td data-label="组件">opencv-python</td><td data-label="版本">5.1.0.95</td><td data-label="许可">Apache-2.0（另含第三方组件，见下方说明）</td><td data-label="项目主页"><a href="https://github.com/opencv/opencv-python" target="_blank" rel="noopener">opencv/opencv-python</a></td></tr>
+          <tr><td data-label="组件">pywavelets</td><td data-label="版本">1.10.0</td><td data-label="许可">MIT</td><td data-label="项目主页"><a href="https://github.com/PyWavelets/pywt" target="_blank" rel="noopener">PyWavelets/pywt</a></td></tr>
+</tbody>
       </table>
       <p>上述组件均未做修改，按其原始许可使用。<code>colorama</code> 仅在 Windows 平台作为 uvicorn 的平台依赖被引入；测试依赖（pytest 等）仅用于开发环境，不随网站分发。</p>
     </section>
@@ -141,7 +145,11 @@
         <p>本页面是随网站分发的第三方开源许可汇总提示，不构成法律意见，也不重新解释任何许可条款。各组件的权利归属其原作者；各组件的许可以其随源码或二进制分发的原始许可文本为准。依赖版本随 <code>uv.lock</code> 更新，更新依赖后应同步维护本页面。</p>
       </div>
     </section>
-  </main>
+          <p>OpenCV 说明：opencv-python 本体为 Apache-2.0；其预编译 wheel 还捆绑了
+        FFmpeg、libjpeg、libpng、Qt（仅部分构建）等第三方组件，各自许可证随 wheel 内的
+        <code>LICENSE-3RD-PARTY.txt</code> 一并分发。本服务通过该 wheel 使用 OpenCV，
+        相关第三方声明以该文件为准。</p>
+</main>
 
   <footer class="legal-footer">
     <span>© 2026 不靠谱队 · 靠谱的不靠谱工坊。保留所有权利。</span>

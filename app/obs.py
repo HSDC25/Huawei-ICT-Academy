@@ -20,6 +20,9 @@ import time
 from pathlib import Path
 
 from .config import BASE_DIR, settings
+from .logging_utils import get_logger
+
+_log = get_logger(__name__)
 
 # M-3: 不再通过 obsutil 命令行参数传递 AK/SK/Token。凭据写入应用私有目录下的
 # .obsutilconfig（目录 0700、文件 0600），并通过 HOME 指向该目录让 obsutil 读取。
@@ -55,7 +58,7 @@ def _obsutil(
         return result
     _credential_retry_local.retrying = True
     try:
-        print(f"[OBS] credential expired on '{args[0]}', refreshing and retrying once")
+        _log.info(f"[OBS] credential expired on '{args[0]}', refreshing and retrying once")
         refresh_obs_credentials(force=True)
         return _obsutil_once(*args, timeout=timeout, quiet=quiet,
                              stderr_to_file=stderr_to_file)
@@ -176,21 +179,21 @@ def upload_to_obs(local_path: Path, obs_object_key: str, bucket: str | None = No
     """上传本地文件到指定 OBS 桶（默认上传桶），凭证失效时自动刷新重试一次。"""
     bucket = _resolve_bucket(bucket, settings.obs_bucket_upload)
     obs_uri = f"obs://{bucket}/{obs_object_key}"
-    print(f"[OBS] uploading {local_path} ({local_path.stat().st_size} bytes) -> {obs_uri}")
+    _log.info(f"[OBS] uploading {local_path} ({local_path.stat().st_size} bytes) -> {obs_uri}")
     refresh_obs_credentials()
     for attempt in (1, 2):
         if attempt == 2:
-            print("[OBS] retry with refreshed credentials")
+            _log.info("[OBS] retry with refreshed credentials")
             refresh_obs_credentials(force=True)
         # stderr_to_file 而非 quiet：避开大文件上传时进度条撑爆管道，
         # 同时保留 403/ExpiredToken 关键字供下方凭证自愈重试使用。
         result = _obsutil("cp", str(local_path), obs_uri, "-f", "-r",
                           timeout=300, stderr_to_file=True)
         if result.returncode == 0:
-            print(f"[OBS] upload OK: {obs_uri}")
+            _log.info(f"[OBS] upload OK: {obs_uri}")
             return True
         err = (result.stderr or "") + (result.stdout or "")
-        print(f"[OBS] upload FAILED attempt={attempt}: rc={result.returncode} {err[:300]}")
+        _log.info(f"[OBS] upload FAILED attempt={attempt}: rc={result.returncode} {err[:300]}")
         if attempt == 1 and not any(
             key in err
             for key in (
@@ -216,7 +219,7 @@ def download_from_obs(obs_object_key: str, local_dir: Path, bucket: str | None =
         # 注意：ruff 的 target-version=py311，f-string 内嵌表达式不能复用外层双引号
         # （那是 3.12+ 才支持的 PEP 701）。先把错误截到局部变量，避免 CI 静态门禁挂掉。
         err_tail = (result.stderr or "")[:200]
-        print(f"[OBS] download failed: rc={result.returncode} {err_tail}")
+        _log.info(f"[OBS] download failed: rc={result.returncode} {err_tail}")
         return None
     filename = Path(obs_object_key).name
     local_file = local_dir / filename
@@ -232,7 +235,7 @@ def sign_url(obs_object_key: str, expire_seconds: int = 600, bucket: str | None 
     obs_uri = f"obs://{bucket}/{obs_object_key}"
     result = _obsutil("sign", obs_uri, "-e", str(expire_seconds), timeout=30)
     if result.returncode != 0:
-        print(f"[OBS] sign failed: {result.stderr[:200]}")
+        _log.info(f"[OBS] sign failed: {result.stderr[:200]}")
         return ""
     output = result.stdout.strip()
     for line in output.splitlines():
@@ -249,9 +252,9 @@ def delete_from_obs(obs_object_key: str, bucket: str | None = None) -> bool:
     refresh_obs_credentials()
     result = _obsutil("rm", obs_uri, "-f", timeout=60)
     if result.returncode == 0:
-        print(f"[OBS] deleted {obs_uri}")
+        _log.info(f"[OBS] deleted {obs_uri}")
         return True
-    print(f"[OBS] delete failed {obs_uri}: {(result.stderr or '')[:150]}")
+    _log.info(f"[OBS] delete failed {obs_uri}: {(result.stderr or '')[:150]}")
     return False
 
 
@@ -403,14 +406,14 @@ def _probe_bucket_usage(bucket: str) -> int | None:
             result = _obsutil(*args, timeout=180)
             text = f"{result.stdout or ''}\n{result.stderr or ''}"
             if result.returncode != 0:
-                print(f"[OBS] usage probe {label} failed for {bucket}: "
+                _log.info(f"[OBS] usage probe {label} failed for {bucket}: "
                       f"{(result.stderr or '').strip()[:160]}")
                 continue
             total = _parse_obs_total_size(text)
             if total is not None:
-                print(f"[OBS] usage {bucket}: {total} bytes (via {label})")
+                _log.info(f"[OBS] usage {bucket}: {total} bytes (via {label})")
                 return total
-            print(f"[OBS] usage parse failed via {label} for {bucket}: "
+            _log.info(f"[OBS] usage parse failed via {label} for {bucket}: "
                   f"{text.strip()[:200]!r}")
 
         # 老版本 obsutil 没有 -du：严格按对象行累加，累加不到就放弃。
@@ -418,18 +421,18 @@ def _probe_bucket_usage(bucket: str) -> int | None:
         if fallback.returncode == 0:
             total = _sum_object_line_bytes(fallback.stdout or "")
             if total is not None:
-                print(f"[OBS] usage {bucket}: {total} bytes (via object lines)")
+                _log.info(f"[OBS] usage {bucket}: {total} bytes (via object lines)")
                 return total
         else:
-            print(f"[OBS] usage object-line fallback failed for {bucket}: "
+            _log.info(f"[OBS] usage object-line fallback failed for {bucket}: "
                   f"{(fallback.stderr or '').strip()[:160]}")
 
-        print(f"[OBS] usage unavailable for {bucket}: 无法从 obsutil 输出解析容量，"
+        _log.info(f"[OBS] usage unavailable for {bucket}: 无法从 obsutil 输出解析容量，"
               "本次跳过配额拦截（建议升级 obsutil ≥5.4.6 以支持 -du）")
         return None
     except (OSError, subprocess.SubprocessError) as exc:
         # obsutil 缺失/超时只应让配额闸失效，绝不能把请求打成 500
-        print(f"[OBS] usage probe unavailable for {bucket}: {exc}")
+        _log.info(f"[OBS] usage probe unavailable for {bucket}: {exc}")
         return None
 
 
@@ -496,7 +499,7 @@ def _save_delete_state() -> None:
         tmp.write_text(__import__("json").dumps(payload, ensure_ascii=False), encoding="utf-8")
         tmp.replace(_DELETE_STATE_FILE)
     except OSError as exc:
-        print(f"[OBS] persist delete state failed: {exc}")
+        _log.info(f"[OBS] persist delete state failed: {exc}")
 
 
 def _load_delete_state() -> None:
@@ -508,7 +511,7 @@ def _load_delete_state() -> None:
         import json
         items = json.loads(_DELETE_STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        print(f"[OBS] load delete state failed: {exc}")
+        _log.info(f"[OBS] load delete state failed: {exc}")
         return
     for item in items:
         try:
@@ -546,7 +549,7 @@ def _delete_worker() -> None:
                     if ok:
                         break
                 except Exception as exc:  # noqa: BLE001
-                    print(f"[OBS] auto-delete error obs://{bucket}/{key} attempt={attempt+1}: {exc}")
+                    _log.info(f"[OBS] auto-delete error obs://{bucket}/{key} attempt={attempt+1}: {exc}")
                 if attempt + 1 < _DELETE_RETRIES:
                     time.sleep(2 * (attempt + 1))
             with _delete_lock:
@@ -562,7 +565,7 @@ def _delete_worker() -> None:
                     heapq.heappush(
                         _delete_heap, (retry_deadline, seq, bucket, key)
                     )
-                    print(f"[OBS] auto-delete retry scheduled obs://{bucket}/{key}")
+                    _log.info(f"[OBS] auto-delete retry scheduled obs://{bucket}/{key}")
                 elif _delete_deadlines.get((bucket, key)) == _deadline:
                     # 只清理自己这一版：执行删除期间同 key 可能已被重新签名，
                     # 无条件 pop 会把新任务的登记抹掉，导致新产物不再被清理。
@@ -600,7 +603,7 @@ def schedule_delete(bucket: str, key: str, delay_seconds: int) -> None:
         _delete_deadlines[(bucket, key)] = deadline
         heapq.heappush(_delete_heap, (deadline, _next_delete_seq(), bucket, key))
         _save_delete_state()
-    print(f"[OBS] scheduled delete obs://{bucket}/{key} in {delay_seconds}s")
+    _log.info(f"[OBS] scheduled delete obs://{bucket}/{key} in {delay_seconds}s")
 
 
 def sign_url_autodelete(
@@ -643,14 +646,14 @@ def _creds_file_is_trusted(path: Path) -> bool:
     if os.name == "nt":  # Windows 无 POSIX 权限位，跳过该层校验
         return True
     if st.st_mode & 0o022:
-        print(
+        _log.info(
             f"[OBS] 警告：{path} 可被组/其他用户写入（mode={oct(st.st_mode)}），"
             "存在凭据被替换的风险，本次跳过该文件。"
         )
         return False
     geteuid = getattr(os, "geteuid", None)
     if geteuid is not None and st.st_uid != geteuid():
-        print(
+        _log.info(
             f"[OBS] 警告：{path} 属主 uid={st.st_uid} 与当前进程 uid={geteuid()} 不一致，"
             "本次跳过该文件。"
         )
@@ -687,7 +690,7 @@ def refresh_obs_credentials(force: bool = False) -> bool:
         try:
             _write_obs_config(ak, sk, token)
         except OSError as exc:
-            print(f"[OBS] credential file write failed: {exc}")
+            _log.info(f"[OBS] credential file write failed: {exc}")
             return False
         new_env = {
             "HOME": str(_OBS_HOME),
@@ -700,5 +703,5 @@ def refresh_obs_credentials(force: bool = False) -> bool:
             _obs_env.clear()
             _obs_env.update(new_env)
         _obs_cred_signature = signature
-    print(f"[OBS] credentials synced (sig={signature})")
+    _log.info(f"[OBS] credentials synced (sig={signature})")
     return True

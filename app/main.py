@@ -76,6 +76,9 @@ from .transcode_service import (
     resize_image,
     transcode,
 )
+from .logging_utils import get_logger, public_error
+
+_log = get_logger(__name__)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
@@ -102,12 +105,12 @@ def _report_download_config() -> None:
     if settings.download_secret:
         return
     if settings.allow_insecure_downloads:
-        print(
+        _log.info(
             "[Download] DOWNLOAD_SECRET 未配置，ALLOW_INSECURE_DOWNLOADS=1："
             "票据下载跳过签名校验（仅限本地演示）。"
         )
     else:
-        print(
+        _log.info(
             "[Download] DOWNLOAD_SECRET 未配置且 ALLOW_INSECURE_DOWNLOADS=0："
             "所有票据下载会返回 503。请在 .env 配置 DOWNLOAD_SECRET，"
             "或临时设 ALLOW_INSECURE_DOWNLOADS=1。"
@@ -397,7 +400,7 @@ def _save_session_state() -> None:
             except OSError:
                 pass
         except OSError as exc:
-            print(f"[Session] 状态落盘失败：{exc}")
+            _log.info(f"[Session] 状态落盘失败：{exc}")
 
 
 def _load_session_state() -> None:
@@ -412,7 +415,7 @@ def _load_session_state() -> None:
             os.replace(path, backup)
         except OSError:
             pass
-        print(f"[Session] 状态文件损坏，已备份为 {backup.name}：{exc}")
+        _log.info(f"[Session] 状态文件损坏，已备份为 {backup.name}：{exc}")
         return
     now = time.time()
     for jti, exp in (data.get("active") or {}).items():
@@ -423,7 +426,7 @@ def _load_session_state() -> None:
     for ticket, seen in (data.get("used_tickets") or {}).items():
         used_login_tickets[str(ticket)] = float(seen)
     _prune_active_sessions()
-    print(f"[Session] 已从 {path.name} 恢复 {len(active_sessions)} 个有效会话")
+    _log.info(f"[Session] 已从 {path.name} 恢复 {len(active_sessions)} 个有效会话")
 
 
 def _prune_active_sessions() -> None:
@@ -562,7 +565,7 @@ def _require_download(request: Request) -> None:
                 ),
             )
         if not _download_secret_warned:
-            print(
+            _log.info(
                 "[Download] DOWNLOAD_SECRET 未配置，且 ALLOW_INSECURE_DOWNLOADS=1："
                 "票据下载仅凭不可猜的 token 放行（无签名、无过期校验）。"
                 "生产环境务必配置 DOWNLOAD_SECRET 并关掉该开关。"
@@ -912,8 +915,8 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
         shutil.rmtree(local_path.parent, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001
         session["state"] = "failed"
-        session["error"] = f"服务端处理失败：{exc}"
-        print(f"[upload] chunked processing failed: {exc}")
+        session["error"] = public_error(exc, where="上传处理")
+        _log.info(f"[upload] chunked processing failed: {exc}")
         # M-2: 处理失败时也清理本地临时目录，避免残留文件占盘。
         shutil.rmtree(local_path.parent, ignore_errors=True)
     finally:
@@ -1428,14 +1431,14 @@ def download_by_ticket(token: str, request: Request) -> Response:
     ticket = _recall(download_tickets, token)
     if not ticket:
         # 前端会把这个 detail 原样 toast 出来，所以要说清是哪一类失效
-        print(f"[Download] ticket miss: {token[:8]}… (未知或已过期)")
+        _log.info(f"[Download] ticket miss: {token[:8]}… (未知或已过期)")
         raise HTTPException(status_code=404, detail="下载链接已失效，请重新生成。")
     tmp = tempfile.mkdtemp(prefix="dl_")
     path = download_from_obs(ticket["key"], tmp, bucket=ticket["bucket"])
     if not path:
         shutil.rmtree(tmp, ignore_errors=True)
         # 带上桶和键，日志里才能判断是权限、桶配错还是对象真没了
-        print(f"[Download] obs fetch failed: bucket={ticket['bucket']} key={ticket['key']}")
+        _log.info(f"[Download] obs fetch failed: bucket={ticket['bucket']} key={ticket['key']}")
         raise HTTPException(status_code=404, detail="产物不存在或已过期，请重新生成。")
     return FileResponse(
         path,
@@ -1626,11 +1629,11 @@ def _run_transcode_job(
             entry[1]["stage"] = "完成"
             entry[1]["result"] = result
     except Exception as exc:  # noqa: BLE001
-        print(f"[transcode] job {job_id} failed: {exc}")
+        _log.info(f"[transcode] job {job_id} failed: {exc}")
         entry = _transcode_jobs.get(job_id)
         if entry is not None:
             entry[1]["status"] = "failed"
-            entry[1]["error"] = f"转码失败：{exc}"
+            entry[1]["error"] = public_error(exc, where="转码")
     finally:
         # 失败/异常只释放在飞名额（允许重试）；成功额外登记结果供重复提交复用
         _settle_fingerprint(fingerprint, result_id)

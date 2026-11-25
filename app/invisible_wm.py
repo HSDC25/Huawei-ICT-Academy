@@ -35,12 +35,16 @@ U/V 的随机响应被平均掉，Y 的信号留下）。
 from __future__ import annotations
 
 import contextlib
+import threading
 import os
 from pathlib import Path
 
 import cv2
 import numpy as np
 from blind_watermark import WaterMark
+from .logging_utils import get_logger
+
+_log = get_logger(__name__)
 
 # 口令：编码/解码必须一致，换值会让历史产物无法提取
 PASSWORD_IMG = 20261121
@@ -68,6 +72,9 @@ MIN_ROBUST_PIXELS = 1_440_000  # 护画质档：1600×900
 MIN_ROBUST_PIXELS_ALL_CHANNELS = 230_400  # 抗压缩档：640×360
 
 
+_CV2_PATCH_LOCK = threading.RLock()
+
+
 @contextlib.contextmanager
 def _unicode_safe_cv2():
     """让 cv2 认中文路径（Windows）。
@@ -77,30 +84,35 @@ def _unicode_safe_cv2():
     这里在调用期间换成 imdecode / imencode + numpy 落盘，ASCII 与中文路径都能用，
     退出时还原，不污染进程里其它调用方。
     """
-    orig_read, orig_write = cv2.imread, cv2.imwrite
+    # P2 / S2-14：blind-watermark 内部硬编码调用 cv2.imread/imwrite，只能整体替换。
+    # 旧实现不加锁：两个转码线程同时进入时，保存的"原函数"可能是对方刚装的 wrapper，
+    # 退出顺序不同会把 wrapper 留成全局实现，造成跨请求污染甚至递归。
+    # 现在同进程同一时刻只允许一个线程处在 patched 状态（隐形水印本就是 CPU 重活，串行可接受）。
+    with _CV2_PATCH_LOCK:
+        orig_read, orig_write = cv2.imread, cv2.imwrite
 
-    def _imread(filename, flags=cv2.IMREAD_COLOR):
+        def _imread(filename, flags=cv2.IMREAD_COLOR):
+            try:
+                buf = np.fromfile(str(filename), dtype=np.uint8)
+            except OSError:
+                return None
+            if buf.size == 0:
+                return None
+            return cv2.imdecode(buf, flags)
+
+        def _imwrite(filename, img, params=None):
+            ext = os.path.splitext(str(filename))[1] or ".png"
+            ok, buf = cv2.imencode(ext, img, params or [])
+            if not ok:
+                return False
+            buf.tofile(str(filename))
+            return True
+
+        cv2.imread, cv2.imwrite = _imread, _imwrite
         try:
-            buf = np.fromfile(str(filename), dtype=np.uint8)
-        except OSError:
-            return None
-        if buf.size == 0:
-            return None
-        return cv2.imdecode(buf, flags)
-
-    def _imwrite(filename, img, params=None):
-        ext = os.path.splitext(str(filename))[1] or ".png"
-        ok, buf = cv2.imencode(ext, img, params or [])
-        if not ok:
-            return False
-        buf.tofile(str(filename))
-        return True
-
-    cv2.imread, cv2.imwrite = _imread, _imwrite
-    try:
-        yield
-    finally:
-        cv2.imread, cv2.imwrite = orig_read, orig_write
+            yield
+        finally:
+            cv2.imread, cv2.imwrite = orig_read, orig_write
 
 
 def _read_raw(path: Path) -> np.ndarray | None:
@@ -367,14 +379,14 @@ def _extract_bits(path: Path) -> dict[str, list[int] | None]:
             if raw_img.dtype == np.uint8:
                 bits["luma"] = _extract_luma_only(np.ascontiguousarray(raw_img))
     except Exception as exc:  # noqa: BLE001 - 内部实现变动时静默跳过
-        print(f"[Watermark] luma-only extract failed, fallback to lib: {exc!r}")
+        _log.info(f"[Watermark] luma-only extract failed, fallback to lib: {exc!r}")
     try:
         bwm = WaterMark(password_wm=PASSWORD_WM, password_img=PASSWORD_IMG)
         with _unicode_safe_cv2():
             got = bwm.extract(str(path), wm_shape=MAX_PAYLOAD_BYTES * 8, mode="bit")
         bits["all3"] = [int(v) for v in np.array(got).ravel()]
     except Exception as exc:  # noqa: BLE001
-        print(f"[Watermark] lib extract failed: {exc!r}")
+        _log.info(f"[Watermark] lib extract failed: {exc!r}")
     return bits
 
 
