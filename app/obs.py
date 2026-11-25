@@ -30,8 +30,12 @@ _obs_env: dict[str, str] = {}
 _obs_lock = threading.Lock()
 
 
-def _obsutil(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
-    """执行 obsutil 命令，凭据只通过私有配置文件和子进程环境传递。"""
+def _obsutil(*args: str, timeout: int = 120, quiet: bool = False) -> subprocess.CompletedProcess:
+    """执行 obsutil 命令，凭据只通过私有配置文件和子进程环境传递。
+
+    quiet=True 时把 stdout/stderr 导到 DEVNULL 而非管道，避免大文件下载时
+    obsutil 进度条输出量巨大撑爆管道缓冲区导致进程阻塞失败。
+    """
     if not _obs_env:
         refresh_obs_credentials()
     env = os.environ.copy()
@@ -39,6 +43,11 @@ def _obsutil(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
         env.update(_obs_env)
     cmd = ["obsutil", *args]
     try:
+        if quiet:
+            return subprocess.run(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=timeout, check=False, env=env
+            )
         return subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env
         )
@@ -129,9 +138,9 @@ def download_from_obs(obs_object_key: str, local_dir: Path, bucket: str | None =
     obs_uri = f"obs://{bucket}/{obs_object_key}"
     local_dir = Path(local_dir)
     local_dir.mkdir(parents=True, exist_ok=True)
-    result = _obsutil("cp", obs_uri, str(local_dir) + "/", "-f", "-r", timeout=300)
+    result = _obsutil("cp", obs_uri, str(local_dir) + "/", "-f", "-r", timeout=300, quiet=True)
     if result.returncode != 0:
-        print(f"[OBS] download failed: {result.stderr[:200]}")
+        print(f"[OBS] download failed: rc={result.returncode} {(result.stderr or "")[:200]}")
         return None
     filename = Path(obs_object_key).name
     local_file = local_dir / filename
