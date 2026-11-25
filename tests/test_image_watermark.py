@@ -544,3 +544,91 @@ def test_tiled_pattern_always_ships_text(tmp_path: Path) -> None:
     line, text = _tile_alpha_stats(prep["path"])
     assert line > 0, "斜纹素材缺少底纹线层"
     assert text > 200, f"斜纹素材里没有文字像素（text={text}）"
+
+def _video_clip(tmp_path: Path) -> Path:
+    src = tmp_path / "clip.mp4"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=320x180:rate=15:duration=1", "-c:v", "libx264",
+         "-pix_fmt", "yuv420p", str(src)],
+        check=True,
+    )
+    return src
+
+
+def _image_wm_plan() -> dict:
+    return {
+        "title": "图片水印",
+        "pipeline": [
+            {"tool": "video.inspect", "params": {"filename": "clip.mp4"}},
+            {"tool": "mpc.watermark",
+             "params": {"style": "image", "position": "BottomRight", "text": "",
+                        "image_upload_id": "abcdef0123456789", "image_filename": "logo.png"}},
+            {"tool": "mpc.report", "params": {"include": ["size"]}},
+        ],
+    }
+
+
+def test_missing_image_asset_is_reported_not_silent(
+    tmp_path: Path, obs_stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """素材下载不到时必须写进 warnings。
+
+    旧行为：status=succeeded、watermark_style=image、画面完全没水印，只有一行 print，
+    用户只能得出"图片没进去"的结论（2026-11-25 排查）。
+    """
+    from app import transcode_service as ts
+
+    src = _video_clip(tmp_path)
+    obs_stub["source"]["path"] = src
+    monkeypatch.setattr(
+        ts, "download_from_obs",
+        lambda key, dest, bucket=None: src if key.endswith(".mp4") else None,
+    )
+
+    media = MediaInfo(
+        kind="upload", upload_id="vid" + "0" * 13, filename="clip.mp4",
+        content_type="video/mp4", size_bytes=src.stat().st_size, duration_seconds=1.0,
+        width=320, height=180, codec="h264", probe_status="ok",
+    )
+    result = ts.transcode(media.upload_id, media.filename, _image_wm_plan(), media.model_dump())
+
+    assert result["status"] == "succeeded", result.get("error")
+    warnings = result.get("warnings") or []
+    assert any("下载失败" in w for w in warnings), warnings
+
+
+def test_undecodable_image_asset_is_reported(
+    tmp_path: Path, obs_stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """素材是坏图（不是真 PNG）时，缩放那步失败也要落到 warnings，不能只 print。"""
+    from app import transcode_service as ts
+
+    src = _video_clip(tmp_path)
+    obs_stub["source"]["path"] = src
+    broken = tmp_path / "broken.png"
+    broken.write_text("this is not a png", encoding="utf-8")
+
+    def with_broken(key, dest, bucket=None):
+        if key.endswith(".mp4"):
+            return src
+        if "logo" in key:
+            target_dir = Path(dest)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target = target_dir / "logo.png"
+            shutil.copy2(broken, target)
+            return target
+        return None
+
+    monkeypatch.setattr(ts, "download_from_obs", with_broken)
+
+    media = MediaInfo(
+        kind="upload", upload_id="vid" + "0" * 13, filename="clip.mp4",
+        content_type="video/mp4", size_bytes=src.stat().st_size, duration_seconds=1.0,
+        width=320, height=180, codec="h264", probe_status="ok",
+    )
+    result = ts.transcode(media.upload_id, media.filename, _image_wm_plan(), media.model_dump())
+
+    assert result["status"] == "succeeded", result.get("error")
+    warnings = result.get("warnings") or []
+    assert any("解码失败" in w for w in warnings), warnings

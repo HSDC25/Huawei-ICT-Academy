@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "靠谱的不靠谱的不靠谱工坊：基于华为云 MaaS + 服务端 FFmpeg + OBS 的智能视频工坊"
 requires-python = ">=3.14,<3.15"
 dependencies = [
-    "fastapi>=0.116,<1.0",
+    "fastapi>=0.163.2",
     "uvicorn[standard]>=0.35,<1.0",
     "httpx>=0.28,<1.0",
     "python-multipart>=0.0.20,<1.0",

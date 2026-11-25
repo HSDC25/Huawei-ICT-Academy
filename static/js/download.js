@@ -9,7 +9,7 @@
  * 跨域 OBS 签名 URL 仍走旧逻辑（probe + blob），因为跨域 <a download> 会被
  * 浏览器忽略 download 属性。
  */
-import { toast } from "./core.js?v=20261124b";
+import { toast } from "./core.js?v=20261125b";
 
 // 超过这个体积就不再整块读进内存，交回浏览器
 const BLOB_LIMIT_BYTES = 48 * 1024 * 1024;
@@ -82,7 +82,7 @@ async function fetchAsBlob(url, filename) {
   const objectUrl = URL.createObjectURL(blob);
   saveLink(objectUrl, filename);
   // 立刻 revoke 会让部分浏览器来不及取数据，给一拍再回收
-  window.setTimeout(() => URL.revokeobjectUrl(objectUrl), 20000);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 20000);
 }
 
 /** 下载一个票据链接；失败时把原因说出来。 */

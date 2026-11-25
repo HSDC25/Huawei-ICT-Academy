@@ -8,14 +8,14 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261124b";
-import { bindAccessTrigger } from "./access.js?v=20261124b";
-import { fetchJson } from "./api.js?v=20261124b";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261124b";
-import { setupVideoPlayers } from "./player.js?v=20261124b";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261124b";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261124b";
-import { installTicketDownloads } from "./download.js?v=20261125a";
+} from "./core.js?v=20261125b";
+import { bindAccessTrigger } from "./access.js?v=20261125b";
+import { fetchJson } from "./api.js?v=20261125b";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261125b";
+import { setupVideoPlayers } from "./player.js?v=20261125b";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261125b";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261125b";
+import { installTicketDownloads } from "./download.js?v=20261125b";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -934,6 +934,15 @@ async function handleSubmit(event) {
     toast(state.composerState === "failed"
       ? "视频上传失败，请先点重试或重新选择文件。"
       : "视频还在上传中，请稍候再提交。");
+    return;
+  }
+
+  // 需求里点名"图片水印"但素材没上传：服务端只能跳过这一层，成品看起来"根本没有水印"。
+  // 首页示例按钮点一下就填了这句话，素材却是可选项，所以这里必须拦一次。
+  const wantsImageWm = /图片\s*水印|logo\s*水印|图片\s*logo|image\s*watermark/i.test(prompt);
+  if (wantsImageWm && !state.watermarkAsset) {
+    toast("需求里要图片水印，但还没上传水印素材。请点左侧「图片水印素材」选一张 PNG/JPG/WEBP。");
+    dom.wmAssetTrigger?.focus();
     return;
   }
 

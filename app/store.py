@@ -36,7 +36,7 @@ def probe_video(path: Path) -> dict:
         str(path),
     ]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=8, check=False)
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, check=False)
         if result.returncode != 0:
             return {}
         payload = json.loads(result.stdout)

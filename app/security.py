@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 import time
 from collections import deque
 
@@ -22,23 +23,28 @@ class SlidingWindowLimiter:
     def __init__(self, max_keys: int = 2000) -> None:
         self._max_keys = max_keys
         self._hits: dict[str, deque[float]] = {}
+        # 审计 S2-15：中间件在事件循环里用，同步下载端点却在线程池里用，
+        # 旧实现「查长度 → 追加」之间没有同步，并发下多个线程会同时看到未超限，
+        # 限流被成倍穿透。窗口清理、判定、追加、淘汰必须在同一临界区。
+        self._lock = threading.Lock()
 
     def allow(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
         now = time.monotonic()
-        bucket = self._hits.setdefault(key, deque())
-        while bucket and bucket[0] <= now - window_seconds:
-            bucket.popleft()
+        with self._lock:
+            bucket = self._hits.setdefault(key, deque())
+            while bucket and bucket[0] <= now - window_seconds:
+                bucket.popleft()
 
-        if len(bucket) >= limit:
-            retry_after = max(1, int(bucket[0] + window_seconds - now))
-            return False, retry_after
+            if len(bucket) >= limit:
+                retry_after = max(1, int(bucket[0] + window_seconds - now))
+                return False, retry_after
 
-        bucket.append(now)
-        if len(self._hits) > self._max_keys:
-            oldest = min(self._hits, key=lambda item: self._hits[item][0] if self._hits[item] else now)
-            if oldest != key:
-                self._hits.pop(oldest, None)
-        return True, 0
+            bucket.append(now)
+            if len(self._hits) > self._max_keys:
+                oldest = min(self._hits, key=lambda item: self._hits[item][0] if self._hits[item] else now)
+                if oldest != key:
+                    self._hits.pop(oldest, None)
+            return True, 0
 
     def reset(self, key: str | None = None) -> None:
         """清空计数；key 为空则全清。测试要一个确定的起点时用。"""

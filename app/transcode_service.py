@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from datetime import UTC, datetime
@@ -27,7 +28,7 @@ from .obs import (
     sign_url_autodelete,
     upload_to_obs,
 )
-from .planner import plan_fingerprint
+from .planner import plan_fingerprint, sanitize_font_color
 
 # 单张图片源支持的扩展名（上传白名单只放行这三类）
 STILL_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
@@ -201,16 +202,23 @@ def _run_ffmpeg_progress(
     cmd = [settings.ffmpeg_path, *args]
     print(f"[FFmpeg] {' '.join(cmd[:8])}...")
     proc = subprocess.Popen(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1
+        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        # ffmpeg 输出是 UTF-8；Windows 默认用 GBK 解码会在读线程里抛
+        # UnicodeDecodeError（进度丢失 + PytestUnhandledThreadException）。
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
     )
     tail: list[str] = []
-    try:
-        # 显式判定而非 assert：`python -O` 会把 assert 整条删掉，
-        # 那时 proc.stderr 为 None 会在下面的 for 里抛 TypeError（审计 CODE-05）。
-        stderr = proc.stderr
-        if stderr is None:
-            proc.kill()
-            return False, "ffmpeg 未提供 stderr 管道，无法解析进度"
+    # 显式判定而非 assert：`python -O` 会把 assert 整条删掉（审计 CODE-05）。
+    stderr = proc.stderr
+    if stderr is None:
+        proc.kill()
+        return False, "ffmpeg 未提供 stderr 管道，无法解析进度"
+
+    def _pump() -> None:
+        # 审计 S2-05：旧实现在主线程 `for line in stderr` 等到 EOF 之后才
+        # proc.wait(timeout=...)，FFmpeg 只要不退出，超时计时永远开始不了，
+        # 进程/工作线程/并发名额被永久占用。改为独立线程读 stderr，
+        # 主线程直接带超时 wait。
         for line in stderr:
             tail.append(line)
             if len(tail) > 80:
@@ -220,10 +228,22 @@ def _run_ffmpeg_progress(
                 if m:
                     sec = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
                     on_pct(min(99.0, max(0.0, sec / duration * 100)))
+
+    reader = threading.Thread(target=_pump, name="ffmpeg-stderr", daemon=True)
+    reader.start()
+    try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
+        # 回收子进程并让读线程随 EOF 退出，避免僵尸进程与句柄泄漏。
+        try:
+            proc.communicate(timeout=10)
+        except Exception as exc:  # noqa: BLE001
+            # 回收失败只影响资源清理，不改变"已超时"这一结论；留个痕迹便于排查。
+            print(f"[FFmpeg] reap after timeout failed: {exc}")
+        reader.join(timeout=5)
         return False, "ffmpeg timeout"
+    reader.join(timeout=10)
     if proc.returncode != 0:
         return False, f"ffmpeg 返回 {proc.returncode}: {''.join(tail)[-500:]}"
     return True, "".join(tail)[-500:]
@@ -243,7 +263,10 @@ def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
     cmd = [settings.ffmpeg_path, *args]
     print(f"[FFmpeg] {' '.join(cmd[:8])}...")
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False,
+        )
     except subprocess.TimeoutExpired:
         return False, f"ffmpeg 超时（{timeout}s）"
     except OSError as exc:
@@ -264,7 +287,7 @@ def _run_ffprobe(path: Path) -> dict[str, Any]:
         str(path),
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
         if result.returncode != 0:
             return {}
         return json.loads(result.stdout)
@@ -598,7 +621,7 @@ def _probe_dynamic_metadata(path: Path, sample_frames: int = 10) -> dict[str, An
         "-show_entries", "frame=side_data_list", "-of", "json", str(path),
     ]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False)
         if r.returncode != 0 or not r.stdout.strip():
             return empty
         data = json.loads(r.stdout)
@@ -1193,6 +1216,9 @@ def _create_tiled_text_layer(
     if not fontfile:
         print("[Watermark] no CJK font, skip tiled text layer")
         return
+    # 审计 S2-13：规划层已做白名单，执行层再兜一次——
+    # 任何一层漏网都不会把原始字符串拼进 filtergraph。
+    color = sanitize_font_color(color)
     try:
         cval = int(str(color).replace("0x", "").replace("#", ""), 16)
         _r, _g, _b = (cval >> 16) & 0xFF, (cval >> 8) & 0xFF, cval & 0xFF
@@ -1494,6 +1520,7 @@ def _extract_thumbnails(
         print(f"[Frames] interval mode: every {interval}s ≈ {est} frames, HDR={is_hdr}")
     else:  # complete
         fps_filter = ""
+        est = int(duration * 30)
         print(f"[Frames] complete mode: every frame, HDR={is_hdr}")
 
     # 构建 vf 链
@@ -1506,9 +1533,24 @@ def _extract_thumbnails(
     # 批量路径不产 AVIF：libaom image2 序列只有首帧可靠，其余是空壳（见文档结论）。
     # 上限由调用方按"磁盘/内存预算"算好后传入（max_frames=0 表示不限制）
     timeout = 600 if mode == "complete" else 300
-    cap = max_frames if mode == "complete" else 0
-    if cap:
-        print(f"[Frames] complete mode capped at {cap} frames (resource budget)")
+    if mode == "complete":
+        cap = max_frames
+        if cap:
+            print(f"[Frames] complete mode capped at {cap} frames (resource budget)")
+    else:
+        # 审计 S2-06：fps/interval 旧实现 cap 恒为 0，既不传 -frames:v，
+        # 也不参与 OBS 配额投影。长视频在 300s 超时窗口内就能写满磁盘。
+        # 现在与 complete 走同一套预算，估算量与预算上限取小。
+        est = max(1, int(est))
+        if max_frames:
+            cap = min(est, max_frames)
+        else:
+            est_fmt = "jxl" if (is_hdr and want_hdr) else "jpg"
+            budget_cap = _plan_frame_cap(
+                est, ml, max(1, int(ml * 9 / 16)), est_fmt, output_dir)[0]
+            cap = min(est, budget_cap)
+        if cap < est:
+            print(f"[Frames] {mode} mode capped at {cap}/{est} frames (resource budget)")
 
     if is_hdr and want_hdr:
         # 1) JXL 序列（HDR 基础层；CICP 由 -color_* 写入码流）
@@ -1632,8 +1674,14 @@ def _prepare_watermark_asset(
                 if not ok or not path.exists():
                     path = None
                     print(f"[Watermark] normalize image failed: {msg[:200]}")
+                    # 这里以前只有一行 print：解码失败时成品照常 succeeded，
+                    # 报告里 style 还写着 image，用户只能看到"没有图片"却查不到原因。
+                    warnings.append(
+                        f"图片水印素材（{img_key}）解码失败，已跳过水印；"
+                        "请确认上传的是 PNG/JPG/WEBP 图片且未损坏。"
+                    )
             else:
-                warnings.append("图片水印素材下载失败，已跳过水印。")
+                warnings.append(f"图片水印素材下载失败（{img_key}），已跳过水印。")
         else:
             warnings.append("未指定图片水印素材 upload_id，已跳过。")
     elif style in INVISIBLE_STYLES:
@@ -1667,6 +1715,12 @@ def _prepare_watermark_asset(
         _create_watermark_png(width, height, text, path)
         if not path.exists():
             path = None
+
+    # 兜底：style=image 但最终没拿到可叠素材时，必须留下可复现的说明。
+    # 否则 _build_transcode_args 会走 `-map 0:v:0`（原样输出，无水印），
+    # 结果状态仍是 succeeded、watermark_style 仍是 image —— 用户只能断定"图片没进去"。
+    if style == "image" and path is None and not warnings:
+        warnings.append("图片水印未生效：没有拿到可用的图片素材，本次成品未叠加水印。")
 
     return {
         "text": text,
@@ -1880,10 +1934,21 @@ def transcode(
         # 整段逐帧会批量落盘再上传，必须先把"本次预计新增"算进去，超阈值直接拒绝，
         # 避免白跑一遍导出再把成品桶撑爆。
         frames_projection = 0
-        if frames_step and str(frames_step.get("params", {}).get("mode", "")) == "complete":
-            est_total = int(meta.get("total_frames") or 0) or int(
-                duration * float(meta.get("fps") or 30.0))
-            est_fmt = str(frames_step.get("params", {}).get("fmt", "png") or "png")
+        frames_params = frames_step.get("params", {}) if frames_step else {}
+        frames_mode_proj = str(frames_params.get("mode", ""))
+        # 审计 S2-06：只有 complete 参与投影时，fps/interval 的批量导出完全不占配额预估。
+        if frames_step and frames_mode_proj in ("complete", "fps", "interval"):
+            src_fps = float(meta.get("fps") or 30.0)
+            if frames_mode_proj == "complete":
+                est_total = int(meta.get("total_frames") or 0) or int(duration * src_fps)
+            elif frames_mode_proj == "fps":
+                every = max(2, int(frames_params.get("fps_value") or 2))
+                est_total = int(duration * src_fps / every)
+            else:  # interval
+                every_sec = max(0.5, float(frames_params.get("fps_value") or 5))
+                est_total = int(duration / every_sec)
+            est_total = max(1, est_total)
+            est_fmt = str(frames_params.get("fmt", "png") or "png")
             est_fmt = "avif" if est_fmt in ("hdr", "avif", "jxl", "hdr10") else est_fmt
             src_w = max(1, int(width or 1920))
             out_w = min(1920, src_w)

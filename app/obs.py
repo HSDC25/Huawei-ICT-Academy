@@ -107,7 +107,7 @@ def _obsutil_once(
                 tail = err_file.read(8192).decode("utf-8", errors="replace")[-300:]
             return subprocess.CompletedProcess(cmd, result.returncode, "", tail)
         return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False, env=env
         )
     except FileNotFoundError as exc:
         # obsutil 未安装/不在 PATH：按普通 OBS 失败处理（127 = command not found），
@@ -120,7 +120,7 @@ def _obsutil_once(
             cmd, 124, stdout="", stderr=f"obsutil timeout after {timeout}s: {exc}"
         )
     except UnicodeDecodeError as exc:
-        # capture_output=True + text=True 遇到非 UTF-8 输出会抛；按普通 OBS 失败处理。
+        # capture_output=True + text=True, encoding="utf-8", errors="replace" 遇到非 UTF-8 输出会抛；按普通 OBS 失败处理。
         return subprocess.CompletedProcess(
             cmd, 125, stdout="", stderr=f"obsutil output decode failed: {exc}"
         )
@@ -552,12 +552,20 @@ def _delete_worker() -> None:
             with _delete_lock:
                 if not ok:
                     # 删除失败：重新入队限次重试，避免"弹栈后失败即永久丢失"。
+                    # 审计 S2-10：旧代码只入堆、不同步 _delete_deadlines，
+                    # 60 秒后出队时新 deadline 与字典里的旧值不一致，
+                    # 会被上面的 seq/deadline 校验当成"已被取代的旧任务"直接丢弃，
+                    # 重试一次都不会执行。这里必须同步登记新 deadline。
+                    retry_deadline = time.time() + 60
                     seq = _next_delete_seq()
+                    _delete_deadlines[(bucket, key)] = retry_deadline
                     heapq.heappush(
-                        _delete_heap, (time.time() + 60, seq, bucket, key)
+                        _delete_heap, (retry_deadline, seq, bucket, key)
                     )
                     print(f"[OBS] auto-delete retry scheduled obs://{bucket}/{key}")
-                else:
+                elif _delete_deadlines.get((bucket, key)) == _deadline:
+                    # 只清理自己这一版：执行删除期间同 key 可能已被重新签名，
+                    # 无条件 pop 会把新任务的登记抹掉，导致新产物不再被清理。
                     _delete_deadlines.pop((bucket, key), None)
                 _save_delete_state()
 

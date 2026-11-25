@@ -261,6 +261,21 @@ def _number(value: Any, default: float, low: float, high: float) -> float:
     return round(min(high, max(low, parsed)), 2)
 
 
+_FONT_COLOR_RE = re.compile(r"^(?:0x|#)?[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$")
+
+
+def sanitize_font_color(value: object, default: str = "white") -> str:
+    """把任意输入收敛成 FFmpeg fontcolor 可安全接受的形式。
+
+    只接受 6/8 位十六进制（可带 0x/# 前缀），其余一律回退默认值。
+    规划层与执行层都调用，避免任何一层把原始字符串拼进 filtergraph。
+    """
+    text = str(value or "").strip()
+    if _FONT_COLOR_RE.fullmatch(text):
+        return text
+    return default
+
+
 def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[str, Any]:
     source = raw if isinstance(raw, dict) else {}
     defaults = fallback.params if fallback else {}
@@ -343,7 +358,11 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         if "spacing" in source or "spacing" in defaults:
             result["spacing"] = int(_number(source.get("spacing", defaults.get("spacing", 24)), 24, 4, 200))
         if source.get("color") or defaults.get("color"):
-            result["color"] = str(source.get("color") or defaults.get("color"))[:16]
+            # 审计 S2-13：旧实现只截断 16 字符，颜色值会被原样拼进 FFmpeg
+            # drawtext 的 fontcolor=，逗号/冒号能改变 filtergraph 结构。
+            # 这里直接白名单成十六进制颜色，非法值回退默认白。
+            raw_color = str(source.get("color") or defaults.get("color")).strip()
+            result["color"] = sanitize_font_color(raw_color)
         # 滚动方向：白名单里没有这一项时，规则层算出来的 ltr 会在净化阶段被丢掉，
         # 下游永远走默认 rtl（"从左到右"等于没生效）。
         if source.get("scroll_dir") or defaults.get("scroll_dir"):

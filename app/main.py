@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import hashlib
 import json
 import os
 import secrets
@@ -156,12 +157,31 @@ _transcode_inflight: dict[str, str] = {}
 _transcode_done: dict[str, str] = {}
 
 
+def _request_subject(request: Request) -> str:
+    """调用主体的稳定标识（只存哈希，不落 token 明文）。
+
+    共享 ACCESS_TOKEN 的部署里无法区分真实用户，但仍能把「不同会话/不同口令」
+    隔开；独立 session token 的场景下每个访客一个主体。
+    """
+    token = _extract_token(request) or "anonymous"
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
 def _idempotency_fingerprint(request: Request, upload_id: str, plan: dict) -> str:
-    """优先使用调用方的 Idempotency-Key，否则用 upload_id + 计划哈希。"""
+    """幂等指纹。
+
+    审计 S2-02：旧实现把调用方 Idempotency-Key 直接当全局指纹（"client:"+key），
+    任何人只要猜中别人的 key，就能命中他人的已完成任务并拿到含签名 URL 的完整结果。
+    现在客户端幂等键必须同时绑定「调用主体 + 素材 + 计划」才生效。
+    """
+    base = plan_fingerprint(upload_id, plan)
     supplied = (request.headers.get("idempotency-key") or "").strip()
     if supplied:
-        return "client:" + supplied[:128]
-    return plan_fingerprint(upload_id, plan)
+        subject = _request_subject(request)
+        return hashlib.sha256(
+            f"{subject}\0{supplied[:128]}\0{base}".encode("utf-8")
+        ).hexdigest()
+    return base
 
 
 def _remember(store: OrderedDict, key: str, value: object) -> None:
@@ -765,11 +785,17 @@ async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSON
     chunk_dir = settings.upload_dir / upload_id / "chunks"
     if not chunk_dir.is_dir():
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
-    body = await request.body()
+    # 审计 S2-03：旧代码先 `await request.body()` 再查大小，等于先把任意大的
+    # 请求体读进内存，2MB 分片限制根本拦不住内存耗尽。改为流式读取，
+    # 累计超过分片上限立即 413，不再为超限请求分配整块内存。
+    buf = bytearray()
+    async for part in request.stream():
+        buf.extend(part)
+        if len(buf) > UPLOAD_CHUNK_SIZE:
+            raise HTTPException(status_code=413, detail="分片过大。")
+    body = bytes(buf)
     if not body:
         raise HTTPException(status_code=400, detail="分片内容为空。")
-    if len(body) > UPLOAD_CHUNK_SIZE:
-        raise HTTPException(status_code=413, detail="分片过大。")
     # M-2: 累计写入量不得超过初始化时声明的大小；超限立即删除会话目录并作废会话。
     # 同一分片允许覆盖（网络重试幂等），按旧片大小修正累计值。
     received = int(session.get("received_bytes", 0))
