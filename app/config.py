@@ -187,6 +187,23 @@ class Settings:
         default_factory=lambda: os.getenv("ALLOW_SHARED_ACCESS_TOKEN", "0").strip().lower()
         in {"1", "true", "yes", "on"}
     )
+    # P1-c：未配置任何访问控制时是否允许启动（仅限本地开发）。
+    # 默认 0：ACCESS_TOKEN 与 DOWNLOAD_SECRET 都为空时启动直接报错，
+    # 避免误把无鉴权实例部署到公网（审计 S2-09）。
+    allow_insecure_access: bool = field(
+        default_factory=lambda: os.getenv("ALLOW_INSECURE_ACCESS", "0").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    # P1-d：上传全局预算（区别于单文件上限），防止多会话并发把磁盘打满（审计 S2-04）。
+    upload_total_max_mb: int = field(
+        default_factory=lambda: _env_int("UPLOAD_TOTAL_MAX_MB", 20480)
+    )
+    upload_min_free_mb: int = field(
+        default_factory=lambda: _env_int("UPLOAD_MIN_FREE_MB", 5120)
+    )
+    upload_process_concurrency: int = field(
+        default_factory=lambda: max(1, _env_int("UPLOAD_PROCESS_CONCURRENCY", 2))
+    )
     allow_insecure_downloads: bool = field(
         default_factory=lambda: os.getenv("ALLOW_INSECURE_DOWNLOADS", "0").strip().lower()
         in {"1", "true", "yes", "on"}

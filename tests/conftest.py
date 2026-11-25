@@ -10,6 +10,10 @@ from pathlib import Path
 os.environ["ACCESS_TOKEN"] = ""
 os.environ["DOWNLOAD_SECRET"] = ""
 os.environ["ALLOW_INSECURE_DOWNLOADS"] = "1"
+# P1-c：测试不配置鉴权，必须显式允许，否则启动即报错
+os.environ["ALLOW_INSECURE_ACCESS"] = "1"
+# P1-d：CI/本机磁盘水位不参与断言，避免机器差异导致偶发 507
+os.environ["UPLOAD_MIN_FREE_MB"] = "0"
 # 限流桶：变量名必须与 app/config.py 里读取的完全一致，否则写了也不生效。
 # 默认值（plans 12 / jobs 6 / uploads 180 每分钟）跑全量测试会撞限流。
 os.environ["RATE_LIMIT_PLANS_PER_MINUTE"] = "9999"

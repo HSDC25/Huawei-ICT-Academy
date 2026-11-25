@@ -79,6 +79,14 @@ from .transcode_service import (
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # P1-c：没有任何访问控制时必须显式声明"我就是在本地开发"，
+    # 否则误部署到公网就是上传/转码/LLM 全开放（审计 S2-09）。
+    if not settings.access_token and not settings.download_secret and not settings.allow_insecure_access:
+        raise RuntimeError(
+            "未配置访问控制：请设置 ACCESS_TOKEN / DOWNLOAD_SECRET，"
+            "或显式 ALLOW_INSECURE_ACCESS=1（仅限本地开发）。"
+        )
+    _load_session_state()
     _report_download_config()
     yield
     # 关闭时排空在飞请求，避免半写计划、半传 OBS
@@ -269,6 +277,25 @@ def _bucket_for_key(obs_object_key: str) -> str:
     return settings.obs_bucket_upload
 
 
+def _artifact_key(upload_id: str, operation: str, params: dict, filename: str) -> str:
+    """不可变产物键：done/{upload_id}/{operation}-{digest}/{filename}。
+
+    审计 S2-12：同步媒体端点旧实现用固定键（animation.gif/clip.mp4/...），
+    同一素材重复操作会覆盖同名对象，旧票据和旧签名 URL 下载到的是新内容。
+    digest 由「操作 + 参数 + 素材」算出：同参数重复操作落同一个键（幂等省空间），
+    参数不同则永不覆盖，旧链接始终指向签发时的内容。
+    """
+    try:
+        blob = json.dumps(
+            {"op": operation, "params": params, "src": upload_id},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )
+    except (TypeError, ValueError):
+        blob = f"{operation}|{upload_id}|{filename}"
+    digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
+    return f"done/{upload_id}/{operation}-{digest}/{Path(filename).name}"
+
+
 def _ticket_url(obs_object_key: str, filename: str, media_type: str = "application/octet-stream") -> str:
     """在结果里附一个同源下载地址；没有对象键时返回空串，前端回落到签名 URL。
 
@@ -341,6 +368,63 @@ active_sessions: OrderedDict[str, tuple[float, int]] = OrderedDict()
 revoked_sessions: OrderedDict[str, float] = OrderedDict()
 _MAX_ACTIVE_SESSIONS = 10000
 
+# P1-c：会话/吊销/一次性票据落盘。旧实现全在内存，重启后旧 session 与已吊销的
+# token 一起"复活"、一次性登录链接可再次兑换（审计 S2-08）。
+# 与 obs.py 的 pending-deletes 同款：原子写 + 启动加载 + 损坏备份。
+# 仅支持单 worker；多实例需要共享存储，README 已注明。
+_SESSION_LOCK = threading.Lock()
+
+
+def _session_state_path() -> Path:
+    return Path(settings.upload_dir).parent / "session-state.json"
+
+
+def _save_session_state() -> None:
+    payload = {
+        "active": {jti: exp for jti, (_, exp) in active_sessions.items()},
+        "revoked": dict(revoked_sessions),
+        "used_tickets": dict(used_login_tickets),
+    }
+    with _SESSION_LOCK:
+        path = _session_state_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except OSError as exc:
+            print(f"[Session] 状态落盘失败：{exc}")
+
+
+def _load_session_state() -> None:
+    path = _session_state_path()
+    if not path.exists():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        backup = path.with_suffix(f".broken-{int(time.time())}")
+        try:
+            os.replace(path, backup)
+        except OSError:
+            pass
+        print(f"[Session] 状态文件损坏，已备份为 {backup.name}：{exc}")
+        return
+    now = time.time()
+    for jti, exp in (data.get("active") or {}).items():
+        if float(exp) >= now:
+            active_sessions[str(jti)] = (monotonic(), int(exp))
+    for jti, ts in (data.get("revoked") or {}).items():
+        revoked_sessions[str(jti)] = float(ts)
+    for ticket, seen in (data.get("used_tickets") or {}).items():
+        used_login_tickets[str(ticket)] = float(seen)
+    _prune_active_sessions()
+    print(f"[Session] 已从 {path.name} 恢复 {len(active_sessions)} 个有效会话")
+
 
 def _prune_active_sessions() -> None:
     now = time.time()
@@ -366,6 +450,7 @@ def _consume_login_ticket(ticket: str) -> bool:
     used_login_tickets[ticket] = now
     while len(used_login_tickets) > settings.max_stored_items:
         used_login_tickets.popitem(last=False)
+    _save_session_state()
     return True
 
 
@@ -380,7 +465,12 @@ def _extract_token(request: Request) -> str:
 
 def _access_failure(request: Request) -> JSONResponse | None:
     if not settings.access_token and not settings.download_secret:
-        return None
+        if settings.allow_insecure_access:
+            return None
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "服务端未配置访问控制，暂不可用。"},
+        )
     supplied = _extract_token(request)
     # P1-a：集体口令默认不再直接当访问身份，只能去 /api/session 换独立 token；
     # ALLOW_SHARED_ACCESS_TOKEN=1 时才恢复「口令即身份」的旧行为。
@@ -593,6 +683,7 @@ async def create_session(payload: SessionRequest) -> SessionResponse:
         raise HTTPException(status_code=500, detail="会话签发失败。")
     _prune_active_sessions()
     active_sessions[claims[0]] = (monotonic(), claims[1])
+    _save_session_state()
     return SessionResponse(token=token, expires_in=settings.session_ttl_seconds)
 
 
@@ -605,6 +696,7 @@ async def logout_session(request: Request) -> Response:
         if claims is not None:
             active_sessions.pop(claims[0], None)
             revoked_sessions[claims[0]] = time.time()
+            _save_session_state()
     return Response(status_code=204)
 
 
@@ -728,10 +820,53 @@ def _cleanup_stale_upload_dirs() -> None:
         pass
 
 
+from concurrent.futures import ThreadPoolExecutor
+
+# P1-d：入库后台处理的有界执行器（ffprobe + obsutil 都是重 IO 子进程）
+_UPLOAD_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, int(settings.upload_process_concurrency or 2)),
+    thread_name_prefix="upload-proc",
+)
+
+_upload_budget_lock = threading.Lock()
+_upload_reserved_bytes = 0
+
+
+def _reserve_upload(size_bytes: int) -> None:
+    """P1-d：上传全局预算。旧实现只限制单文件与会话数，
+    200 个会话 × 2GB 就能把磁盘打满（审计 S2-04）。init 时预留，结束/失败/过期释放。
+    """
+    global _upload_reserved_bytes
+    with _upload_budget_lock:
+        limit = int(settings.upload_total_max_mb or 0) * 1024 * 1024
+        if limit and _upload_reserved_bytes + size_bytes > limit:
+            raise HTTPException(status_code=507, detail="上传总量超出全局预算，请稍后再试。")
+        floor = int(settings.upload_min_free_mb or 0) * 1024 * 1024
+        if floor:
+            free = shutil.disk_usage(settings.upload_dir).free
+            if free - size_bytes < floor:
+                raise HTTPException(status_code=507, detail="服务器磁盘空间不足，请稍后再试。")
+        _upload_reserved_bytes += size_bytes
+
+
+def _release_upload_reservation(session: dict) -> None:
+    global _upload_reserved_bytes
+    reserved = int(session.pop("reserved", 0) or 0)
+    if reserved:
+        with _upload_budget_lock:
+            _upload_reserved_bytes = max(0, _upload_reserved_bytes - reserved)
+
+
+def _drop_upload_session(upload_id: str) -> None:
+    session = _upload_sessions.pop(upload_id, None)
+    if session:
+        _release_upload_reservation(session)
+
+
 def _prune_upload_sessions() -> None:
     cutoff = monotonic() - 6 * 3600
     for key in [k for k, v in _upload_sessions.items() if v.get("created", 0) < cutoff]:
-        _upload_sessions.pop(key, None)
+        _drop_upload_session(key)
         # M-2: 会话过期时同步删除磁盘目录，避免只清内存不释放磁盘。
         shutil.rmtree(settings.upload_dir / key, ignore_errors=True)
     _cleanup_stale_upload_dirs()
@@ -781,6 +916,9 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
         print(f"[upload] chunked processing failed: {exc}")
         # M-2: 处理失败时也清理本地临时目录，避免残留文件占盘。
         shutil.rmtree(local_path.parent, ignore_errors=True)
+    finally:
+        # P1-d：入库结束（无论成败）都释放全局预留额度，避免额度泄漏。
+        _release_upload_reservation(session)
 
 
 @app.post("/api/uploads/init")
@@ -801,6 +939,8 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
             status_code=413,
             detail=f"文件超过 {limit_mb} MB 限制。",
         )
+    # P1-d：先占全局额度再建目录；额度不足直接 507，不产生任何残留。
+    _reserve_upload(int(payload.size_bytes))
     upload_id = uuid.uuid4().hex[:16]
     local_dir = settings.upload_dir / upload_id
     (local_dir / "chunks").mkdir(parents=True, exist_ok=True)
@@ -811,6 +951,7 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
         "filename": filename,
         "content_type": payload.content_type,
         "size_bytes": payload.size_bytes,
+        "reserved": int(payload.size_bytes),
         "expected_parts": expected_parts,
         "received_bytes": 0,
         "is_image": is_image,
@@ -823,6 +964,20 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
 
 @app.put("/api/uploads/{upload_id}/chunks/{index}")
 async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSONResponse:
+    """P1-d：分片 PUT 豁免全局限流，至少要限制同一素材的并发写，避免被打爆。"""
+    session = _upload_sessions.get(upload_id)
+    if session is not None and int(session.get("inflight", 0)) >= 4:
+        raise HTTPException(status_code=429, detail="同一素材的分片并发过多，请稍后再试。")
+    if session is not None:
+        session["inflight"] = int(session.get("inflight", 0)) + 1
+    try:
+        return await _put_upload_chunk_impl(upload_id, index, request)
+    finally:
+        if session is not None:
+            session["inflight"] = max(0, int(session.get("inflight", 1)) - 1)
+
+
+async def _put_upload_chunk_impl(upload_id: str, index: int, request: Request) -> JSONResponse:
     _require_access(request)
     session = _upload_sessions.get(upload_id)
     if session is None:
@@ -855,7 +1010,7 @@ async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSON
     new_total = received - old_size + len(body)
     if new_total > size_bytes:
         shutil.rmtree(settings.upload_dir / upload_id, ignore_errors=True)
-        _upload_sessions.pop(upload_id, None)
+        _drop_upload_session(upload_id)
         raise HTTPException(status_code=413, detail="分片总量超过声明大小。")
     chunk_path.write_bytes(body)
     session["received_bytes"] = max(0, new_total)
@@ -892,14 +1047,12 @@ async def complete_chunked_upload(upload_id: str, request: Request) -> JSONRespo
     except Exception:
         # M-2: 任何合并失败都清理目录并作废会话，避免残留占盘。
         shutil.rmtree(upload_dir, ignore_errors=True)
-        _upload_sessions.pop(upload_id, None)
+        _drop_upload_session(upload_id)
         raise
     session["state"] = "processing"
-    threading.Thread(
-        target=_process_chunked_upload,
-        args=(upload_id, session, local_path),
-        daemon=True,
-    ).start()
+    # P1-d：有界线程池替代"每次 complete 新建一个线程"。
+    # 并发 ffprobe/obsutil 的数量由 UPLOAD_PROCESS_CONCURRENCY 限制，多余任务排队。
+    _UPLOAD_EXECUTOR.submit(_process_chunked_upload, upload_id, session, local_path)
     return JSONResponse(content={"upload_id": upload_id, "state": "processing"})
 
 
@@ -1032,7 +1185,7 @@ def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
         if "error" in info:
             raise HTTPException(status_code=422, detail=info["error"])
 
-        out_key = obs_key(payload.upload_id, out_name, "done")
+        out_key = _artifact_key(payload.upload_id, "resize", payload.model_dump(), out_name)
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="缩放结果上传 OBS 失败。")
 
@@ -1075,7 +1228,7 @@ def media_build_gif(payload: GifBuildRequest, request: Request) -> Response:
         info = build_gif(imgs, out, fps=payload.fps, loop=payload.loop, max_length=payload.max_length)
         if "error" in info:
             raise HTTPException(status_code=422, detail=info["error"])
-        out_key = obs_key(payload.upload_ids[0], "animation.gif", "done")
+        out_key = _artifact_key(payload.upload_ids[0], "gif", payload.model_dump(), "animation.gif")
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="GIF 上传 OBS 失败。")
     url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
@@ -1104,7 +1257,7 @@ def media_gif_frames(payload: GifFramesRequest, request: Request) -> Response:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for f in info["paths"]:
                 zf.write(f, f.name)
-        out_key = obs_key(payload.upload_id, "gif_frames.zip", "done")
+        out_key = _artifact_key(payload.upload_id, "gif_frames", payload.model_dump(), "gif_frames.zip")
         if not upload_to_obs(zip_path, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="逐帧 ZIP 上传 OBS 失败。")
     url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
@@ -1142,7 +1295,7 @@ def media_clip(payload: ClipRequest, request: Request) -> Response:
                           is_hdr=bool(meta.get("is_hdr")), color_meta=meta)
         if "error" in info:
             raise HTTPException(status_code=422, detail=info["error"])
-        out_key = obs_key(payload.upload_id, "clip.mp4", "done")
+        out_key = _artifact_key(payload.upload_id, "clip", payload.model_dump(), "clip.mp4")
         if not upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
             raise HTTPException(status_code=502, detail="裁剪结果上传 OBS 失败。")
     url = sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or ""
@@ -1216,7 +1369,7 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
                             is_hdr=bool(meta.get("is_hdr")), color_meta=meta)
             if "error" in ci:
                 continue
-            out_key = obs_key(payload.upload_id, f"highlight_{idx+1}.mp4", "done")
+            out_key = _artifact_key(payload.upload_id, "highlight", {**payload.model_dump(), "index": idx + 1}, f"highlight_{idx+1}.mp4")
             if upload_to_obs(out, out_key, bucket=settings.obs_bucket_done):
                 results.append({"start": s, "end": e, "reason": h.get("reason", ""),
                                 "download_url": sign_url_autodelete(out_key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done) or "",
