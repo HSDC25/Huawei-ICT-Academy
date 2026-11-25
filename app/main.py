@@ -163,8 +163,40 @@ def _request_subject(request: Request) -> str:
     共享 ACCESS_TOKEN 的部署里无法区分真实用户，但仍能把「不同会话/不同口令」
     隔开；独立 session token 的场景下每个访客一个主体。
     """
-    token = _extract_token(request) or "anonymous"
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    supplied = _extract_token(request)
+    if not supplied:
+        return "anonymous"
+    # P1-a：优先按 session 的 jti 识别主体——每个访客独立 token，天然隔离。
+    if settings.download_secret:
+        claims = parse_scoped_token(supplied, "session", settings.download_secret)
+        if claims is not None:
+            return "sess:" + claims[0]
+    return "shared:" + hashlib.sha256(supplied.encode("utf-8")).hexdigest()[:16]
+
+
+def _authorize_subject(request: Request, owner: object, *, what: str = "对象") -> None:
+    """归属校验：有归属且与当前主体不符 → 404（不暴露对象是否存在）。
+
+    归属为空的记录（升级前的残留、本地无鉴权模式）不额外拒绝，
+    避免升级瞬间把在飞的合法请求全部打成 404。
+    """
+    if owner and str(owner) != _request_subject(request):
+        raise HTTPException(status_code=404, detail=f"{what}不存在或已过期。")
+
+
+def _authorize_upload(request: Request, upload_id: str, *, what: str = "素材"):
+    """按 upload_id 取上传记录并做归属校验。
+
+    审计 S2-01：同步媒体端点旧实现不查记录、直接按客户端给的 ID 访问 OBS。
+    现在配置了鉴权时，无记录一律 404；未配置鉴权的本地/测试模式保持旧行为。
+    """
+    record = _recall(upload_records, upload_id)
+    if record is None:
+        if settings.access_token or settings.download_secret:
+            raise HTTPException(status_code=404, detail=f"{what}不存在或已过期，请重新上传。")
+        return None
+    _authorize_subject(request, record.get("owner"), what=what)
+    return record
 
 
 def _idempotency_fingerprint(request: Request, upload_id: str, plan: dict) -> str:
@@ -350,7 +382,13 @@ def _access_failure(request: Request) -> JSONResponse | None:
     if not settings.access_token and not settings.download_secret:
         return None
     supplied = _extract_token(request)
-    if supplied and settings.access_token:
+    # P1-a：集体口令默认不再直接当访问身份，只能去 /api/session 换独立 token；
+    # ALLOW_SHARED_ACCESS_TOKEN=1 时才恢复「口令即身份」的旧行为。
+    # 注意：未配置 DOWNLOAD_SECRET 时 /api/session 无法签发独立 token，
+    # 此时共享口令是唯一可用身份，必须放行，否则会把这类部署锁死在 401。
+    if supplied and settings.access_token and (
+        settings.allow_shared_access_token or not settings.download_secret
+    ):
         try:
             if secrets.compare_digest(
                 supplied[:512].encode("utf-8"),
@@ -533,10 +571,20 @@ async def harden_response(request: Request, call_next):
 async def create_session(payload: SessionRequest) -> SessionResponse:
     if not settings.download_secret:
         raise HTTPException(status_code=503, detail="登录票据功能未配置。")
-    if not verify_scoped_token(payload.ticket, "login", settings.download_secret):
-        raise HTTPException(status_code=401, detail="登录链接无效或已过期。")
-    if not _consume_login_ticket(payload.ticket):
-        raise HTTPException(status_code=401, detail="登录链接已使用，请重新获取。")
+    if payload.access_token:
+        # 集体口令只当登录凭证：换一人一个的 session token，之后按会话隔离。
+        if not settings.access_token or not secrets.compare_digest(
+            payload.access_token[:512].encode("utf-8"),
+            settings.access_token.encode("utf-8"),
+        ):
+            raise HTTPException(status_code=401, detail="访问口令不正确。")
+    else:
+        if not payload.ticket:
+            raise HTTPException(status_code=400, detail="缺少登录票据或访问口令。")
+        if not verify_scoped_token(payload.ticket, "login", settings.download_secret):
+            raise HTTPException(status_code=401, detail="登录链接无效或已过期。")
+        if not _consume_login_ticket(payload.ticket):
+            raise HTTPException(status_code=401, detail="登录链接已使用，请重新获取。")
     token = issue_scoped_token(
         "session", settings.download_secret, settings.session_ttl_seconds
     )
@@ -722,6 +770,7 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
             "obs_key": obs_object_key,
             "preview_url": sign_url_only(obs_object_key, settings.preview_url_ttl_seconds, bucket=settings.obs_bucket_upload) or "",
         }
+        media_info["owner"] = str(session.get("owner") or "")
         _remember(upload_records, upload_id, media_info)
         session["media"] = media_info
         session["state"] = "ready"
@@ -758,6 +807,7 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
     # M-2: 一次性算出期望分片数；后续 PUT 只能落在 [0, expected_parts) 内。
     expected_parts = (payload.size_bytes + UPLOAD_CHUNK_SIZE - 1) // UPLOAD_CHUNK_SIZE
     _upload_sessions[upload_id] = {
+        "owner": _request_subject(request),
         "filename": filename,
         "content_type": payload.content_type,
         "size_bytes": payload.size_bytes,
@@ -951,6 +1001,7 @@ async def upload_video(
         "color_transfer": meta.get("color_transfer"),
         "obs_key": obs_object_key,
     }
+    media_info["owner"] = _request_subject(request)
     _remember(upload_records, upload_id, media_info)
 
     return JSONResponse(content=media_info)
@@ -964,6 +1015,7 @@ def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
     if not (payload.width or payload.height or payload.max_length or payload.percent):
         raise HTTPException(status_code=400, detail="请指定缩放尺寸（width/height/max_length/percent）。")
 
+    _authorize_upload(request, payload.upload_id)
     src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
     with tempfile.TemporaryDirectory(prefix="img_resize_") as td:
         tmp = Path(td)
@@ -1009,6 +1061,7 @@ def media_build_gif(payload: GifBuildRequest, request: Request) -> Response:
         imgs: list[Path] = []
         for i, uid in enumerate(payload.upload_ids):
             fn = payload.filenames[i] if i < len(payload.filenames) else payload.filename
+            _authorize_upload(request, uid)
             src = download_from_obs(obs_key(uid, Path(fn).name, "input"), tmp / "src", bucket=settings.obs_bucket_upload)
             if not src:
                 raise HTTPException(status_code=404, detail=f"第 {i+1} 张图片不存在或已过期。")
@@ -1039,6 +1092,7 @@ def media_gif_frames(payload: GifFramesRequest, request: Request) -> Response:
     _require_access(request)
     with tempfile.TemporaryDirectory(prefix="gif_frames_") as td:
         tmp = Path(td)
+        _authorize_upload(request, payload.upload_id)
         src = download_from_obs(obs_key(payload.upload_id, payload.filename, "input"), tmp / "src", bucket=settings.obs_bucket_upload)
         if not src:
             raise HTTPException(status_code=404, detail="GIF 不存在或已过期。")
@@ -1066,6 +1120,7 @@ def media_clip(payload: ClipRequest, request: Request) -> Response:
     _require_access(request)
     if not (payload.end > 0 or payload.duration > 0):
         raise HTTPException(status_code=400, detail="请指定 end 或 duration。")
+    _authorize_upload(request, payload.upload_id)
     src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
     with tempfile.TemporaryDirectory(prefix="clip_") as td:
         tmp = Path(td)
@@ -1103,6 +1158,7 @@ def media_clip(payload: ClipRequest, request: Request) -> Response:
 def media_highlight(payload: HighlightRequest, request: Request) -> Response:
     """LLM 识别高光片段并裁剪（方案B）。抽帧→多模态模型选时间窗→裁剪。"""
     _require_access(request)
+    _authorize_upload(request, payload.upload_id)
     src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
     with tempfile.TemporaryDirectory(prefix="highlight_") as td:
         tmp = Path(td)
@@ -1180,7 +1236,7 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
 def uploaded_content(upload_id: str, request: Request) -> Response:
     """获取上传视频的预览 URL（OBS 签名 URL）。"""
     _require_access(request)
-    record = _recall(upload_records, upload_id)
+    record = _authorize_upload(request, upload_id)
     if not record:
         raise HTTPException(status_code=404, detail="上传记录不存在或已过期。")
     obs_object_key = record.get("obs_key", "")
@@ -1407,6 +1463,8 @@ def _run_transcode_job(
             return
         result_id = uuid.uuid4().hex[:16]
         result["result_id"] = result_id
+        owner_entry = _transcode_jobs.get(job_id)
+        result["owner"] = str(owner_entry[1].get("owner") or "") if owner_entry else ""
         _remember(transcode_results, result_id, result)
         entry = _transcode_jobs.get(job_id)
         if entry is not None:
@@ -1431,16 +1489,18 @@ def _run_transcode_job(
 async def start_transcode(payload: dict, request: Request) -> Response:
     """提交异步转码任务：立即返回 job_id，前端轮询状态，避免长请求超过隧道超时。"""
     _require_access(request)
+    subject = _request_subject(request)
 
     upload_id = payload.get("upload_id")
     if not upload_id:
         raise HTTPException(status_code=400, detail="缺少 upload_id。")
-    record = _recall(upload_records, upload_id)
+    record = _authorize_upload(request, upload_id)
     if not record:
         raise HTTPException(
             status_code=404, detail="上传记录不存在或已过期，请重新上传视频。"
         )
 
+    _authorize_subject(request, record.get("owner"), what="素材")
     filename = payload.get("filename") or record.get("filename") or "upload.mp4"
     raw_plan = payload.get("plan") or {}
     media = dict(payload.get("media") or {})
@@ -1499,6 +1559,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
                         {
                             "status": "succeeded",
                             "upload_id": upload_id,
+                            "owner": subject,
                             "poll_interval_ms": _transcode_poll_interval_ms(),
                             "progress": 100,
                             "stage": "完成（复用已有结果）",
@@ -1520,6 +1581,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
                 {
                     "status": "queued",
                     "upload_id": upload_id,
+                    "owner": subject,
                     "poll_interval_ms": _transcode_poll_interval_ms(),
                     "progress": 0,
                     "stage": "排队中",
@@ -1570,6 +1632,7 @@ async def transcode_job_status(job_id: str, request: Request) -> JSONResponse:
     if entry is None:
         raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
     created, state = entry
+    _authorize_subject(request, state.get("owner"), what="转码任务")
     if monotonic() - created > settings.store_ttl_seconds:
         _transcode_jobs.pop(job_id, None)
         raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
@@ -1596,6 +1659,7 @@ async def download_result(result_id: str, request: Request) -> Response:
     result = _recall(transcode_results, result_id)
     if not result:
         raise HTTPException(status_code=404, detail="结果不存在或已过期。")
+    _authorize_subject(request, result.get("owner"), what="转码结果")
     url = result.get("download_url", "")
     if not url:
         raise HTTPException(status_code=404, detail="下载链接缺失。")

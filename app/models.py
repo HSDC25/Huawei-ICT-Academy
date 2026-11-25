@@ -232,7 +232,9 @@ class HealthResponse(BaseModel):
     llm_key_error: str = ""
     thinking_mode: str = "forced"
 class SessionRequest(BaseModel):
-    ticket: str = Field(min_length=10, max_length=400)
+    # 二选一：登录链接 ticket，或集体口令 access_token（兑换成独立 session token）
+    ticket: str = Field(default="", max_length=400)
+    access_token: str = Field(default="", max_length=512)
 
 
 class SessionResponse(BaseModel):

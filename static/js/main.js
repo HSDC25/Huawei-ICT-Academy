@@ -8,14 +8,14 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261125b";
-import { bindAccessTrigger } from "./access.js?v=20261125b";
-import { fetchJson } from "./api.js?v=20261125b";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261125b";
-import { setupVideoPlayers } from "./player.js?v=20261125b";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261125b";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261125b";
-import { installTicketDownloads } from "./download.js?v=20261125b";
+} from "./core.js?v=20261125c";
+import { bindAccessTrigger } from "./access.js?v=20261125c";
+import { fetchJson } from "./api.js?v=20261125c";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261125c";
+import { setupVideoPlayers } from "./player.js?v=20261125c";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261125c";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261125c";
+import { installTicketDownloads } from "./download.js?v=20261125c";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -1000,7 +1000,25 @@ async function bootstrapAccess() {
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const directToken = hash.get("token");
   if (directToken) {
-    window.sessionStorage.setItem(ACCESS_KEY, directToken);
+    // P1-a：链接里带的可能是集体口令——先换成独立 session token；
+    // 若后端不支持兑换、或它本身就是 session token，则原样使用。
+    let token = directToken;
+    try {
+      const response = await fetch("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ access_token: directToken }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.token) token = data.token;
+      }
+    } catch {
+      // 网络异常时仍按原 token 使用，由后续请求决定是否 401
+    }
+    window.sessionStorage.setItem(ACCESS_KEY, token);
+    // 令牌不能留在地址栏/浏览器历史里（审计 S2-16）
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
     toast("登录成功，本次链接 30 分钟内有效。");
     return;
   }

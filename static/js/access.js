@@ -5,7 +5,7 @@
  * 而且页面一加载就强制弹窗对「只想看看」的用户很不友好（WCAG 2.4.3 / 3.3.1 / 3.3.2）。
  * 现在改成：按需触发（接口 401 或用户点「访问口令」），带 label、错误提示与焦点管理。
  */
-import { ACCESS_KEY } from "./core.js?v=20261125b";
+import { ACCESS_KEY } from "./core.js?v=20261125c";
 
 let dialogEl = null;
 let inputEl = null;
@@ -20,26 +20,68 @@ export function hasAccessToken() {
   }
 }
 
+
+/**
+ * 用集体口令换独立 session token。
+ * 返回 null 表示后端没有兑换能力（未配置 DOWNLOAD_SECRET 等），调用方回退口令直连；
+ * 口令错误或服务不可用则抛错，由调用方提示并允许重试。
+ */
+async function exchangeForSession(secret) {
+  let response;
+  try {
+    response = await fetch("/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ access_token: secret }),
+    });
+  } catch {
+    return null; // 网络都不可达时不要堵住本地开发
+  }
+  if (response.status === 503 || response.status === 404 || response.status === 405) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error("口令不正确，请重试。");
+  }
+  const data = await response.json();
+  return data.token || null;
+}
+
 function ensureDialog() {
   if (dialogEl && document.body.contains(dialogEl)) return dialogEl;
   dialogEl = document.getElementById("accessDialog");
   if (!dialogEl) return null;
   inputEl = dialogEl.querySelector("#accessInput");
   errorEl = dialogEl.querySelector("#accessError");
-  dialogEl.addEventListener("close", () => {
+  dialogEl.addEventListener("close", async () => {
     const value = dialogEl.returnValue === "ok" ? (inputEl?.value || "").trim() : "";
+    let token = value;
     if (value) {
+      // P1-a：集体口令不再直接当访问身份，先换成每人独立的 session token。
+      // 后端不支持兑换（本地无鉴权 / 旧部署）时回退到口令直连。
       try {
-        window.sessionStorage.setItem(ACCESS_KEY, value);
+        const exchanged = await exchangeForSession(value);
+        if (exchanged) token = exchanged;
+      } catch (err) {
+        token = "";
+        if (errorEl) {
+          errorEl.textContent = err instanceof Error ? err.message : "口令校验失败";
+          errorEl.hidden = false;
+        }
+        if (typeof dialogEl.showModal === "function") dialogEl.showModal();
+      }
+    }
+    if (token) {
+      try {
+        window.sessionStorage.setItem(ACCESS_KEY, token);
       } catch {
         // 隐私模式：只用于本次请求
       }
     }
-    if (errorEl) errorEl.hidden = true;
     if (pendingResolve) {
       const resolve = pendingResolve;
       pendingResolve = null;
-      resolve(value);
+      resolve(token);
     }
   });
   return dialogEl;

@@ -37,6 +37,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_settings = Settings(
         access_token=ACCESS,
         download_secret=SECRET,
+        # P1-a 起默认「口令不直连，需换独立 session token」。
+        # 本文件用例走的是旧共享口令模式，因此显式打开该开关；
+        # 新行为（默认关闭 + 归属隔离）的用例见 tests/test_ownership.py。
+        allow_shared_access_token=True,
         upload_dir=tmp_path,
         max_upload_mb=1,
         image_max_mb=1,

@@ -180,6 +180,13 @@ class Settings:
     download_secret: str = field(
         default_factory=lambda: os.getenv("DOWNLOAD_SECRET", "").strip()
     )
+    # P1-a：集体口令（ACCESS_TOKEN）是否允许**直接**作为访问身份。
+    # 默认关闭：口令只能在 /api/session 里当「登录凭证」换取每人独立的 session token，
+    # 之后按会话隔离。置 1 则回到旧行为（同一口令=同一主体，组内不隔离），按需启用。
+    allow_shared_access_token: bool = field(
+        default_factory=lambda: os.getenv("ALLOW_SHARED_ACCESS_TOKEN", "0").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
     allow_insecure_downloads: bool = field(
         default_factory=lambda: os.getenv("ALLOW_INSECURE_DOWNLOADS", "0").strip().lower()
         in {"1", "true", "yes", "on"}
