@@ -171,3 +171,28 @@ def test_chunk_put_concurrency_is_capped() -> None:
     )
     assert resp.status_code == 200, resp.text
     assert m._upload_sessions[upload_id]["inflight"] == 0, "请求结束后必须归还并发槽位"
+
+
+def test_uploaded_media_kind_passes_plan_validation(tmp_path, monkeypatch) -> None:
+    """上传入库返回的 media 要直接能喂给 /api/plans。
+
+    线上实测（129）：kind 被写成 "video"，MediaInfo 只接受
+    upload/sample/local/image，导致计划接口 422。
+    """
+    from app.models import MediaInfo
+
+    src = tmp_path / "sample.mp4"
+    src.write_bytes(b"fake-video")
+    session = {
+        "filename": "sample.mp4", "content_type": "video/mp4",
+        "size_bytes": src.stat().st_size, "is_image": False, "owner": "tester",
+    }
+    monkeypatch.setattr(m, "probe_metadata", lambda _p: {"duration_seconds": 2.0})
+    monkeypatch.setattr(m, "upload_to_obs", lambda *a, **k: True)
+    monkeypatch.setattr(m, "sign_url_only", lambda *a, **k: "https://example.com/x")
+
+    m._process_chunked_upload("uid-kind", session, src)
+
+    media = session["media"]
+    assert media["kind"] == "upload"
+    MediaInfo.model_validate(media)  # 不应再抛 literal_error
