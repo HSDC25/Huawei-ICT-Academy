@@ -92,7 +92,10 @@ def _obsutil_once(
     env = os.environ.copy()
     with _obs_lock:
         env.update(_obs_env)
-    cmd = ["obsutil", *args]
+    # 显式指定私有 config：obsutil 不认 HOME/OBSUTIL_CONFIG 环境变量，
+    # 若不指定会读默认 ~/.obsutilconfig（可能被 devkit 覆盖成 cn-north-4），
+    # 导致大文件分片上传 NoSuchBucket。固定指向 _OBS_CONFIG 保证 region 正确。
+    cmd = ["obsutil", *args, f"-config={_OBS_CONFIG}"]
     try:
         if quiet:
             return subprocess.run(
