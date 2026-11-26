@@ -222,7 +222,7 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         m = re.search(r"(?:upload_id|素材)[=:\s]*([0-9a-f]{16})", lower)
         if m:
             extra["image_upload_id"] = m.group(1)
-        m = re.search(r"([\w\-]+\.(?:png|jpe?g|webp))", lower)
+        m = re.search(r"([\w\-]+\.(?:png|jpe?g|webp))", prompt, re.IGNORECASE)
         if m:
             extra["image_filename"] = m.group(1)
         if not extra.get("image_upload_id"):
@@ -271,7 +271,8 @@ def _wants_bundle(prompt: str) -> bool:
     return any(kw in prompt for kw in ("打包", "压缩包", "压成一个包", "打包下载"))
 
 
-def _pick_image_params(lower: str, extra: dict) -> dict:
+def _pick_image_params(prompt: str, extra: dict) -> dict:
+    lower = prompt.lower()
     """捞出图片水印自己的参数，别把别的样式的视觉参数带进来。
 
     `_extract_watermark` 的 style 优先级是「隐形 > 斜纹 > 图片 > 文字」，所以
@@ -288,7 +289,7 @@ def _pick_image_params(lower: str, extra: dict) -> dict:
     m = re.search(r"(?:upload_id|素材)[=:\s]*([0-9a-f]{16})", lower)
     if m:
         picked["image_upload_id"] = m.group(1)
-    m = re.search(r"([\w\-]+\.(?:png|jpe?g|webp))", lower)
+    m = re.search(r"([\w\-]+\.(?:png|jpe?g|webp))", prompt, re.IGNORECASE)
     if m:
         picked["image_filename"] = m.group(1)
     return picked
@@ -346,7 +347,7 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
             specs.append({"text": text, "position": position, "style": "text", "opacity": 1.0})
         if has_image:
             specs.append({
-                **_pick_image_params(lower, extra),
+                **_pick_image_params(prompt, extra),
                 "text": text,
                 "position": position,
                 "style": "image",
