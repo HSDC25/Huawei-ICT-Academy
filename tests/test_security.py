@@ -277,7 +277,11 @@ def test_obs_credentials_not_in_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     monkeypatch.setattr(obs.subprocess, "run", fake_run)
     assert obs.refresh_obs_credentials(force=True) is True
     obs._obsutil("ls", timeout=1)
-    assert captured["cmd"] == ["obsutil", "ls"]
+    # 3357ad0 起 obsutil 显式带 -config=<私有配置>，除此之外不允许任何额外参数
+    cmd = captured["cmd"]
+    assert cmd[0] == "obsutil", cmd
+    assert "ls" in cmd[1:], cmd
+    assert all(part == "ls" or part.startswith("-config=") for part in cmd[1:]), cmd
     assert all("-i=" not in part and "-k=" not in part for part in captured["cmd"])
     assert captured["env"].get("OBS_ACCESS_KEY_ID") == "test-ak"
     assert captured["env"].get("OBS_SECRET_ACCESS_KEY") == "test-sk"
