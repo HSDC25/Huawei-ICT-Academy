@@ -1,0 +1,43 @@
+[Unit]
+Description=Bukaopu cloud video workshop (FastAPI + FFmpeg + OBS)
+After=network.target
+
+[Service]
+Type=simple
+User=bukaopu
+Group=bukaopu
+WorkingDirectory=/home/ubuntu/bukaopu
+EnvironmentFile=/home/ubuntu/bukaopu/.env
+Environment=HOST=127.0.0.1
+Environment=PORT=8000
+Environment=RELOAD=0
+Environment=TRUST_PROXY_HEADERS=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=UV_CACHE_DIR=/home/ubuntu/bukaopu/data/uv-cache
+ExecStart=/home/ubuntu/bukaopu/.uv-venv/bin/python /home/ubuntu/bukaopu/run.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelLogs=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+LockPersonality=true
+ProcSubset=pid
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/home/ubuntu/bukaopu/data /home/bukaopu
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

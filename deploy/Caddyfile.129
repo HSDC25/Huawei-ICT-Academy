@@ -14,21 +14,18 @@ https://129.204.17.193 {
 	}
 
 	log {
-		output file /var/log/caddy/yanlink-access.log {
+		output file /var/log/caddy/bukaopu-access.log {
 			roll_size 20MB
 			roll_keep 5
 			roll_keep_for 168h
 		}
-		# H-3: 访问日志不记录认证头，避免口令/token 落盘（需 Caddy >= 2.5）。
-		format filter {
-			request>headers>X-Access-Token delete
-			request>headers>Authorization delete
-			request>headers>Cookie delete
-			resp_headers>Set-Cookie delete
-			request>headers>Proxy-Authorization delete
-			wrap json
-		}
+		format json
 	}
+
+	# 签名下载链接的 exp/sig 会出现在 URI 里，访问日志整体跳过这些路径（审计 S2-11）。
+	# 其余请求照常记录；历史日志建议按疑似泄露轮转。
+	@signed_downloads path /api/files/* /api/plans/*/plan
+	log_skip @signed_downloads
 
 	route {
 		# 常见扫描器/敏感文件路径直接 404，不落 SPA 回退
@@ -36,13 +33,9 @@ https://129.204.17.193 {
 		respond @blocked "Not Found" 404
 
 		# 只允许页面所需的 GET/HEAD/POST
-		@bad_method method PUT DELETE PATCH OPTIONS TRACE CONNECT
+		@bad_method method DELETE PATCH OPTIONS TRACE CONNECT
 		respond @bad_method "Method Not Allowed" 405
 
-		# 媒体文件只在浏览器本地处理，服务端上传入口永久关闭
-		handle /api/uploads* {
-			respond "Video upload is disabled; processing runs in the browser." 410
-		}
 
 		# 不暴露 FastAPI 文档和 OpenAPI
 		handle /api/docs* {
@@ -58,15 +51,22 @@ https://129.204.17.193 {
 			respond "Not Found" 404
 		}
 
+		# 分片上传：单片 2MB，留足余量；直接上传端点保留兼容（前端默认走分片）
+		handle /api/uploads* {
+			request_body {
+				max_size 8MB
+			}
+			reverse_proxy 127.0.0.1:8000 {
+				header_up X-Real-IP {http.request.remote.host}
+			}
+		}
+
 		# 只接受小型 JSON 规划请求，避免大包和误用
 		handle /api/* {
 			request_body {
 				max_size 128KB
 			}
 			reverse_proxy 127.0.0.1:8000 {
-				# 覆盖客户端可能伪造的 X-Real-IP：应用层 TRUST_PROXY_HEADERS=1 时
-				# 信任此头做限流分桶；若代理不覆盖，攻击者可每请求换一个 IP
-				# 绕过 plans/jobs/uploads/downloads 全部分桶（审计 M2）。
 				header_up X-Real-IP {http.request.remote.host}
 			}
 		}
@@ -107,9 +107,16 @@ https://129.204.17.193 {
 		Cross-Origin-Embedder-Policy "require-corp"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		X-Robots-Tag "noindex, nofollow, noarchive"
-		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self' blob:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https://*.myhuaweicloud.com; media-src 'self' blob: https://*.myhuaweicloud.com; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://*.myhuaweicloud.com; worker-src 'self' blob:; object-src 'none'; form-action 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 	}
 
-	header /static/* Cache-Control "public, max-age=3600"
+	@static path /static/* not path /static/vendor/* not path /static/js/*
+	header @static Cache-Control "public, max-age=3600"
+	@modules path /static/js/*
+	header @modules Cache-Control "public, max-age=300, must-revalidate"
+	@vendor path /static/vendor/*
+	header @vendor Cache-Control "public, max-age=31536000, immutable"
+	@fonts path /static/fonts/*
+	header @fonts Cache-Control "public, max-age=31536000, immutable"
 	header /robots.txt Cache-Control "public, max-age=3600"
 }
