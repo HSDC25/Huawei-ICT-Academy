@@ -306,6 +306,14 @@ HDR_PRIMARIES = {"bt2020", "bt2020nc"}
 # 逐帧截图：单页预览展示的最大帧数（也是批量 HDR 生成 SDR JPEG 兜底的帧数）
 FRAME_PREVIEW_LIMIT = 6
 
+# 图片水印尺寸自适应（2026-11-26 用户反馈"偏大"）。
+# 旧实现把素材固定缩到 宽 = 画面宽/5（1080p 上是 384px），右下角一个 logo 就吃掉
+# 将近五分之一的画面。改为按**画面短边**取比例，并双向夹住：
+#   1080p 短边 → 238px；360p 短边 → 79→78px；4K 短边 → 475→474px。
+WM_IMAGE_SHORT_SIDE_RATIO = 0.22
+WM_IMAGE_MIN_PX = 64      # 再小就成噪点，低于此值不缩
+WM_IMAGE_MAX_PX = 576     # 再大就盖住画面主体，高于此值不放大
+
 # 隐形水印两档（2026-11-24 用户要求"给用户两个选择"）：
 #   invisible        护画质：只嵌亮度，色度回填原图 → 画面基本无损，抗压缩弱
 #   invisible_robust 抗压缩：Y/U/V 三通道全嵌 → 投票数 ×3，纯色背景上会有细碎色斑
@@ -1632,6 +1640,66 @@ def _extract_thumbnails(
 
 
 
+def _probe_image_size(path: Path) -> tuple[int, int]:
+    """用 ffprobe 读图片素材的像素尺寸，失败返回 (0, 0)。
+
+    只用于算缩放比例，探不到不算错误 —— 调用方会回退到表达式写法。
+    """
+    cmd = [
+        settings.ffprobe_path, "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height",
+        "-of", "csv=p=0:s=x",
+        str(path),
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=15, check=False)
+        if r.returncode != 0:
+            return 0, 0
+        w, _, h = (r.stdout or "").strip().splitlines()[0].partition("x")
+        return int(w), int(h)
+    except Exception:
+        return 0, 0
+
+
+def _watermark_scale_filter(asset: Path, width: int, height: int) -> str:
+    """按画面尺寸算出图片水印的 scale 表达式。
+
+    规则：目标长边 = clamp(round(画面短边 × 0.22), 64, 576)，取偶数。
+    - 素材长边已经比目标小 → 不放大，保持原尺寸（放大只会糊）。
+    - 否则按比例把**长边**缩到目标值，短边跟着算，同样取偶数。
+    取偶数是硬要求：yuv420p 的半像素采样会让奇数宽高出现边缘错位。
+    """
+    short = max(1, min(int(width or 1280), int(height or 720)))
+    target = int(round(short * WM_IMAGE_SHORT_SIDE_RATIO))
+    target = max(WM_IMAGE_MIN_PX, min(WM_IMAGE_MAX_PX, target))
+    target -= target % 2
+
+    aw, ah = _probe_image_size(asset)
+    if aw <= 0 or ah <= 0:
+        # 探不到尺寸：只能按目标长边去夹宽度，高度交给 ffmpeg 保比例
+        return f"scale='min({target},iw)':-2:flags=lanczos"
+
+    if max(aw, ah) <= target:
+        # 不放大。仍然要取偶数，否则奇数尺寸的素材后面叠图会错位
+        w = max(2, aw - aw % 2)
+        h = max(2, ah - ah % 2)
+        return f"scale={w}:{h}:flags=lanczos"
+
+    if aw >= ah:
+        # 横版/方形：长边是宽
+        w = target
+        h = int(round(target * ah / aw))
+    else:
+        # 竖版：长边是高（200×600 的 logo 缩到 80×238，不是 238×714）
+        h = target
+        w = int(round(target * aw / ah))
+    w += w % 2   # 向上取偶，避免 79.33 → 78 把比例拉偏
+    h += h % 2
+    return f"scale={w}:{h}:flags=lanczos"
+
+
 def _prepare_watermark_asset(
     params: dict[str, Any],
     tmp: Path,
@@ -1668,9 +1736,12 @@ def _prepare_watermark_asset(
             downloaded = download_from_obs(img_key, tmp / "wm_asset", bucket=settings.obs_bucket_upload)
             if downloaded:
                 path = tmp / f"{tag}_image_rgba.png"
+                # 尺寸自适应：按画面短边取比例，不再固定「画面宽/5」
+                _wf = _watermark_scale_filter(downloaded, width, height)
+                _log.info(f"[Watermark] image asset scale: {_wf}")
                 norm_args = [
                     "-i", str(downloaded),
-                    "-vf", f"format=rgba,scale='min({max(1, width // 5)},iw)':-2:flags=lanczos",
+                    "-vf", f"format=rgba,{_wf}",
                     "-frames:v", "1", "-y", str(path),
                 ]
                 ok, msg = _run_ffmpeg(norm_args, timeout=30)
@@ -2439,7 +2510,14 @@ def transcode(
                 wm_opacity=wm_opacity,
                 wm_extra=wm_extra,
             )
-            _log.info(f"[Transcode] running ffmpeg (encode){' + HDR tone mapping' if is_hdr else ''}...")
+            # 日志措辞必须分清两条路：preserve_hdr 下是原样搬运色彩元数据（不 tonemap），
+            # 只有 preserve_hdr=False 才真做 HLG→SDR 转换。以前一律写 "tone mapping"，
+            # 排查时会把「HDR 原样保留」误判成「被转成 SDR 了」。
+            if is_hdr:
+                _hdr_note = " + HDR 原样保留" if preserve_hdr else " + HDR tone mapping"
+            else:
+                _hdr_note = ""
+            _log.info(f"[Transcode] running ffmpeg (encode){_hdr_note}...")
             ok, msg = _run_ffmpeg_progress(args, 1800, encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
             if not ok:
                 result["status"] = "failed"
@@ -2454,6 +2532,25 @@ def transcode(
                 result["status"] = "failed"
                 result["error"] = f"HDR 元数据未保留：output={ {k: out_meta.get(k) for k in ('pix_fmt','color_primaries','color_transfer','is_10bit')} }"
                 return result
+            # 3b. 补回 FFmpeg 写不出的数据轨（鸿蒙/Android 相机的 mett EIS 元数据等）
+            # mp4 复用器对 codec=none 的轨直接报 "Could not find tag for codec none"，
+            # -tag:d / -strict -2 / +use_metadata_tags 全部救不回来，只能字节级搬 trak。
+            # 失败绝不能动成品：mp4_tracks 内部先写临时文件再 os.replace。
+            if output_path != source_path and output_path.exists():
+                try:
+                    from .mp4_tracks import preserve_data_tracks
+
+                    moved = preserve_data_tracks(source_path, output_path)
+                    if moved.get("tracks"):
+                        result["data_tracks_preserved"] = moved["tracks"]
+                        _log.info(f"[DataTrack] 补回 {moved['tracks']} 条数据轨")
+                    if moved.get("reason"):
+                        result["warnings"] = result.get("warnings", []) + [str(moved["reason"])]
+                except Exception as exc:  # 搬运是增值能力，不能拖垮整条转码
+                    _log.info(f"[DataTrack] skipped: {exc!r}")
+                    result["warnings"] = result.get("warnings", []) + [
+                        f"数据轨未保留（{exc}），成品可正常播放。"
+                    ]
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
             if watermark_step:

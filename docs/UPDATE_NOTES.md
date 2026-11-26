@@ -915,3 +915,90 @@ obsutil rm obs://<bucket>/output/ -r -f
 - 探测顺序必须是 `ls -du -bf=raw` 优先，超时 ≥180s；
 - 解析失败返回 `None`（放行），不误拦；
 - 双桶同名只算一次；报错含分桶明细。
+
+## 29. 数据轨补齐 + 图片水印尺寸自适应（2026-11-26）
+
+### 29.1 现象
+
+用户验收带图片水印的 HDR 视频时提了两件事：
+
+1. 「丢了一条元数据轨」—— 源文件是 `hevc / aac / data(mett)` 三条流，
+   成品只剩 `hevc / aac`；
+2. 「偏大」—— 右下角 logo 铺了 384×384，在 1080p 画面上吃掉接近 1/5。
+
+### 29.2 数据轨为什么必须靠字节级搬运
+
+`mett` 是鸿蒙/Android 相机写入的逐帧 EIS 防抖元数据（`codec_type=data`，
+载荷以 `com.android.camera.eisFrameVideo` 开头，实测 1076 帧 × 3052 B = 3.28 MB）。
+
+FFmpeg 的 mp4 复用器**写不出** codec 为 none 的轨：
+
+- `Could not find tag for codec none in stream #2`；
+- `-tag:d mett`、`-strict -2`、`-movflags +use_metadata_tags` 全被拒；
+- `-f mov` 能写出来，但标成占位 `stts`，再转回 mp4 依旧被拒；
+- `-f ipod` 连 HEVC 都不支持。
+
+所以新增 `app/mp4_tracks.py`，直接改字节：
+
+1. 读源 `stsz/stsc/stco`，把全部样本拼成**一个 chunk**；
+2. 重建 trak（只换 `stsc` 成单条 `(first_chunk=1, samples_per_chunk=N, sdi=1)` 和 `stco`）；
+3. 追加到成品 `moov` 末尾，原有 trak 的 `stco/co64` 整体 `+delta`；
+4. 样本作为新 `mdat` 追加到文件尾；
+5. `track_id` 撞号就换号，并同步 `mvhd.next_track_ID`。
+
+**坑：stco 的相对偏移要穿过 4 层盒头** —— `trak(8) + mdia(8) + minf(8) + stbl(8)`。
+少算一层，值就写到别的字段上，表现是 ffprobe 显示数据轨 `pos=0`，
+导出的 "mett.bin" 其实是整个 mp4 的头部。同时 `new_stco` 载荷必须是
+`">III"`（version/flags + entry_count + 1 个 offset），写成 `">IIII"` 同样错位。
+
+失败绝不改成品：先写 `dst + ".datatrack.tmp"`，再 `os.replace`。
+超 2 GB 直接跳过（防 OOM）。
+
+### 29.3 水印尺寸改为自适应
+
+旧实现：`scale='min(画面宽/5, iw)'`，1080p → 384px。
+
+新实现（`_watermark_scale_filter`）：
+
+```
+目标长边 = clamp(round(画面短边 × 0.22), 64, 576)，取偶数
+素材长边 < 目标 → 不放大，保持原尺寸
+否则按比例把素材长边缩到目标，短边跟随
+```
+
+- 1080p → 238px；360p → 78px；4K → 474px；
+- 竖版素材 200×600 → 80×238（长边对齐），不是 238×714；
+- 取偶数是硬要求，yuv420p 半像素采样会让奇数宽高边缘错位；
+- ffprobe 探不到素材尺寸时回退 `scale='min(238,iw)':-2:flags=lanczos`，不抛异常。
+
+### 29.4 顺带修正的日志口径
+
+`[Transcode] running ffmpeg (encode)` 以前只要有 HDR 就打 `+ HDR tone mapping`，
+但 `preserve_hdr=True` 这条路上根本没做 tonemap（只是搬运色彩元数据）。
+排查时会把「HDR 原样保留」误判成「被转成 SDR」。现在分两种措辞：
+`+ HDR 原样保留` / `+ HDR tone mapping`。
+
+### 29.5 实测
+
+同一段 `VID_288` 1080p30 HLG 素材端到端重跑：
+
+| 项 | 结果 |
+| --- | --- |
+| 流 | 3 条（hevc / aac / data mett），`data_tracks_preserved: 1` |
+| mett 载荷 MD5 | `639dee8f…`，与源逐位一致 |
+| 18s 处帧 MD5 | `4902ef2…`，与源一致 |
+| 音轨 MD5 | `0ba9fc28…`，未变 |
+| HDR | `arib-std-b67 / bt2020 / yuv420p10le / hevc Main10` 全部与源一致 |
+| 水印 | `scale=238:238`，bbox 高 236 行，下边距 44px |
+| 体积 | 61.3 MB → 32.29 MB |
+
+### 29.6 测试
+
+新增 `tests/test_mp4_tracks.py`（11 条）：
+
+- 无数据轨时必须**纯 no-op**（成品字节完全不变）；
+- 源损坏 / 源缺失不得改动成品；
+- 水印尺寸按画面短边算，并夹在 [64, 576]；
+- 小素材不放大；竖版保比例；探不到尺寸回退表达式。
+
+全量：`290 passed, 5 skipped`。
