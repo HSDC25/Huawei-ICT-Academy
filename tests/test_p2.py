@@ -68,3 +68,22 @@ def test_ci_scanners_are_pinned() -> None:
     ci = (ROOT / "ci" / "teamcity_setup.ps1").read_text(encoding="utf-8")
     assert "ruff==0.14.4" in ci
     assert "pip-audit==2.10.1" in ci
+
+
+def test_sanitize_filter_preserves_uvicorn_args_tuple() -> None:
+    """uvicorn.access 的 5 元组不能被清空，否则 formatter 直接抛错。"""
+    import logging
+
+    from app.logging_utils import SanitizeFilter
+
+    record = logging.LogRecord(
+        name="uvicorn.access", level=logging.INFO, pathname="", lineno=0,
+        msg='%s - "%s %s %s" %s',
+        args=("127.0.0.1:1", "GET", "/api/plans/x/plan?exp=123&sig=secretvalue", "HTTP/1.1", 200),
+        exc_info=None,
+    )
+    SanitizeFilter().filter(record)
+    assert len(record.args) == 5, "参数个数必须保持，否则 uvicorn 格式化会崩"
+    uri = record.args[2]
+    assert "secretvalue" not in uri
+    assert "sig=***" in uri

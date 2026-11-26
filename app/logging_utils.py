@@ -46,6 +46,15 @@ class SanitizeFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
+            if record.args:
+                # uvicorn.access 的 formatter 依赖固定长度的 args 元组
+                # (client, method, uri, http_version, status)，清空会直接抛
+                # "not enough values to unpack"。必须逐个脱敏、保持结构不变。
+                record.args = tuple(
+                    sanitize(item) if isinstance(item, str) else item
+                    for item in record.args
+                )
+                return True
             record.msg = sanitize(record.getMessage())
             record.args = ()
         except Exception:  # noqa: BLE001, S110 - 脱敏失败绝不阻断业务请求

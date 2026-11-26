@@ -78,3 +78,8 @@ Thumbs.db
 # 本地 agent 运行时数据
 .opencode/
 
+# 会话状态落盘（含 session jti / 一次性票据），运行时产物，不能进仓库
+data/session-state.json
+data/session-state.broken-*
+data/*.tmp
+data/uv-cache/
