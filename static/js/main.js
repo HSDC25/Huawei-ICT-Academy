@@ -8,14 +8,14 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261125c";
-import { bindAccessTrigger } from "./access.js?v=20261125c";
-import { fetchJson } from "./api.js?v=20261125c";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261125c";
-import { setupVideoPlayers } from "./player.js?v=20261125c";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261125c";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261125c";
-import { installTicketDownloads } from "./download.js?v=20261125c";
+} from "./core.js?v=20261126a";
+import { bindAccessTrigger } from "./access.js?v=20261126a";
+import { fetchJson } from "./api.js?v=20261126a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261126a";
+import { setupVideoPlayers } from "./player.js?v=20261126a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261126a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261126a";
+import { installTicketDownloads } from "./download.js?v=20261126a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -182,6 +182,11 @@ function bindEvents() {
 
 /** 上传图片水印素材：上传成功后把 upload_id 记入 state，提交时注入 prompt */
 async function selectWatermarkAsset(file) {
+  // 视频上传期间也允许单独上传水印素材：两路互不覆盖 state。
+  if (state.wmAssetUploading) {
+    toast("水印素材正在上传，请稍候。");
+    return;
+  }
   const isImage = ["png", "jpg", "jpeg", "webp"].includes((file.name.split(".").pop() || "").toLowerCase())
     || file.type.startsWith("image/");
   if (!isImage) {
@@ -194,6 +199,7 @@ async function selectWatermarkAsset(file) {
   }
   dom.wmAssetStatus.textContent = "上传中…";
   dom.wmAssetClear?.classList.add("is-hidden");
+  state.wmAssetUploading = true;
   try {
     const media = await uploadFileChunked(file, (msg) => {
       dom.wmAssetStatus.textContent = msg;
@@ -210,6 +216,8 @@ async function selectWatermarkAsset(file) {
     dom.wmAssetStatus.textContent = "上传失败";
     state.watermarkAsset = null;
     toast(err instanceof Error ? err.message : "水印素材上传失败。");
+  } finally {
+    state.wmAssetUploading = false;
   }
 }
 
@@ -778,32 +786,49 @@ async function buildGif() {
   }
 }
 
-/** 统一入口：区分视频（单文件转码链）与图片（1 张走计划、≥2 张合成 GIF） */
+/** 统一入口：区分视频（单文件转码链）与图片（水印素材 / 多图 GIF） */
 function handleFiles(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
-  if (uploadInFlight()) {
+
+  const images = files.filter((file) => isImageFile(file));
+  const videos = files.filter((file) => !isImageFile(file));
+  const uploading = uploadInFlight();
+  const currentIsVideo = Boolean(state.file && !isImageFile(state.file))
+    || Boolean(state.uploadedMedia && !state.uploadedMedia.is_image);
+
+  // 视频 + 图片一起选：视频走主素材上传，图片直接当水印素材，两路并行。
+  // 旧实现直接拒绝混选，必须先传完视频才能再传水印图。
+  if (videos.length && images.length) {
+    if (uploading) {
+      dom.fileInput.value = "";
+      toast("主素材正在上传，请等它完成；水印素材可以单独再选。");
+      return;
+    }
+    if (images.length > 1) toast("已选视频：多张图片只取第一张作为水印素材。");
+    if (!state.watermarkAsset) selectWatermarkAsset(images[0]);
+    selectFile(videos[0]);
+    return;
+  }
+
+  // 已选/已上传视频时，图片不再被拒绝，一律当水印素材；视频仍在传也允许并行上传。
+  if (images.length && currentIsVideo) {
+    if (images.length > 1) toast("已选视频：多张图片只取第一张作为水印素材。");
+    if (state.watermarkAsset) {
+      toast("水印素材已存在，点素材右侧 × 移除后可更换。");
+    } else {
+      selectWatermarkAsset(images[0]);
+    }
+    dom.fileInput.value = "";
+    return;
+  }
+
+  if (uploading) {
     dom.fileInput.value = "";
     toast("正在上传，请等它完成；要取消请点文件卡片右侧 ×。");
     return;
   }
 
-  const images = files.filter((file) => isImageFile(file));
-  const videos = files.filter((file) => !isImageFile(file));
-
-  const currentIsVideo = Boolean(state.file && !isImageFile(state.file))
-    || Boolean(state.uploadedMedia && !state.uploadedMedia.is_image);
-  if (images.length && currentIsVideo) {
-    dom.fileInput.value = "";
-    toast("当前已选视频：请先移除视频卡片再选图片，两者不能混选。");
-    return;
-  }
-
-  if (videos.length && (images.length || state.imageQueue.length)) {
-    toast("视频和图片不能混选：视频单独上传，多张图片请用「多图合成 GIF」。");
-    dom.fileInput.value = "";
-    return;
-  }
   if (videos.length) {
     if (videos.length > 1) toast("一次只能上传一个视频，已取第一个。");
     if (state.imageQueue.length) clearQueue({ silent: true });

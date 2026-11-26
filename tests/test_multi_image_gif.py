@@ -146,6 +146,8 @@ def test_frontend_wires_multi_select_to_gif() -> None:
     assert "/api/media/gif" in main_js, "前端没有调用 GIF 接口"
     # 顺序即帧顺序：移动/删除必须存在
     assert "function moveFrame" in main_js and "function removeFrame" in main_js
-    # 视频与图片不能混选
-    assert "不能混选" in main_js
+    # 视频 + 图片可以一起选：图片作为水印素材并行上传
+    assert "视频 + 图片一起选" in main_js
+    assert "selectWatermarkAsset(images[0])" in main_js
+    assert "wmAssetUploading" in main_js, "水印素材上传缺少并发保护"
     assert "imageQueue" in core_js and "gifBusy" in core_js, "state 缺少多图字段"
