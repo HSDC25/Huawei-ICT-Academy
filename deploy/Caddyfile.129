@@ -19,7 +19,15 @@ https://129.204.17.193 {
 			roll_keep 5
 			roll_keep_for 168h
 		}
-		format json
+		# H-3: 访问日志脱敏，避免口令/token 落盘（需 Caddy >= 2.5）。
+		format filter {
+			request>headers>X-Access-Token delete
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			request>headers>Proxy-Authorization delete
+			wrap json
+		}
 	}
 
 	# 签名下载链接的 exp/sig 会出现在 URI 里，访问日志整体跳过这些路径（审计 S2-11）。
