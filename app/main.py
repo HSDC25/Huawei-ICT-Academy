@@ -1641,6 +1641,16 @@ def _run_transcode_job(
         _TRANSCODE_SEM.release()
 
 
+@app.post("/api/estimate")
+async def estimate_transcode(payload: dict, request: Request) -> JSONResponse:
+    """预估重量级任务（逐帧导出等）耗时，供前端弹出画质选择框。"""
+    _require_access(request)
+    plan = payload.get("plan") or {}
+    media = dict(payload.get("media") or {})
+    from .transcode_service import estimate_plan_time
+    return JSONResponse(content=estimate_plan_time(plan, media))
+
+
 @app.post("/api/transcode")
 async def start_transcode(payload: dict, request: Request) -> Response:
     """提交异步转码任务：立即返回 job_id，前端轮询状态，避免长请求超过隧道超时。"""

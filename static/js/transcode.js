@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261126a";
-import { fetchJson } from "./api.js?v=20261126a";
-import { paintPreview } from "./media.js?v=20261126a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261127a";
+import { fetchJson } from "./api.js?v=20261127a";
+import { paintPreview } from "./media.js?v=20261127a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -144,12 +144,83 @@ export function scheduleEnginePreload() {
   }
 }
 
+function _fmtDuration(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  if (sec < 60) return `约 ${sec} 秒`;
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return `约 ${m} 分${s ? ` ${s} 秒` : ""}`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  return `约 ${h} 小时${mm ? ` ${mm} 分` : ""}`;
+}
+
+// 重量级任务预估弹窗：让用户在高画质(慢)/标准/快速(低画质)之间选择，每档显示预估耗时。
+function showEstimateDialog(est) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement("dialog");
+    dlg.className = "access-dialog";
+    const opts = est.options;
+    const defId = (opts.find((o) => o.id === "balanced") || opts[0]).id;
+    const rows = opts.map((o) => `
+      <label style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--control-line,#3a3a3a);border-radius:12px;cursor:pointer;">
+        <input type="radio" name="est-quality" value="${o.id}" ${o.id === defId ? "checked" : ""}>
+        <span style="flex:1;font-weight:600;">${o.label}</span>
+        <span style="font-variant-numeric:tabular-nums;opacity:.85;">${_fmtDuration(o.est_seconds)}</span>
+      </label>`).join("");
+    dlg.innerHTML = `
+      <form method="dialog" class="access-dialog-form">
+        <h2>⏱ 这个操作可能耗时较长</h2>
+        <p>本次预计导出 <b>${est.frames}</b> 帧。画质越高越慢，可按需选择：</p>
+        <div style="display:grid;gap:8px;margin:2px 0 4px;">${rows}</div>
+        <div class="access-actions">
+          <button type="button" data-act="cancel" class="download-button">取消</button>
+          <button type="button" data-act="ok" class="download-button">按此画质开始</button>
+        </div>
+      </form>`;
+    document.body.append(dlg);
+    const done = (val) => { try { dlg.close(); } catch (_) {} dlg.remove(); resolve(val); };
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => done(null));
+    dlg.querySelector('[data-act="ok"]').addEventListener("click", () => {
+      const sel = dlg.querySelector('input[name="est-quality"]:checked');
+      done(sel ? sel.value : defId);
+    });
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); });
+    dlg.showModal();
+  });
+}
+
 export async function runTranscode() {
   if (state.transcoding || !state.transcodeStep) return;
   const step = state.transcodeStep;
   const media = state.transcodeMedia || state.job?.media || {};
   const startedAt = performance.now();
   let completed = false;
+
+  // 重量级任务预估：逐帧导出等耗时长的操作，先弹窗让用户选画质档位（含预估时间）
+  try {
+    const estPlan = state.job?.plan;
+    if (estPlan && Array.isArray(estPlan.pipeline)
+        && estPlan.pipeline.some((s) => s.tool === "media.frames")) {
+      const est = await fetchJson("/api/estimate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          plan: estPlan,
+          media: {
+            duration_seconds: media.duration_seconds,
+            width: media.width, height: media.height, fps: media.fps,
+          },
+        }),
+      });
+      if (est && est.heavy && Array.isArray(est.options) && est.options.length) {
+        const choice = await showEstimateDialog(est);
+        if (!choice) return; // 用户取消：不提交
+        const fstep = estPlan.pipeline.find((s) => s.tool === "media.frames");
+        if (fstep) fstep.params = { ...(fstep.params || {}), quality: choice };
+      }
+    }
+  } catch (e) {
+    console.warn("estimate skipped", e);
+  }
 
   state.transcoding = true;
   dom.transcodeButton.disabled = true;

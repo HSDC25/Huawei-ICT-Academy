@@ -256,6 +256,58 @@ def _bulk_encode_timeout(frames: int, per_frame: float = 1.2, minimum: int = 180
     """批量编码超时：按帧数折算，避免固定 180s 把整段逐帧直接判死。"""
     return max(int(minimum), int(max(1, frames) * per_frame) + 60)
 
+# 预估：单帧墙钟基准（1080p / JXL distance=1.0 / 多核并行，实测约 0.45s/帧）。
+_FRAME_ENCODE_BASE_SEC = 0.45
+_QUALITY_TIERS = {
+    "high":     {"label": "高画质（视觉无损）", "distance": 1.0, "factor": 1.0},
+    "balanced": {"label": "标准画质（快约 2 倍）", "distance": 2.0, "factor": 0.55},
+    "fast":     {"label": "快速（画质略降，快约 3 倍）", "distance": 4.0, "factor": 0.30},
+}
+
+
+def estimate_plan_time(plan: dict, media: dict) -> dict:
+    """估算重量级任务（当前聚焦逐帧导出）耗时，供前端弹窗让用户选画质档位。
+
+    返回 {heavy, kind, frames, want_hdr, threshold_seconds,
+          options:[{id,label,distance,est_seconds}]}
+    """
+    steps = (plan or {}).get("pipeline") or []
+    frames_step = next((st for st in steps if st.get("tool") == "media.frames"), None)
+    if not frames_step:
+        return {"heavy": False, "kind": None, "options": []}
+    pr = frames_step.get("params") or {}
+    mode = str(pr.get("mode", "count") or "count").lower()
+    fmt = str(pr.get("fmt", "png") or "png").lower()
+    want_hdr = fmt in ("hdr", "avif", "jxl", "hdr10")
+    md = media or {}
+    duration = float(md.get("duration_seconds") or 0)
+    src_w = int(md.get("width") or 1920)
+    src_h = int(md.get("height") or 1080)
+    fps = float(md.get("fps") or 30) or 30.0
+    if mode == "complete":
+        frames = int(duration * fps) if duration else 0
+    elif mode in ("fps", "interval"):
+        val = float(pr.get("fps") or pr.get("interval") or 1) or 1.0
+        frames = int(duration * val) if duration else 0
+    else:
+        frames = int(pr.get("count") or 12)
+    frames = max(0, frames)
+    if frames <= 0:
+        return {"heavy": False, "kind": "frames", "frames": 0, "options": []}
+    out_w = min(1920, max(1, src_w))
+    out_h = max(1, int(round(src_h * out_w / max(1, src_w))))
+    res_factor = (out_w * out_h) / (1920 * 1080)
+    base = _FRAME_ENCODE_BASE_SEC * res_factor
+    options = []
+    for tid, t in _QUALITY_TIERS.items():
+        secs = frames * base * t["factor"]
+        options.append({"id": tid, "label": t["label"], "distance": t["distance"],
+                        "est_seconds": int(round(secs))})
+    max_sec = max(o["est_seconds"] for o in options)
+    return {"heavy": bool(mode == "complete" or max_sec >= 120),
+            "kind": "frames", "frames": frames, "want_hdr": want_hdr,
+            "threshold_seconds": 120, "options": options}
+
 
 def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
     """执行 ffmpeg 命令，返回 (成功, 输出)。
@@ -1419,6 +1471,7 @@ def _extract_thumbnails(
     mode: str = "count",
     fps_value: float = 0,
     max_frames: int = 0,
+    jxl_distance: float = 1.0,
 ) -> list[Path]:
     """从源视频截帧。
 
@@ -1463,7 +1516,7 @@ def _extract_thumbnails(
                 for ext, enc_args in [
                     ("avif", ["-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
                               "-pix_fmt", "yuv420p10le"]),
-                    ("jxl",  ["-c:v", "libjxl", "-distance", "1.0",
+                    ("jxl",  ["-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}",
                               "-pix_fmt", "yuv420p10le"]),
                 ]:
                     fp = output_dir / f"frame-{i+1:04d}.{ext}"
@@ -1569,7 +1622,7 @@ def _extract_thumbnails(
         # distance=1.0 ≈ libjpeg q90（视觉无损，libjxl 官方默认 / 推荐区间 0.5-3.0）。
         # 旧值 7 相当于 q30 以下，属于低质量有损，用户反馈"图片被压得很低"（2026-11-20）。
         jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
-                    "-f", "image2", "-c:v", "libjxl", "-distance", "1.0",
+                    "-f", "image2", "-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}",
                     "-pix_fmt", "yuv420p10le",
                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                     "-color_range", "tv"]
@@ -2240,6 +2293,8 @@ def transcode(
                 cnt = int(raw_cnt) if raw_cnt else (0 if frames_mode == "complete" else 12)
                 fmt = str(fp_.get("fmt", "png") or "png")
                 want_hdr_frames = fmt in ("hdr", "avif", "jxl", "hdr10")
+                _q = str(fp_.get("quality", "high") or "high").strip().lower()
+                _jxl_distance = {"high": 1.0, "balanced": 2.0, "fast": 4.0}.get(_q, 1.0)
                 seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
                 # 完整逐帧不设固定帧数上限：按当前磁盘/内存预算折算可导出帧数。
                 # 4K120fps 只要资源够就全量导出；不够时按预算截断并说明真实原因。
@@ -2276,7 +2331,7 @@ def transcode(
                     frames_out = _extract_thumbnails(
                         source_path, seq2, count=max(1, cnt), duration=duration,
                         is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
-                        mode=frames_mode, max_frames=frame_cap)
+                        mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance)
                     frame_files = frames_out if isinstance(frames_out, list) else []
                 else:
                     if frames_mode == "complete":
@@ -2286,7 +2341,7 @@ def transcode(
                         frames_out = _extract_thumbnails(
                             source_path, seq2, count=0, duration=duration,
                             is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
-                            color_meta=meta, mode="complete", max_frames=frame_cap)
+                            color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance)
                         frame_files = frames_out if isinstance(frames_out, list) else []
                     else:
                         ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"

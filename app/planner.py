@@ -299,6 +299,9 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         if fmt not in ("png", "jpg", "jpeg", "hdr", "avif", "jxl", "hdr10"):
             fmt = "png"
         params = {"count": count, "fmt": fmt, "mode": mode}
+        _q = str(source.get("quality") or defaults.get("quality") or "").strip().lower()
+        if _q in ("high", "balanced", "fast"):
+            params["quality"] = _q
         if mode in ("fps", "interval"):
             params["fps_value"] = _number(
                 source.get("fps_value", defaults.get("fps_value", 0)), 0, 0, 30
