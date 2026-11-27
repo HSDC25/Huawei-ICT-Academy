@@ -142,3 +142,24 @@ def test_default_concurrency_is_bounded() -> None:
     from app.config import settings
 
     assert 1 <= settings.transcode_concurrency <= 4
+
+
+def test_dolby_vision_without_transfer_is_tagged_pq() -> None:
+    """DV profile 5/8.1 的源通常不写 transfer；不能回退成 HLG（会改变亮度解释）。"""
+    from app.transcode_service import _detect_hdr
+
+    dv_stream = {
+        "color_primaries": "bt2020",
+        "color_transfer": "",
+        "color_space": "bt2020nc",
+        "side_data_list": [
+            {"side_data_type": "DOVI configuration record"},
+        ],
+    }
+    info = _detect_hdr(dv_stream)
+    assert info["hdr_type"] == "DolbyVision"
+    assert info["color_transfer"] == "smpte2084", info
+
+    # 源自己标了 HLG（profile 8.4）时必须保留
+    hlh_stream = dict(dv_stream, color_transfer="arib-std-b67")
+    assert _detect_hdr(hlh_stream)["color_transfer"] == "arib-std-b67"

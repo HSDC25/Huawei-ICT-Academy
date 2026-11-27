@@ -733,6 +733,12 @@ def _detect_hdr(stream: dict[str, Any]) -> dict[str, Any]:
 
     side = stream.get("side_data_list") or []
     dolby_vision = any("DOVI" in str((item or {}).get("side_data_type", "")) for item in side if isinstance(item, dict))
+    # Dolby Vision profile 5 / 8.1 的基础层是 PQ，但源通常不写 transfer 标签。
+    # 若沿用下游的 HLG 回退，静帧会被播放器按 HLG 解释，亮度与源明显不符
+    # （实测 129 上 4K DV 片源的逐帧 JXL 被标成 arib-std-b67）。
+    # 仅当源自己标了 transfer（如 profile 8.4 = HLG）时保留原值。
+    if dolby_vision and not ct:
+        ct = "smpte2084"
     is_hdr = ct in HDR_TRANSFERS or cp in HDR_PRIMARIES or dolby_vision
 
     if ct == "smpte2084":
@@ -2661,6 +2667,19 @@ def transcode(
                     f"完整逐帧受资源预算限制（{shot_cap_reason}），本次导出 {screenshot_count} 帧。"
                 ]
             _log.info(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
+            # 逐帧产物的实际分辨率与 CICP 写进报告，外部可直接用 ffprobe 对照核对
+            _out_long = max(64, int(max_len or 1920))
+            _src_w = max(1, int(width or meta.get("width") or 1920))
+            _out_w = min(_out_long, _src_w)
+            _out_h = max(1, int(round((height or meta.get("height") or 1080) * _out_w / _src_w)))
+            result["frame_resolution"] = f"{_out_w}x{_out_h}"
+            result["output_color"] = {
+                "primaries": str(meta.get("color_primaries") or ("bt2020" if is_hdr else "bt709")),
+                "transfer": str(meta.get("color_transfer") or ("arib-std-b67" if is_hdr else "bt709")),
+                "matrix": str(meta.get("color_space") or ("bt2020nc" if is_hdr else "bt709")),
+                "range": "tv",
+                "bit_depth": 10 if want_hdr else 8,
+            }
             report(86, "截取封面")
 
             # 全部帧入 ZIP 上传 OBS
