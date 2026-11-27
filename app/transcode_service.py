@@ -2396,8 +2396,13 @@ def transcode(
                 import zipfile as _zf
                 output_filename = f"{stem}_frames.zip"
                 output_path = out_dir / output_filename
+                # 完整逐帧(HDR)图集：ZIP 只打包 JXL 主格式，JPG 仅作浏览器预览
+                # （前 FRAME_PREVIEW_LIMIT 帧单独上传），不再混入 ZIP，保持图集纯净。
+                _has_jxl = any(f.suffix.lower() == ".jxl" for f in frame_files)
+                _pack_files = ([f for f in frame_files if f.suffix.lower() == ".jxl"]
+                               if _has_jxl else frame_files)
                 with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
-                    for f in frame_files:
+                    for f in _pack_files:
                         z.write(f, f.name)
 
                 # 预览帧：只上传前 FRAME_PREVIEW_LIMIT 帧（同帧号的全部格式一起），其余在 ZIP 里。
