@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0b0d0a">
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261124b">
+  <link rel="stylesheet" href="/static/styles.css?v=20261127a">
   <script type="module" src="/static/app.js?v=20261127a"></script>
 </head>
 <body>
@@ -37,6 +37,15 @@
       <a href="#workspace">工作台</a>
       <a href="#how-it-works">工作方式</a>
       <span class="team-chip">不靠谱队</span>
+      <!-- P2-03：窄屏下主导航收进这个折叠菜单，不再无入口 -->
+      <details class="mobile-nav">
+        <summary aria-label="打开导航菜单">菜单</summary>
+        <div class="mobile-nav-panel">
+          <a href="#workspace">工作台</a>
+          <a href="#how-it-works">工作方式</a>
+          <span class="team-chip">不靠谱队</span>
+        </div>
+      </details>
     </nav>
   </header>
 
@@ -51,6 +60,8 @@
         <p class="hero-lede">
           一句自然语言，拆成可校验的媒体任务链。大模型负责理解，视频上传至华为云 OBS；服务端 FFmpeg 负责转码、水印与截帧，结果传回 OBS 并生成临时下载链接，最后交回一份说得出依据的处理报告。
         </p>
+        <!-- P1-02：手机端主提交按钮太深，给一个首屏即可见的紧凑 CTA -->
+        <a class="hero-cta" href="#promptForm">开始生成计划 ↓</a>
         <div class="hero-foot">
           <div class="hero-proof">
             <div class="proof-item">
@@ -100,12 +111,16 @@
             <button class="starter" type="button" data-prompt="转成 4K 超清版，右上角加「不靠谱队」水印，截 2 帧封面，用于官网首屏">官网首屏</button>
             <button class="starter" type="button" data-prompt="做一个 1080p 高清版，截 4 帧封面，适合校园公众号排版">公众号素材</button>
             <button class="starter" type="button" data-prompt="每 2 帧截一张，覆盖整个视频">每 2 帧截一张</button>
-            <button class="starter" type="button" data-prompt="每 5 秒截一张，覆盖整个视频">每 5 秒截一张</button>
-            <button class="starter" type="button" data-prompt="完整逐帧截图，截取整个视频">完整逐帧截图</button>
-            <button class="starter" type="button" data-prompt="右下角加 YANLINK 文字水印，截 3 帧封面">文字水印</button>
-            <button class="starter" type="button" data-prompt="加图片水印，放在右下角，截 3 帧封面（先上传图片水印素材）">图片水印</button>
-            <button class="starter" type="button" data-prompt="叠加全屏斜纹水印，截 3 帧封面">全屏斜纹</button>
-            <button class="starter" type="button" data-prompt="叠加隐形水印，截 3 帧封面">隐形水印</button>
+            <!-- P2-04：常用 4 个直接展示，其余收进折叠组，降低手机端信息密度 -->
+            <details class="starter-more">
+              <summary>更多示例</summary>
+              <button class="starter" type="button" data-prompt="每 5 秒截一张，覆盖整个视频">每 5 秒截一张</button>
+              <button class="starter" type="button" data-prompt="完整逐帧截图，截取整个视频">完整逐帧截图</button>
+              <button class="starter" type="button" data-prompt="右下角加 YANLINK 文字水印，截 3 帧封面">文字水印</button>
+              <button class="starter" type="button" data-prompt="加图片水印，放在右下角，截 3 帧封面（先上传图片水印素材）">图片水印</button>
+              <button class="starter" type="button" data-prompt="叠加全屏斜纹水印，截 3 帧封面">全屏斜纹</button>
+              <button class="starter" type="button" data-prompt="叠加隐形水印，截 3 帧封面">隐形水印</button>
+            </details>
           </div>
 
           <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-controls="fileInput">

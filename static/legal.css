@@ -40,7 +40,7 @@
 .legal-brand-copy span {
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
@@ -51,7 +51,7 @@
   gap: 18px;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -83,7 +83,7 @@
   margin: 0 0 18px;
   color: var(--acid);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
@@ -110,7 +110,7 @@
   margin: 22px 0 0;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 
@@ -137,7 +137,7 @@
   margin: 0 0 12px;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
@@ -288,7 +288,7 @@
   padding: 24px 36px 42px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -483,4 +483,22 @@
     font-size: 12px;
     letter-spacing: 0.06em;
   }
+}
+/* P1-03：长标题、长路径、长英文/字体文件名必须能断行，
+   避免被 overflow-x:hidden 静默裁切（390px 实测 licenses 414 / fonts 392）。 */
+main,
+main p,
+main li,
+main td,
+main th,
+main h1,
+main h2,
+main h3,
+main code,
+main pre {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+main pre {
+  white-space: pre-wrap;
 }

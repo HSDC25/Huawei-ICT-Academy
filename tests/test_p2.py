@@ -87,3 +87,17 @@ def test_sanitize_filter_preserves_uvicorn_args_tuple() -> None:
     uri = record.args[2]
     assert "secretvalue" not in uri
     assert "sig=***" in uri
+
+
+def test_obs_precheck_is_skipped_without_credentials() -> None:
+    from app import obs
+
+    original = (obs.settings.obs_ak, obs.settings.obs_sk)
+    object.__setattr__(obs.settings, "obs_ak", "")
+    object.__setattr__(obs.settings, "obs_sk", "")
+    try:
+        ok, _ = obs.check_obs_access(ttl=0)
+        assert ok is True, "未配置 OBS 时不应在 init 就被预检拦下"
+    finally:
+        object.__setattr__(obs.settings, "obs_ak", original[0])
+        object.__setattr__(obs.settings, "obs_sk", original[1])

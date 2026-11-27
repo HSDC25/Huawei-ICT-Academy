@@ -74,7 +74,7 @@ def _reset_isolation():
     try:
         llm._async_client = old_async
         llm._sync_client = old_sync
-    except Exception:
+    except Exception:  # noqa: S110 - 测试恢复失败不影响后续用例
         pass
     try:
         if old_at is not None:
@@ -82,7 +82,7 @@ def _reset_isolation():
             object.__setattr__(settings, "download_secret", old_ds)
             object.__setattr__(settings, "allow_insecure_access", old_aia)
             object.__setattr__(settings, "allow_insecure_downloads", old_ai)
-    except Exception:
+    except Exception:  # noqa: S110 - 测试恢复失败不影响后续用例
         pass
 
 

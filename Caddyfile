@@ -1,5 +1,8 @@
 # 站点地址：默认监听 :8080（本地/隧道后）。生产部署设 APP_ADDR=your.domain.com -> Caddy 自动申请并续期 HTTPS 证书（可迁移关键）
 {$APP_ADDR::8080} {
+	# P2-05：传输压缩（不修改字体文件本身，只压缩传输内容）
+	encode zstd gzip
+
 	log {
 		output stdout
 		level INFO

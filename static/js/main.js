@@ -988,6 +988,10 @@ async function handleSubmit(event) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: finalPrompt, media }),
     });
+    // P2-01：创建请求后立即挂 rejection 处理——否则平滑滚动期间请求就失败时，
+    // 浏览器会先报一次 Uncaught (in promise)。这里只标记"已处理"，
+    // 真正的错误仍由下方 await 抛给外层 catch 统一渲染。
+    planPromise.catch(() => {});
     dom.workspace.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
     await scrollSettled();
 

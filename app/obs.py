@@ -721,6 +721,10 @@ def check_obs_access(ttl: float = 60.0) -> tuple[bool, str]:
     （进度条走完）后，到 complete 阶段才因 OBS 凭证失效而失败。
     """
     global _obs_access_cache
+    # 未配置 OBS 的本地开发/测试环境不做预检（交给实际上传阶段按原逻辑报错），
+    # 否则没有 obsutil 或凭证的机器会在 init 就被 503，既有用例与本地开发全挂。
+    if not settings.obs_ak or not settings.obs_sk:
+        return True, ""
     now = time.monotonic()
     if _obs_access_cache is not None and now - _obs_access_cache[0] < ttl:
         return _obs_access_cache[1]
@@ -734,6 +738,9 @@ def check_obs_access(ttl: float = 60.0) -> tuple[bool, str]:
                or "status [403]" in low)
         if bad:
             res = (False, "OBS 存储凭证已过期或无效，请刷新凭证后重试（管理员需更新 OBS_AK/SK/TOKEN）。")
+        elif r.returncode == 127:
+            # obsutil 不存在（如本地开发机）：跳过预检，不阻断上传入口
+            res = (True, "")
         elif r.returncode != 0 and "nosuchbucket" not in low:
             res = (False, f"OBS 连接异常（rc={r.returncode}），请稍后重试或联系管理员。")
         else:

@@ -59,7 +59,7 @@ def test_bulk_jxl_distance_is_visually_lossless() -> None:
         assert jxl_calls, f"{mode}: 未找到 JXL 编码调用"
         for args in jxl_calls:
             d = _distance_of(args)
-            assert d == "1.0", f"{mode}: JXL distance={d!r}，期望 '1.0'"
+            assert d is not None and float(d) == 1.0, f"{mode}: JXL distance={d!r}，期望 1.0（字符串可能是 1.00）'"
 
 
 def test_count_jxl_distance_is_visually_lossless() -> None:
@@ -92,4 +92,4 @@ def test_count_jxl_distance_is_visually_lossless() -> None:
     assert jxl_calls, "count: 未找到 JXL 编码调用"
     for args in jxl_calls:
         d = _distance_of(args)
-        assert d == "1.0", f"count: JXL distance={d!r}，期望 '1.0'"
+        assert d is not None and float(d) == 1.0, f"count: JXL distance={d!r}，期望 1.0（字符串可能是 1.00）"
