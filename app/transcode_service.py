@@ -1906,6 +1906,8 @@ def _artifact_stem(pipeline: list[dict[str, Any]], plan_title: str, filename: st
             title = "动图生成"
         elif any(tool == "media.resize" for tool in tools):
             title = "图片缩放"
+        elif any(tool == "media.audio" for tool in tools):
+            title = "视频转音频"
         elif any(tool in ("media.clip", "media.highlight") for tool in tools):
             title = "片段截取"
         else:
@@ -2010,6 +2012,7 @@ def transcode(
     gif_step = next((s for s in pipeline if s.get("tool", "") == "media.gif"), None)
     frames_step = next((s for s in pipeline if s.get("tool", "") == "media.frames"), None)
     resize_step = next((s for s in pipeline if s.get("tool", "") == "media.resize"), None)
+    audio_step = next((s for s in pipeline if s.get("tool", "") == "media.audio"), None)
 
     target_mb = float(transcode_step["params"]["max_size_mb"]) if (transcode_step and transcode_step.get("params", {}).get("max_size_mb")) else None
     duration = float(media.get("duration_seconds") or 0)
@@ -2280,7 +2283,7 @@ def transcode(
         frames_total = 0
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
         frame_urls: list[str] = []
-        if gif_step or frames_step or resize_step:
+        if gif_step or frames_step or resize_step or audio_step:
             out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
             if gif_step:
                 gp = gif_step.get("params", {})
@@ -2428,7 +2431,7 @@ def transcode(
                     entry[f"{ext}_name"] = f.name
                 result["frames"].extend(pair_map[k] for k in sorted(pair_map))
                 media_artifact = "frames"
-            else:  # resize
+            elif resize_step:  # resize
                 rp = resize_step.get("params", {})
                 rw = int(rp.get("width", 0) or 0)
                 rml = int(rp.get("max_length", 0) or 0)
@@ -2465,6 +2468,27 @@ def transcode(
                 if "error" in ri:
                     result["status"] = "failed"; result["error"] = ri["error"]; return result
                 media_artifact = "resize"
+            elif audio_step:
+                ap = audio_step.get("params", {})
+                afmt = str(ap.get("format", "mp3") or "mp3").lower()
+                if afmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
+                    afmt = "mp3"
+                abit = str(ap.get("bitrate", "192k") or "192k")
+                _acodec = {"mp3": "libmp3lame", "aac": "aac", "m4a": "aac",
+                           "wav": "pcm_s16le", "flac": "flac", "ogg": "libvorbis"}[afmt]
+                aext = "m4a" if afmt == "m4a" else afmt
+                output_filename = f"{stem}.{aext}"
+                output_path = out_dir / output_filename
+                _aargs = ["-i", str(source_path), "-vn", "-c:a", _acodec]
+                if afmt not in ("wav", "flac"):
+                    _aargs += ["-b:a", abit]
+                _aargs += ["-y", str(output_path)]
+                _aok, _aerr = _run_ffmpeg(_aargs, timeout=600)
+                if not _aok or not output_path.exists():
+                    result["status"] = "failed"
+                    result["error"] = f"音频提取失败（源视频可能没有音轨）：{str(_aerr)[:150]}"
+                    return result
+                media_artifact = "audio"
             artifact_path = output_path
             artifact_filename = output_filename
             frames_source = source_path

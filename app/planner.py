@@ -25,6 +25,7 @@ MPC_TOOLS = {
     "media.gif",
     "media.frames",
     "media.resize",
+    "media.audio",
     "mpc.transcode",
     "mpc.watermark",
     "mpc.thumbnail",
@@ -38,6 +39,7 @@ LOCAL_TOOLS = {
     "media.gif",
     "media.frames",
     "media.resize",
+    "media.audio",
     "local.transcode",
     "local.watermark",
     "local.thumbnail",
@@ -312,6 +314,12 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
                 "max_length": int(_number(source.get("max_length", defaults.get("max_length", 0)), 0, 0, 8192)),
                 "percent": int(_number(source.get("percent", defaults.get("percent", 0)), 0, 0, 1000)),
                 "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg","webp") else "png"}
+    if base_tool == "audio":
+        _fmt = str(source.get("format", defaults.get("format", "mp3")) or "mp3").strip().lower()
+        if _fmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
+            _fmt = "mp3"
+        _br = str(source.get("bitrate", defaults.get("bitrate", "192k")) or "192k")
+        return {"format": _fmt, "bitrate": _br}
     if base_tool == "clip":
         start = _number(source.get("start", defaults.get("start", 0)), 0, 0, 100000)
         end = _number(source.get("end", defaults.get("end", 0)), 0, 0, 100000)

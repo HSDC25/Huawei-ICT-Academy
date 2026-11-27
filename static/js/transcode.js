@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261127b";
-import { fetchJson } from "./api.js?v=20261127b";
-import { paintPreview } from "./media.js?v=20261127b";
+import { dom, formatSize, state, toast } from "./core.js?v=20261128b";
+import { fetchJson } from "./api.js?v=20261128b";
+import { paintPreview } from "./media.js?v=20261128b";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -402,6 +402,7 @@ export async function runTranscode() {
     const isHighlight = planSteps.includes("media.highlight");
     // 单图源产物是图片：不能沿用默认分支的"下载 MP4"文案
     const isImageOutput = /\.(png|jpe?g|webp)$/i.test(outputFilename || "");
+    const isAudio = artifact === "audio" || planSteps.includes("media.audio");
 
     // 操作类型元数据：标签、按钮文案、overlay 文本
     const opMeta = isGif ? {
@@ -419,6 +420,11 @@ export async function runTranscode() {
         overlay: "IMAGE OUTPUT", chip: "服务端图片缩放",
         compressionLabel: "输出尺寸", sizesLabel: "源帧 → 缩放",
         shotsLabel: "图片数", dlText: "下载图片",
+    } : isAudio ? {
+        label: "音频", verb: "提取", button: "重新提取音频",
+        overlay: "AUDIO OUTPUT", chip: "视频转音频",
+        compressionLabel: "音频大小", sizesLabel: "源视频 → 音频",
+        shotsLabel: "—", dlText: "下载音频",
     } : isImageOutput ? {
         label: "图片处理", verb: "处理", button: "重新处理图片",
         overlay: "IMAGE OUTPUT", chip: "服务端图片处理",

@@ -11,6 +11,7 @@ ToolName = Literal[
     "media.gif",
     "media.frames",
     "media.resize",
+    "media.audio",
     "mpc.transcode",
     "mpc.watermark",
     "mpc.thumbnail",

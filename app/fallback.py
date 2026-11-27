@@ -527,7 +527,16 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     )) and "高光" not in tight
     _wants_resize = any(kw in tight for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半", "缩小视频", "放大视频", "视频缩放", "缩放视频")) or (
         "缩放" in tight and "截图" not in tight and "转码" not in tight)
-    if _wants_gif or _wants_frames or _wants_resize:
+    _audio_direct = any(kw in tight for kw in (
+        "视频转音频", "提取音频", "导出音频", "转音频", "音频提取", "提取声音",
+        "只要声音", "只要音频", "要音频", "要声音", "纯音频", "去掉视频", "去掉画面",
+        "转成音频", "转mp3", "转成mp3", "mp3", "wav", "aac", "m4a", "flac",
+    ))
+    _audio_ctx = any(x in tight for x in ("音频", "声音", "音轨")) and any(
+        x in tight for x in ("提取", "导出", "转", "只要", "要", "去掉"))
+    _wants_audio = (_audio_direct or _audio_ctx) and not any(
+        kw in tight for kw in ("水印", "逐帧", "gif", "截图", "缩放"))
+    if _wants_gif or _wants_frames or _wants_resize or _wants_audio:
         if _wants_gif:
             main_step = ActionStep(id="gif", tool="media.gif", title="视频转成 GIF 动图",
                 description="从视频指定位置连续截取一段，合成 GIF 动图。",
@@ -546,7 +555,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 description="将视频逐帧拆解为图片序列并打包。" + ("HDR 10-bit 输出。" if _frames_hdr else "") + ("完整模式：截取每一帧。" if _frames_complete else ""),
                 params={"count": _frames_count, "fmt": "hdr" if _frames_hdr else "png", "mode": "complete" if _frames_complete else "count"})
             title = "视频逐帧图集" + ("（HDR）" if _frames_hdr else "") + ("（完整）" if _frames_complete else "")
-        else:
+        elif _wants_resize:
             m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
             w = int(m.group(1)) if m else 640
             _resize_hdr = any(kw in tight for kw in (
@@ -557,6 +566,16 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
                 params={"width": w, "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"})
             title = "图片缩放" + ("（HDR）" if _resize_hdr else "")
+        elif _wants_audio:
+            _afmt = "mp3"
+            for _f in ("flac", "wav", "aac", "m4a", "mp3", "ogg"):
+                if _f in tight:
+                    _afmt = _f
+                    break
+            main_step = ActionStep(id="audio", tool="media.audio", title="视频转音频",
+                description=f"从视频中提取音轨，输出 {_afmt.upper()} 音频文件。",
+                params={"format": _afmt, "bitrate": "192k"})
+            title = "视频转音频"
         # 检测水印意图（逐帧/GIF/缩放分支也支持水印，且支持多份叠加）
         _wm_specs, _wm_warnings = _extract_watermarks(compact)
         _wm_steps = []
