@@ -1529,8 +1529,13 @@ def _extract_thumbnails(
                               "-pix_fmt", "yuv420p10le"]),
                 ]:
                     fp = output_dir / f"frame-{i+1:04d}.{ext}"
+                    # libjxl 只按帧级色彩属性写 CICP：实测（n9.0.2）编码器的
+                    # -color_trc/-color_primaries 会被忽略，无标签的 HDR 源会被写成 sRGB，
+                    # 必须用 setparams 把 CICP 打到帧上。
+                    hdr_vf = (f"{scale_vf},setparams=color_primaries={prim}"
+                              f":color_trc={trc}:colorspace={matrix}")
                     args = ["-ss", f"{point:.2f}", "-i", str(video_path),
-                            "-frames:v", "1", "-vf", scale_vf] + enc_args + [
+                            "-frames:v", "1", "-vf", hdr_vf] + enc_args + [
                             "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                             "-color_range", "tv", "-y", str(fp)]
                     ok, err = _run_ffmpeg(args, timeout=60)
@@ -1626,11 +1631,15 @@ def _extract_thumbnails(
             _log.info(f"[Frames] {mode} mode capped at {cap}/{est} frames (resource budget)")
 
     if is_hdr and want_hdr:
-        # 1) JXL 序列（HDR 基础层；CICP 由 -color_* 写入码流）
+        # 1) JXL 序列（HDR 基础层）
+        # CICP 必须用 setparams 打到帧上：libjxl 不读编码器的 -color_* 参数，
+        # 无标签源会被静默写成 sRGB（已实测）。
+        hdr_vf = (f"{vf},setparams=color_primaries={prim}"
+                  f":color_trc={trc}:colorspace={matrix}")
         jxl_pattern = str(output_dir / "frame_%05d.jxl")
         # distance=1.0 ≈ libjpeg q90（视觉无损，libjxl 官方默认 / 推荐区间 0.5-3.0）。
         # 旧值 7 相当于 q30 以下，属于低质量有损，用户反馈"图片被压得很低"（2026-11-20）。
-        jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
+        jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", hdr_vf,
                     "-f", "image2", "-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}", "-effort", str(jxl_effort),
                     "-pix_fmt", "yuv420p10le",
                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,

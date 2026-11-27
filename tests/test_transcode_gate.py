@@ -163,3 +163,16 @@ def test_dolby_vision_without_transfer_is_tagged_pq() -> None:
     # 源自己标了 HLG（profile 8.4）时必须保留
     hlh_stream = dict(dv_stream, color_transfer="arib-std-b67")
     assert _detect_hdr(hlh_stream)["color_transfer"] == "arib-std-b67"
+
+
+def test_hdr_frame_paths_write_cicp_via_setparams() -> None:
+    """libjxl 不读编码器的 -color_* 参数，必须用 setparams 把 CICP 打到帧上。
+
+    129 实测：未加 setparams 时，无色彩标签的 HDR 源逐帧 JXL 会被写成
+    bt709 / iec61966-2-1（sRGB），播放器按 SDR 解释，画面发灰。
+    """
+    from pathlib import Path as _P
+
+    src = _P(__file__).resolve().parents[1] / "app" / "transcode_service.py"
+    text = src.read_text(encoding="utf-8")
+    assert text.count("setparams=color_primaries=") >= 2, "count 与批量路径都必须带 setparams"
