@@ -256,12 +256,14 @@ def _bulk_encode_timeout(frames: int, per_frame: float = 1.2, minimum: int = 180
     """批量编码超时：按帧数折算，避免固定 180s 把整段逐帧直接判死。"""
     return max(int(minimum), int(max(1, frames) * per_frame) + 60)
 
-# 预估：单帧墙钟基准（1080p / JXL distance=1.0 / 多核并行，实测约 0.45s/帧）。
-_FRAME_ENCODE_BASE_SEC = 0.45
+# 预估：单帧墙钟基准（1080p / JXL distance=1.0 / effort=7，实测约 0.42s/帧）。
+# 关键：JXL 编码速度由 effort 决定（distance 只控质量/体积）。实测单帧 1080p：
+#   d1.0/e7=414ms  d2/e7=435ms(无提速)  d2/e4=174ms(~2.4x)  d2/e2=156ms(~2.8x)
+_FRAME_ENCODE_BASE_SEC = 0.42
 _QUALITY_TIERS = {
-    "high":     {"label": "高画质（视觉无损）", "distance": 1.0, "factor": 1.0},
-    "balanced": {"label": "标准画质（快约 2 倍）", "distance": 2.0, "factor": 0.55},
-    "fast":     {"label": "快速（画质略降，快约 3 倍）", "distance": 4.0, "factor": 0.30},
+    "high":     {"label": "高画质（视觉无损）", "distance": 1.0, "effort": 7, "factor": 1.0},
+    "balanced": {"label": "标准画质（快约 2.4 倍）", "distance": 2.0, "effort": 4, "factor": 0.42},
+    "fast":     {"label": "快速（画质略降，快约 2.8 倍）", "distance": 4.0, "effort": 2, "factor": 0.36},
 }
 
 
@@ -1478,6 +1480,7 @@ def _extract_thumbnails(
     fps_value: float = 0,
     max_frames: int = 0,
     jxl_distance: float = 1.0,
+    jxl_effort: int = 7,
 ) -> list[Path]:
     """从源视频截帧。
 
@@ -1522,7 +1525,7 @@ def _extract_thumbnails(
                 for ext, enc_args in [
                     ("avif", ["-c:v", "libaom-av1", "-cpu-used", "4", "-crf", "30",
                               "-pix_fmt", "yuv420p10le"]),
-                    ("jxl",  ["-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}",
+                    ("jxl",  ["-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}", "-effort", str(jxl_effort),
                               "-pix_fmt", "yuv420p10le"]),
                 ]:
                     fp = output_dir / f"frame-{i+1:04d}.{ext}"
@@ -1628,7 +1631,7 @@ def _extract_thumbnails(
         # distance=1.0 ≈ libjpeg q90（视觉无损，libjxl 官方默认 / 推荐区间 0.5-3.0）。
         # 旧值 7 相当于 q30 以下，属于低质量有损，用户反馈"图片被压得很低"（2026-11-20）。
         jxl_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", vf,
-                    "-f", "image2", "-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}",
+                    "-f", "image2", "-c:v", "libjxl", "-distance", f"{jxl_distance:.2f}", "-effort", str(jxl_effort),
                     "-pix_fmt", "yuv420p10le",
                     "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
                     "-color_range", "tv"]
@@ -2300,7 +2303,8 @@ def transcode(
                 fmt = str(fp_.get("fmt", "png") or "png")
                 want_hdr_frames = fmt in ("hdr", "avif", "jxl", "hdr10")
                 _q = str(fp_.get("quality", "high") or "high").strip().lower()
-                _jxl_distance = {"high": 1.0, "balanced": 2.0, "fast": 4.0}.get(_q, 1.0)
+                _tier = {"high": (1.0, 7), "balanced": (2.0, 4), "fast": (4.0, 2)}.get(_q, (1.0, 7))
+                _jxl_distance, _jxl_effort = _tier
                 seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
                 # 完整逐帧不设固定帧数上限：按当前磁盘/内存预算折算可导出帧数。
                 # 4K120fps 只要资源够就全量导出；不够时按预算截断并说明真实原因。
@@ -2337,7 +2341,7 @@ def transcode(
                     frames_out = _extract_thumbnails(
                         source_path, seq2, count=max(1, cnt), duration=duration,
                         is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
-                        mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance)
+                        mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort)
                     frame_files = frames_out if isinstance(frames_out, list) else []
                 else:
                     if frames_mode == "complete":
@@ -2347,7 +2351,7 @@ def transcode(
                         frames_out = _extract_thumbnails(
                             source_path, seq2, count=0, duration=duration,
                             is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
-                            color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance)
+                            color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort)
                         frame_files = frames_out if isinstance(frames_out, list) else []
                     else:
                         ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
