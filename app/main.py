@@ -927,6 +927,11 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
 @app.post("/api/uploads/init")
 async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> JSONResponse:
     _require_access(request)
+    # 上传初期预检 OBS 凭证：过期立即 503 告知，避免分片全传完（进度条走完）才失败
+    from .obs import check_obs_access
+    _obs_ok, _obs_err = check_obs_access()
+    if not _obs_ok:
+        raise HTTPException(status_code=503, detail=_obs_err)
     _prune_upload_sessions()
     # M-2: 限制同时存在的上传会话数，避免内存/磁盘被大量空会话占满。
     if len(_upload_sessions) >= 200:

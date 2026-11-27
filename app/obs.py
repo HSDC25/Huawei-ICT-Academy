@@ -708,3 +708,38 @@ def refresh_obs_credentials(force: bool = False) -> bool:
         _obs_cred_signature = signature
     _log.info(f"[OBS] credentials synced (sig={signature})")
     return True
+
+
+# ---- 上传初期 OBS 凭证预检（缓存，避免每次 init 都打 OBS）----
+_obs_access_cache: "tuple[float, tuple[bool, str]] | None" = None
+
+
+def check_obs_access(ttl: float = 60.0) -> tuple[bool, str]:
+    """轻量校验 OBS 凭证是否可用于上传，返回 (ok, err_message)，缓存 ttl 秒。
+
+    用于上传 init 阶段预检：凭证过期时立刻拒绝，避免用户把分片全部传完
+    （进度条走完）后，到 complete 阶段才因 OBS 凭证失效而失败。
+    """
+    global _obs_access_cache
+    now = time.monotonic()
+    if _obs_access_cache is not None and now - _obs_access_cache[0] < ttl:
+        return _obs_access_cache[1]
+    try:
+        bk = settings.obs_bucket_upload
+        r = _obsutil("ls", f"obs://{bk}/", "-limit=1", timeout=20)
+        out = (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")
+        low = out.lower()
+        bad = ("invalidaccesskeyid" in low or "expiredtoken" in low
+               or "security token is invalid" in low or "accessdenied" in low
+               or "status [403]" in low)
+        if bad:
+            res = (False, "OBS 存储凭证已过期或无效，请刷新凭证后重试（管理员需更新 OBS_AK/SK/TOKEN）。")
+        elif r.returncode != 0 and "nosuchbucket" not in low:
+            res = (False, f"OBS 连接异常（rc={r.returncode}），请稍后重试或联系管理员。")
+        else:
+            res = (True, "")
+    except Exception as e:  # noqa: BLE001
+        res = (False, f"OBS 连通性检查失败：{e}")
+    _obs_access_cache = (now, res)
+    return res
+
