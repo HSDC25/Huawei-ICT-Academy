@@ -112,7 +112,10 @@ https://129.204.17.193 {
 		Referrer-Policy "same-origin"
 		X-Frame-Options "DENY"
 		Cross-Origin-Opener-Policy "same-origin"
-		Cross-Origin-Embedder-Policy "require-corp"
+		# 不启用 COEP require-corp：OBS 签名视频/帧图是跨域资源且不带
+		# Cross-Origin-Resource-Policy，require-corp 会直接把 <video>/<img> 拦掉
+		# （表现就是"转码完成后视频看不了"）。当前架构不用 SharedArrayBuffer，
+		# 不需要 COEP；保留 COOP 即可。
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		X-Robots-Tag "noindex, nofollow, noarchive"
 		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https://*.myhuaweicloud.com; media-src 'self' blob: https://*.myhuaweicloud.com; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://*.myhuaweicloud.com; worker-src 'self' blob:; object-src 'none'; form-action 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'"

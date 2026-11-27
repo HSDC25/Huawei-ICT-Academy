@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261127a";
-import { fetchJson } from "./api.js?v=20261127a";
-import { paintPreview } from "./media.js?v=20261127a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261127b";
+import { fetchJson } from "./api.js?v=20261127b";
+import { paintPreview } from "./media.js?v=20261127b";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -561,10 +561,33 @@ export async function runTranscode() {
       }
     }
 
-    // 预览：视频类型用 video 标签，图片类型用 img
-    if (downloadUrl) {
-      const previewAsImage = isGif || isResize || isImageOutput;
-      paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, downloadUrl, previewAsImage, `${opMeta.label} 预览`);
+    // 预览：只有主产物真的是视频才交给 <video>。
+    // 逐帧任务的主产物是 ZIP，旧实现把 zip URL 直接设成 video.src，
+    // 浏览器解码失败 → 结果区一直黑屏，看起来就是"转码完成后视频看不了"。
+    const primaryIsVideoOut = /\.(mp4|mov|webm)$/i.test(outputFilename || "");
+    const previewAsImage = isGif || isResize || isImageOutput;
+    if (primaryIsVideoOut && downloadUrl) {
+      paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, downloadUrl,
+                   previewAsImage, `${opMeta.label} 预览`);
+    } else if (previewAsImage && downloadUrl) {
+      paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, downloadUrl,
+                   true, `${opMeta.label} 预览`);
+    } else if (isFrames && frameItems.length) {
+      // 逐帧图集：用第一帧当预览图，既不依赖源素材签名 TTL，也不会误喂 ZIP
+      const firstFrame = frameItems[0] || {};
+      const firstFrameUrl = firstFrame.jpg_url || firstFrame.avif_url
+        || firstFrame.jxl_url || firstFrame.url || "";
+      if (firstFrameUrl) {
+        paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, firstFrameUrl,
+                     true, "逐帧图集 · 第 1 帧");
+      }
+    } else {
+      // 其余非视频主产物（理论上不会走到）：保持源素材预览，不清空播放器
+      const sourcePreview = state.uploadedMedia?.preview_url || state.objectUrl || "";
+      if (sourcePreview) {
+        paintPreview(dom.resultVideoWrap, dom.resultVideo, dom.resultImage, sourcePreview,
+                     false, "源素材预览");
+      }
     }
 
     // 截帧区域文案
