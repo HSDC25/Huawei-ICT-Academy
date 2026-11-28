@@ -205,6 +205,7 @@ export async function runTranscode() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           plan: estPlan,
+          upload_id: state.uploadId,
           media: {
             duration_seconds: media.duration_seconds,
             width: media.width, height: media.height, fps: media.fps,

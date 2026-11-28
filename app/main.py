@@ -358,7 +358,10 @@ def _attach_download_tickets(result: dict) -> dict:
     artifacts = decorated.get("artifacts")
     if isinstance(artifacts, list) and artifacts:
         decorated["artifacts"] = [
-            {**item, "file_url": _ticket_url(item.get("obs_key", ""), item.get("filename") or "artifact")}
+            {
+                **{k: v for k, v in item.items() if k != "obs_key"},
+                "file_url": _ticket_url(item.get("obs_key", ""), item.get("filename") or "artifact"),
+            }
             if isinstance(item, dict) and item.get("obs_key")
             else item
             for item in artifacts
@@ -366,6 +369,10 @@ def _attach_download_tickets(result: dict) -> dict:
     zip_key = decorated.get("frames_zip_key") or ""
     if zip_key:
         decorated["frames_zip_file_url"] = _ticket_url(zip_key, "frames.zip", "application/zip")
+    # 红队 R-05：票据已经签好，内部 OBS 对象键就不必再回给浏览器。
+    # 存储层仍保留原值（这里返回的是浅拷贝），下载接口与自动删除计划不受影响。
+    for _internal in ("obs_output_key", "source_key", "frames_zip_key"):
+        decorated.pop(_internal, None)
     return decorated
 
 
@@ -1670,6 +1677,15 @@ async def estimate_transcode(payload: dict, request: Request) -> JSONResponse:
     media = dict(payload.get("media") or {})
     if not isinstance(plan, dict) or not isinstance(media, dict):
         raise HTTPException(status_code=400, detail="plan 与 media 必须是 JSON 对象。")
+    # 与 /api/transcode 一致：带 upload_id 时以服务端探测记录为准，
+    # 客户端伪造的 width/duration 不会再扭曲预估耗时。
+    _est_id = payload.get("upload_id")
+    if _est_id:
+        _est_record = _recall(upload_records, str(_est_id))
+        if _est_record:
+            for _k in ("duration_seconds", "width", "height", "size_mb", "fps"):
+                if _est_record.get(_k):
+                    media[_k] = _est_record[_k]
     from .transcode_service import estimate_plan_time
     # 红队 R-09：旧实现直接 float("abc") / int(inf*fps) 抛未捕获异常 → 500。
     try:

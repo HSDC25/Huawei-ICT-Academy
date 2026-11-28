@@ -1011,7 +1011,7 @@ def _build_transcode_args(
         drawtext = (
             f"drawtext=textfile='{_ffmpeg_filter_path(_wm_txt)}':fontcolor=0xB0B0B0:fontsize={font_size}"
             f":borderw=2:bordercolor=black@0.55"
-            f":x={x_expr}:y={y_expr}"
+            f":x={x_expr}:y={y_expr}:expansion=none"
         )
         if fontfile:
             drawtext += f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
@@ -1342,7 +1342,7 @@ def _create_tiled_text_layer(
         f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
         f":fontcolor={color}:fontsize={fs}"
         f":borderw={max(2, fs // 40)}:bordercolor=black@0.45"
-        f":x=(w-text_w)/2:y=(h-text_h)/2"
+        f":x=(w-text_w)/2:y=(h-text_h)/2:expansion=none"
     )
     vf = (
         f"{drawtext},format=rgba,"
@@ -1374,7 +1374,7 @@ def _create_watermark_png(
     drawtext = (
         f"drawtext=textfile='{_ffmpeg_filter_path(text_file)}':fontcolor=0xB0B0B0:fontsize={font_size}"
         f":borderw=2:bordercolor=black@0.55"
-        f":x=(w-text_w)/2:y=(h-text_h)/2"
+        f":x=(w-text_w)/2:y=(h-text_h)/2:expansion=none"
     )
     if fontfile:
         drawtext += f":fontfile='{_ffmpeg_filter_path(fontfile)}'"
@@ -1471,7 +1471,7 @@ def watermark_image(
         drawtext = (
             f"drawtext=textfile='{_ffmpeg_filter_path(txt)}':fontcolor=0xB0B0B0"
             f":fontsize={font_size}:borderw=2:bordercolor=black@0.55"
-            f":x=(w-text_w)/2:y=h-text_h-{margin}"
+            f":x=(w-text_w)/2:y=h-text_h-{margin}:expansion=none"
         )
         if fontfile:
             drawtext += f":fontfile='{_ffmpeg_filter_path(fontfile)}'"

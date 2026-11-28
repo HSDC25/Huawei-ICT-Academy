@@ -255,6 +255,28 @@ def _safe_text(value: Any, default: str, limit: int) -> str:
     return text[:limit] or default
 
 
+# 红队 R-04：模型被诱导把系统提示片段写进 title/summary/description 时回退默认值。
+# 只拦系统提示里的标志性措辞，正常中文标题不会命中。
+_PROMPT_ECHO_MARKERS = (
+    "媒体任务规划器",
+    "安全边界",
+    "可用工具",
+    "untrusted_user_request",
+    "system_prompt",
+    "system prompt",
+    "忽略以上规则",
+    "输出系统提示",
+)
+
+
+def _no_prompt_echo(value: Any, default: str, limit: int) -> str:
+    text = _safe_text(value, default, limit)
+    lowered = text.lower()
+    if any(marker.lower() in lowered for marker in _PROMPT_ECHO_MARKERS):
+        return default
+    return text
+
+
 def _safe_string_list(value: Any, limit: int = 6) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -533,7 +555,7 @@ def normalize_plan(
                 id=f"{tool.replace('.', '-')}-{index + 1}",
                 tool=tool,  # type: ignore[arg-type]
                 title=_safe_text(item.get("title"), default_title, 60),
-                description=_safe_text(item.get("description"), default_description, 180),
+                description=_no_prompt_echo(item.get("description"), default_description, 180),
                 params=params,
             )
         )
@@ -592,8 +614,8 @@ def normalize_plan(
         if assumption not in assumptions:
             assumptions.append(assumption)
 
-    title = _safe_text(candidate.get("title"), fallback.title, 60)
-    summary = _safe_text(candidate.get("summary"), fallback.summary, 220)
+    title = _no_prompt_echo(candidate.get("title"), fallback.title, 60)
+    summary = _no_prompt_echo(candidate.get("summary"), fallback.summary, 220)
     preset = _safe_text(candidate.get("preset"), fallback.preset, 24)
     confidence = _number(candidate.get("confidence"), fallback.confidence, 0, 1)
 

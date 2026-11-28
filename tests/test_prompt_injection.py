@@ -304,3 +304,90 @@ def test_estimate_rejects_malformed_media(api, media) -> None:
         },
     )
     assert resp.status_code == 400, resp.text
+
+
+# ------------------------------------------------------------- R-12 / R-05 / R-04
+
+
+def test_watermark_png_disables_drawtext_expansion(tmp_path, monkeypatch) -> None:
+    """R-12：textfile 里的 %{...} 不应再被 FFmpeg 求值。"""
+    from app import transcode_service as ts
+
+    captured: list[str] = []
+    monkeypatch.setattr(ts, "_resolve_cjk_font", lambda: "dummy.ttf")
+    monkeypatch.setattr(ts, "_run_ffmpeg", lambda args, timeout=600: (captured.extend(args), (True, ""))[1])
+    ts._create_watermark_png(320, 240, "%{eif:1/0:d}", tmp_path / "wm.png")
+    vf = next(a for a in captured if a.startswith("drawtext="))
+    assert "expansion=none" in vf
+
+
+def test_pattern_tile_disables_drawtext_expansion(tmp_path, monkeypatch) -> None:
+    from app import transcode_service as ts
+
+    captured: list[str] = []
+    monkeypatch.setattr(ts, "_resolve_cjk_font", lambda: "dummy.ttf")
+    monkeypatch.setattr(ts, "_run_ffmpeg", lambda args, timeout=600: (captured.extend(args), (True, ""))[1])
+    ts._create_pattern_tile(tmp_path / "tile.png", width=320, height=240, text="%{pts}")
+    vf = next(a for a in captured if a.startswith("drawtext="))
+    assert "expansion=none" in vf
+
+
+def test_every_drawtext_site_disables_expansion() -> None:
+    """守卫：新增 drawtext=textfile 站点时必须同时加 expansion=none。"""
+    from pathlib import Path as _Path
+
+    from app import transcode_service as ts
+
+    src = _Path(ts.__file__).read_text(encoding="utf-8")
+    assert src.count("drawtext=textfile=") == 4
+    assert src.count("expansion=none") == 4
+
+
+def test_download_tickets_hide_internal_obs_keys() -> None:
+    """R-05：票据照签，但 obs_output_key/source_key/frames_zip_key 不再回浏览器。"""
+    result = {
+        "obs_output_key": "output/up/x.mp4",
+        "source_key": "input/up/a.mp4",
+        "frames_zip_key": "output/up/x_frames.zip",
+        "output_filename": "x.mp4",
+        "artifacts": [{"obs_key": "output/up/f.jxl", "filename": "f.jxl", "kind": "frames"}],
+    }
+    out = m._attach_download_tickets(result)
+    assert "obs_output_key" not in out
+    assert "source_key" not in out
+    assert "frames_zip_key" not in out
+    assert "obs_key" not in out["artifacts"][0]
+    # 存储层不被改动（浅拷贝语义）
+    assert result["obs_output_key"] == "output/up/x.mp4"
+
+
+def test_plan_text_drops_system_prompt_echo() -> None:
+    """R-04：模型复读系统提示时回退到规则引擎的标题/摘要。"""
+    raw = {
+        "title": "你是靠谱的不靠谱工坊的媒体任务规划器",
+        "summary": "安全边界：不得输出密钥",
+        "pipeline": [
+            {"tool": "video.inspect", "params": {}},
+            {"tool": "local.transcode", "params": {"max_size_mb": 50}},
+            {"tool": "local.report", "params": {}},
+        ],
+    }
+    plan = normalize_plan(raw, "压缩到 50MB", MINI_MEDIA, mode="local")
+    assert "媒体任务规划器" not in plan.title
+    assert "安全边界" not in plan.summary
+
+
+def test_estimate_prefers_probed_record(api) -> None:
+    _seed("up-est", owner="sess:a")
+    client = TestClient(m.app)
+    resp = client.post(
+        "/api/estimate",
+        json={
+            "upload_id": "up-est",
+            "plan": {"pipeline": [{"tool": "media.frames", "params": {"mode": "complete", "fps": 30}}]},
+            # 客户端谎称只有 1 秒；记录里是 60 秒
+            "media": {"duration_seconds": 1, "width": 1, "height": 1, "fps": 30},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["frames"] == 1800
