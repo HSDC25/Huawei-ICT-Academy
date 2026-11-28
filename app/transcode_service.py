@@ -923,17 +923,21 @@ def _build_transcode_args(
     preserve_hdr=True 且源是 HDR 时：不做任何 tonemap/scale/format 转换，
     用 libx265 + yuv420p10le + 源色彩标签，保 HDR 原样。否则走 SDR 路径。
 
-    container 决定输出容器（mp4/mkv/mov）。注意 mp4 专属的两个参数必须在
-    非 mp4 时摘掉，否则 ffmpeg 直接报错：
-      - `-tag:v hvc1`   只对 mp4 有意义（mkv 不认）
-      - `-movflags`     是 mov/mp4 复用器的私有选项（matroska 不认）
+    container 决定输出容器（mp4/mkv/mov）。`-tag:v hvc1` 与 `-movflags` 是
+    mov/mp4 这一族复用器的选项（mov 也认），只有 matroska 两个都不认，必须摘掉：
+      - `-tag:v hvc1`   QuickTime/Safari 靠它认 HEVC，缺了 HDR 会黑屏
+      - `-movflags`     faststart，让网页能边下边播
     """
     cm = color_meta or {}
     prim = cm.get("color_primaries") or "bt709"
     trc = cm.get("color_transfer") or "bt709"
     matrix = cm.get("color_space") or "bt709"
     preserve = bool(preserve_hdr and is_hdr)
-    _is_mp4 = str(container or "mp4").lower() == "mp4"
+    # `-movflags` 与 `-tag:v hvc1` 由 mov/mp4 共用的复用器（movenc）提供，
+    # **mov 也支持**，只有 matroska 两个都不认。hvc1 对 HDR 尤其关键：
+    # QuickTime / Safari 靠这个 tag 认 HEVC，缺了会直接拒播或黑屏。
+    # （2026-11-28 修正：上一版写成 container == "mp4"，把 mov 也误伤了。）
+    _is_mov_family = str(container or "mp4").lower() in ("mp4", "mov")
 
     # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
     scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
@@ -1051,9 +1055,9 @@ def _build_transcode_args(
             "-c:a", "copy",
             "-fps_mode", "passthrough",
         ])
-        if _is_mp4:
+        if _is_mov_family:
             # hvc1 让 QuickTime/Safari 认 HDR；faststart 让网页边下边播。
-            # 换到 mkv/mov 时这两项必须摘掉，否则复用器直接报未知选项。
+            # 换到 mkv 时这两项必须摘掉，否则复用器直接报未知选项。
             args.extend(["-tag:v", "hvc1", "-movflags", "+faststart"])
         if not high_quality:
             target_kbps = (target_mb * 8 * 1024) / duration
@@ -1079,7 +1083,7 @@ def _build_transcode_args(
             "-c:a", "copy",
             "-fps_mode", "passthrough",
         ])
-        if _is_mp4:
+        if _is_mov_family:
             args.extend(["-movflags", "+faststart"])
         if not high_quality:
             source_kbps = (source_size_mb * 8 * 1024) / duration if duration > 0 else 0

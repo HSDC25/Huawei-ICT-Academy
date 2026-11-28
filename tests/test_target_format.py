@@ -101,13 +101,23 @@ def test_mp4_keeps_faststart() -> None:
     assert "+faststart" in _args("mp4")
 
 
-@pytest.mark.parametrize("container", ["mkv", "mov", "MKV"])
-def test_non_mp4_drops_movflags(container: str) -> None:
-    """mkv 复用器不认 -movflags；带上就是 "Option not found"。"""
+@pytest.mark.parametrize("container", ["mov", "MOV"])
+def test_mov_keeps_faststart(container: str) -> None:
+    """mov 与 mp4 共用 movenc 复用器，movflags 是合法的。
+
+    上一版把它和 mkv 一起摘掉，差点让 .mov 产物丢了 faststart 与 hvc1 标签。
+    """
+    assert "+faststart" in _args(container)
+
+
+@pytest.mark.parametrize("container", ["mkv", "MKV"])
+def test_mkv_drops_movflags(container: str) -> None:
+    """matroska 复用器不认 -movflags；带上就是 "Option not found"。"""
     assert "+faststart" not in _args(container)
 
 
-def test_hdr_hvc1_tag_only_for_mp4() -> None:
+def test_hdr_hvc1_tag_mov_family_only() -> None:
+    """hvc1 是 QuickTime/Safari 认 HEVC 的唯一依据，mp4/mov 必须有，mkv 必须没有。"""
     from app.transcode_service import _build_transcode_args
 
     common = dict(
@@ -116,11 +126,13 @@ def test_hdr_hvc1_tag_only_for_mp4() -> None:
         preserve_hdr=True,
     )
     mp4 = _build_transcode_args(output_path=Path("o.mp4"), container="mp4", **common)
+    mov = _build_transcode_args(output_path=Path("o.mov"), container="mov", **common)
     mkv = _build_transcode_args(output_path=Path("o.mkv"), container="mkv", **common)
-    assert "hvc1" in mp4
+    assert "hvc1" in mp4 and "hvc1" in mov
     assert "hvc1" not in mkv
-    # 两条路都必须是 10bit HEVC，别为了换容器把 HDR 丢了
-    assert "libx265" in mkv and "yuv420p10le" in mkv
+    # 三种容器都必须是 10bit HEVC，别为了换容器把 HDR 丢了
+    for args in (mp4, mov, mkv):
+        assert "libx265" in args and "yuv420p10le" in args
 
 
 # ── remux 判定 ────────────────────────────────────────────────────────────
