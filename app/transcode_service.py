@@ -148,6 +148,26 @@ def clip_video(
             "bytes": out.stat().st_size}
 
 
+# JPEG 等不支持透明通道的目标：透明像素必须显式合成到白底。
+# 直接转 rgb24/yuvj444p 会丢弃 alpha，透明区域常是 RGB(0,0,0)，留下黑底与暗边，
+# 用户看到的就是"图片被压坏了"（2026-11-28 反馈）。split+drawbox+overlay 在单链路内完成合成。
+_FLATTEN_ON_WHITE = (
+    "split=2[bg][fg];"
+    "[bg]drawbox=x=0:y=0:w=iw:h=ih:color=white@1:t=fill[wb];"
+    "[wb][fg]overlay=format=auto,format=rgb24"
+)
+
+
+def _image_has_alpha(path: Path) -> bool:
+    """源图是否带 alpha（rgba / yuva / gbrap / ya 系列）。"""
+    meta = _run_ffprobe(path)
+    for stream in meta.get("streams") or []:
+        if stream.get("codec_type") == "video":
+            pix = str(stream.get("pix_fmt") or "").lower()
+            return pix.startswith(("rgba", "yuva", "gbrap", "ya")) or pix in {"argb", "abgr"}
+    return False
+
+
 def resize_image(
     src: Path,
     out: Path,
@@ -179,10 +199,15 @@ def resize_image(
     else:
         return {"error": "未指定缩放尺寸（width/height/max_length/percent）。"}
 
-    args = ["-i", str(src), "-vf", vf]
     ext = out.suffix.lower()
     if fmt:
         ext = "." + fmt.lstrip(".")
+    warnings: list[str] = []
+    if ext in (".jpg", ".jpeg"):
+        vf = f"{vf},{_FLATTEN_ON_WHITE}"
+        if _image_has_alpha(src):
+            warnings.append("JPEG 不支持透明通道：透明区域已合成到白色背景；需要保留透明请选 PNG 或 WebP。")
+    args = ["-i", str(src), "-vf", vf]
     codec_args = {
         ".png": ["-c:v", "png"],
         ".jpg": ["-c:v", "mjpeg", "-q:v", "2"],
@@ -195,12 +220,15 @@ def resize_image(
         return {"error": f"缩放失败: {msg[-200:]}"}
 
     info = probe_metadata(out)
-    return {
+    payload = {
         "width": info.get("width"),
         "height": info.get("height"),
         "pix_fmt": info.get("pix_fmt"),
         "bytes": out.stat().st_size,
     }
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 def _run_ffmpeg_progress(
@@ -1436,6 +1464,11 @@ def watermark_image(
 
     args = ["-i", str(src)]
     vf = ""
+    graph = ""
+    warnings: list[str] = []
+    is_jpeg = ext in (".jpg", ".jpeg")
+    if is_jpeg and _image_has_alpha(src):
+        warnings.append("JPEG 不支持透明通道：透明区域已合成到白色背景；需要保留透明请选 PNG 或 WebP。")
     if watermark_path is not None and watermark_path.exists():
         if wm_style == "tiled":
             # 同上：tile 是不透明遮罩，强度只在这里乘一次。
@@ -1458,7 +1491,7 @@ def watermark_image(
                 f"[1:v]format={work_fmt}[wm];"
                 f"[base][wm]overlay={x}:{y}:format=auto[v]"
             )
-        args += ["-i", str(watermark_path), "-filter_complex", graph, "-map", "[v]"]
+        args += ["-i", str(watermark_path)]
     elif text and wm_style not in INVISIBLE_STYLES:
         # 没有 PNG 素材（例如滚动文字样式落在静图上）：滚动对单图无意义，落成静态文字。
         # 隐形两档在上面已提前 return，这里再排一次是防回归：万一将来有人挪走那段
@@ -1483,14 +1516,27 @@ def watermark_image(
         ".jpeg": ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p"],
         ".webp": ["-c:v", "libwebp", "-quality", "92", "-pix_fmt", "yuva420p"],
     }.get(ext, ["-c:v", "png", "-pix_fmt", "rgba64be" if deep else "rgba"])
-    if vf:
+    if is_jpeg:
+        # 透明像素合成到白底；没有水印/文字时也要走这条链
+        if graph:
+            graph = f"{graph};[v]{_FLATTEN_ON_WHITE}[vflat]"
+        elif vf:
+            vf = f"{vf},{_FLATTEN_ON_WHITE}"
+        else:
+            vf = _FLATTEN_ON_WHITE
+    if graph:
+        args += ["-filter_complex", graph, "-map", "[vflat]" if is_jpeg else "[v]"]
+    elif vf:
         args += ["-vf", vf]
     args += ["-frames:v", "1", *codec_args, "-y", str(out)]
 
     ok, msg = _run_ffmpeg(args, timeout=180)
     if not ok or not out.exists():
         return {"error": f"图片水印处理失败: {msg[-300:]}"}
-    return {"ok": True, "bytes": out.stat().st_size}
+    payload: dict[str, Any] = {"ok": True, "bytes": out.stat().st_size}
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 def _extract_thumbnails(
@@ -2284,6 +2330,8 @@ def _run_media_ops(
                               percent=rpct, fmt=rfmt)
             if "error" in ri:
                 raise _MediaOpFailed(ri["error"])
+            if ri.get("warnings"):
+                result["warnings"] = result.get("warnings", []) + list(ri["warnings"])
             media_artifact = "resize"
             op_outputs.append(("resize", output_path, output_filename))
         if audio_step:
@@ -2835,12 +2883,6 @@ def transcode(
             out_ext = _img_target or (src_ext if src_ext in STILL_IMAGE_EXTS else "png")
             if _img_target and _img_target != src_ext:
                 _log.info(f"[Transcode] image format convert: {src_ext} -> {_img_target}")
-                if _img_target == "jpg":
-                    # 对齐 App 的提示口径：JPEG 没有透明通道，带 alpha 的源会变黑底
-                    result["warnings"] = result.get("warnings", []) + [
-                        "JPEG 不支持透明通道，若源图含透明区域会变为不透明底色；"
-                        "需要保留透明请选 PNG 或 WebP。"
-                    ]
             output_path = tmp / "output" / f"{stem}.{out_ext}"
             output_path.parent.mkdir(parents=True, exist_ok=True)
             steps_to_apply = [s for s in (watermark_steps or [watermark_step]) if s]

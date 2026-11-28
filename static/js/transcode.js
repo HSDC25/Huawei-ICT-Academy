@@ -623,6 +623,12 @@ export async function runTranscode() {
     dom.localEngineCopy.textContent = `服务端 FFmpeg · DONE · ${formatSize(outputMb)} MB`;
     dom.localEngineMeter.style.width = "100%";
     completed = true;
+    // 结果级警告（例如 PNG→JPG 透明区域合成白底）必须让用户看得到
+    const resultWarnings = Array.isArray(result.warnings) ? result.warnings : [];
+    if (resultWarnings.length) {
+      dom.transcodeNote.textContent += ` 提示：${resultWarnings.join(" ")}`;
+      toast(resultWarnings[0]);
+    }
     toast(`服务端${opMeta.verb}完成：${formatSize(outputMb)} MB，已存入 OBS。`);
   } catch (error) {
     console.error("server transcode failed", error);
