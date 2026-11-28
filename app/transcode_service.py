@@ -2046,6 +2046,371 @@ def _can_remux_container(
     return True
 
 
+class _MediaOpFailed(Exception):
+    """媒体操作失败：由 transcode() 转成原有的 failed result。"""
+
+
+def _run_media_ops(
+    *,
+    gif_step: dict[str, Any] | None,
+    frames_step: dict[str, Any] | None,
+    resize_step: dict[str, Any] | None,
+    audio_step: dict[str, Any] | None,
+    source_path: Path,
+    duration: float,
+    meta: dict[str, Any],
+    is_hdr: bool,
+    width: int,
+    height: int,
+    stem: str,
+    tmp: Path,
+    upload_id: str,
+    frames_ns: str,
+    quota_available: int | None,
+    deadline: float,
+    needs_video_encode: bool,
+    result: dict[str, Any],
+    frame_urls: list[str],
+    report,
+) -> tuple[
+    str | None,
+    Path | None,
+    str,
+    list[tuple[str, Path, str]],
+    int,
+    tuple[Path, str] | None,
+    Path | None,
+]:
+    """执行图片/动图与音频操作，并返回主产物及后续截帧所需状态。"""
+    media_artifact = None
+    artifact_path: Path | None = None
+    artifact_filename = ""
+    # R-07：每个媒体操作各自产出 (kind, path, filename)，不再共用一个 output_path。
+    op_outputs: list[tuple[str, Path, str]] = []
+    frames_total = 0
+    primary_output: tuple[Path, str] | None = None
+    frames_source: Path | None = None
+    if gif_step or frames_step or resize_step or audio_step:
+        # R-07：GIF / 逐帧 / 缩放 / 音频改为各自独立的 if，全部执行并分别登记产物。
+        out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
+        if gif_step:
+            gp = gif_step.get("params", {})
+            n = int(gp.get("frames", 12) or 12)
+            fps = float(gp.get("fps", 2) or 2)
+            ml = int(gp.get("max_length", 480) or 480)
+            gif_start = max(0.0, float(gp.get("start", 0) or 0))
+            # 连续截取 n/fps 秒（真动图）。旧实现按 i*duration/n 全片均匀抽样，
+            # 出来是幻灯片不是动图。
+            gif_vf = _shot_vf(meta, is_hdr, ml)
+            seq = out_dir / "gifseq"; seq.mkdir(parents=True, exist_ok=True)
+            # 红队 R-20：单帧 60s × 60 帧最坏 1 小时占用并发名额，给整段抽帧加 600s 总预算
+            gif_deadline = time.monotonic() + 600
+            for i in range(n):
+                remaining = gif_deadline - time.monotonic()
+                if remaining <= 1:
+                    result["warnings"] = result.get("warnings", []) + [
+                        f"GIF 抽帧超过 600 秒总预算，已截断到 {i} 帧。"
+                    ]
+                    break
+                t = min(max(0.0, duration - 0.05), gif_start + i / max(0.1, fps))
+                subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.3f}", "-i", str(source_path),
+                                "-frames:v", "1", "-vf", gif_vf,
+                                str(seq / f"{i:05d}.png")], capture_output=True,
+                               timeout=min(60, max(1, int(remaining))))
+            imgs = sorted(seq.glob("*.png"))
+            output_filename = f"{stem}.gif"
+            output_path = out_dir / output_filename
+            gi = build_gif(imgs, output_path, fps=fps, max_length=ml)
+            if "error" in gi:
+                raise _MediaOpFailed(gi["error"])
+            media_artifact = "gif"
+            op_outputs.append(("gif", output_path, output_filename))
+        if frames_step:
+            fp_ = frames_step.get("params", {})
+            frames_mode = str(fp_.get("mode", "count") or "count")
+            raw_cnt = fp_.get("count", 12)
+            cnt = int(raw_cnt) if raw_cnt else (0 if frames_mode == "complete" else 12)
+            fmt = str(fp_.get("fmt", "png") or "png")
+            want_hdr_frames = fmt in ("hdr", "avif", "jxl", "hdr10")
+            _q = str(fp_.get("quality", "high") or "high").strip().lower()
+            _tier = {"high": (1.0, 7), "balanced": (2.0, 4), "fast": (4.0, 2)}.get(_q, (1.0, 7))
+            _jxl_distance, _jxl_effort = _tier
+            seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
+            # 完整逐帧不设固定帧数上限：按当前磁盘/内存预算折算可导出帧数。
+            # 4K120fps 只要资源够就全量导出；不够时按预算截断并说明真实原因。
+            frame_cap, cap_reason = 0, ""
+            if frames_mode == "complete":
+                total_frames = int(meta.get("total_frames") or 0)
+                if not total_frames:
+                    fps_est = float(meta.get("fps") or 30.0)
+                    total_frames = int(duration * fps_est)
+                src_w = max(1, int(width or 1920))
+                out_w = min(1920, src_w)
+                out_h = max(1, int(round((height or 1080) * out_w / src_w)))
+                # 估算必须按「实际会产出的格式」算，不能照抄用户要求的 fmt：
+                # complete 模式的 SDR 分支固定输出 JPEG（见 _extract_thumbnails 末尾），
+                # 若仍按 fmt=png 估算（7.91 MB/帧 vs 实际 0.18 MB/帧，高估 40 倍），
+                # 明明能全导的片子会被预算截断成几百帧（1075 帧只给了 809 帧）。
+                estimate_fmt = "jxl" if want_hdr_frames else "jpg"
+                frame_cap, cap_reason = _plan_frame_cap(
+                    total_frames, out_w, out_h, estimate_fmt,
+                    out_dir, max_bytes=quota_available)
+                result["frame_budget"] = cap_reason
+                _log.info(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
+            if source_path.suffix.lower() == ".gif":
+                # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
+                ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
+                fr = extract_gif_frames(source_path, seq2, fmt=ext)
+                if "error" in fr:
+                    raise _MediaOpFailed(fr["error"])
+                frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
+            elif want_hdr_frames:
+                # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径；
+                # count 模式产 10-bit AVIF+JXL，批量模式只产 10-bit JXL + SDR JPG
+                _log.info(f"[Frames] HDR mode: fmt={fmt} count={cnt} mode={frames_mode} src_hdr={is_hdr}")
+                frames_out = _extract_thumbnails(
+                    source_path, seq2, count=max(1, cnt), duration=duration,
+                    is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
+                    mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort, deadline=deadline)
+                frame_files = frames_out if isinstance(frames_out, list) else []
+            else:
+                if frames_mode == "complete":
+                    # 完整模式：用 _extract_thumbnails 的 complete 路径
+                    # want_hdr 必须跟随 fmt（旧代码写死 False，导致"HDR 逐帧"永远只出 SDR）
+                    _log.info(f"[Frames] complete mode: every frame, HDR={want_hdr_frames}")
+                    frames_out = _extract_thumbnails(
+                        source_path, seq2, count=0, duration=duration,
+                        is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
+                        color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort, deadline=deadline)
+                    frame_files = frames_out if isinstance(frames_out, list) else []
+                else:
+                    ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
+                    frame_vf = _shot_vf(meta, is_hdr, 1920)
+                    for i in range(cnt):
+                        t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
+                        subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
+                                        "-frames:v", "1", "-vf", frame_vf,
+                                        str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
+                    frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
+            # 完整模式的截断必须显式告知，避免用户误以为拿到了全片每一帧
+            frames_total = len({f.stem for f in frame_files})
+            if is_hdr and want_hdr_frames and frame_files and not any(
+                    f.suffix.lower() == ".jxl" for f in frame_files):
+                # JXL 缺失时按实际产物如实告知：count 模式有 AVIF 兜底，
+                # 批量模式已停掉 AVIF，只剩 tone map 后的 SDR JPEG。
+                if any(f.suffix.lower() == ".avif" for f in frame_files):
+                    warn = "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧已改用 10-bit AVIF 输出。"
+                else:
+                    warn = "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧仅提供 tone map 后的 SDR JPEG。"
+                result["warnings"] = result.get("warnings", []) + [warn]
+            if frames_mode == "complete" and frame_cap and total_frames > frame_cap \
+                    and frames_total >= frame_cap:
+                result["frames_capped"] = True
+                result["warnings"] = result.get("warnings", []) + [
+                    f"完整逐帧受资源预算限制（{cap_reason}），本次导出 {frames_total} 帧。"
+                ]
+            # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
+            if not frame_files:
+                raise _MediaOpFailed("逐帧抽取没有产出任何图片（源文件损坏或色彩标记异常）")
+            import zipfile as _zf
+            output_filename = f"{stem}_frames.zip"
+            output_path = out_dir / output_filename
+            # 完整逐帧(HDR)图集：ZIP 只打包 JXL 主格式，JPG 仅作浏览器预览
+            # （前 FRAME_PREVIEW_LIMIT 帧单独上传），不再混入 ZIP，保持图集纯净。
+            _has_jxl = any(f.suffix.lower() == ".jxl" for f in frame_files)
+            _pack_files = ([f for f in frame_files if f.suffix.lower() == ".jxl"]
+                           if _has_jxl else frame_files)
+            with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
+                for f in _pack_files:
+                    z.write(f, f.name)
+
+            # 预览帧：只上传前 FRAME_PREVIEW_LIMIT 帧（同帧号的全部格式一起），其余在 ZIP 里。
+            # 旧版逐帧流水线完全不上传单帧，页面才会出现"已展示 —"。
+            ordered_stems = list(dict.fromkeys(f.stem for f in frame_files))
+            preview_set = set(ordered_stems[:FRAME_PREVIEW_LIMIT])
+            pair_map: dict[str, dict] = {}
+            for f in frame_files:
+                if f.stem not in preview_set:
+                    continue
+                frame_key = obs_key(upload_id, f.name, frames_ns)
+                if not upload_to_obs(f, frame_key, bucket=settings.obs_bucket_done):
+                    continue
+                url = sign_url_autodelete(
+                    frame_key, settings.signed_url_ttl_seconds,
+                    bucket=settings.obs_bucket_done)
+                if not url:
+                    continue
+                frame_urls.append(url)
+                entry = pair_map.setdefault(f.stem, {"name": f.stem})
+                ext = f.suffix.lstrip(".")
+                entry[f"{ext}_url"] = url
+                entry[f"{ext}_name"] = f.name
+            result["frames"].extend(pair_map[k] for k in sorted(pair_map))
+            media_artifact = "frames"
+            op_outputs.append(("frames", output_path, output_filename))
+        if resize_step:  # resize
+            rp = resize_step.get("params", {})
+            rw = int(rp.get("width", 0) or 0)
+            rml = int(rp.get("max_length", 0) or 0)
+            rpct = int(rp.get("percent", 0) or 0)
+            if not (rw or rml or rpct):
+                rw = 640
+            rfmt = str(rp.get("fmt", "png") or "png")
+            want_hdr_resize = rfmt in ("hdr", "avif", "jxl", "hdr10")
+            if want_hdr_resize:
+                # HDR 缩放：走 _extract_thumbnails 取 HDR 首帧，再缩放
+                seq_r = out_dir / "resize_src"; seq_r.mkdir(parents=True, exist_ok=True)
+                fr_result = _extract_thumbnails(
+                    source_path, seq_r, count=1, duration=duration,
+                    is_hdr=is_hdr, want_hdr=True, max_length=0, color_meta=meta,
+                    mode="count", deadline=deadline)
+                if "error" in fr_result:
+                    raise _MediaOpFailed(fr_result["error"])
+                # 找到产出的 HDR 文件作为缩放源
+                hdr_src = sorted(list(seq_r.glob("*.avif")) + list(seq_r.glob("*.jxl")) + list(seq_r.glob("*.jpg")))
+                if not hdr_src:
+                    raise _MediaOpFailed("HDR 首帧提取失败")
+                frame = hdr_src[0]
+                rfmt = frame.suffix.lstrip(".")
+            else:
+                frame = out_dir / f"source.{rfmt}"
+                # HDR 源先把首帧 tone map 到 SDR 再缩放，否则得到一张发闷的图
+                subprocess.run([settings.ffmpeg_path, "-y", "-ss", "0", "-i", str(source_path),
+                                "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 0), str(frame)],
+                               capture_output=True, timeout=60)
+            output_filename = f"{stem}_scaled.{rfmt}"
+            output_path = out_dir / output_filename
+            ri = resize_image(frame, output_path, width=rw, max_length=rml,
+                              percent=rpct, fmt=rfmt)
+            if "error" in ri:
+                raise _MediaOpFailed(ri["error"])
+            media_artifact = "resize"
+            op_outputs.append(("resize", output_path, output_filename))
+        if audio_step:
+            ap = audio_step.get("params", {})
+            afmt = str(ap.get("format", "mp3") or "mp3").lower()
+            if afmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
+                afmt = "mp3"
+            abit = str(ap.get("bitrate", "192k") or "192k")
+            _acodec = {"mp3": "libmp3lame", "aac": "aac", "m4a": "aac",
+                       "wav": "pcm_s16le", "flac": "flac", "ogg": "libvorbis"}[afmt]
+            aext = "m4a" if afmt == "m4a" else afmt
+            output_filename = f"{stem}.{aext}"
+            output_path = out_dir / output_filename
+            _aargs = ["-i", str(source_path), "-vn", "-c:a", _acodec]
+            if afmt not in ("wav", "flac"):
+                _aargs += ["-b:a", abit]
+            _aargs += ["-y", str(output_path)]
+            _aok, _aerr = _run_ffmpeg(_aargs, timeout=600)
+            if not _aok or not output_path.exists():
+                raise _MediaOpFailed(f"音频提取失败（源视频可能没有音轨）：{str(_aerr)[:150]}")
+            media_artifact = "audio"
+            op_outputs.append(("audio", output_path, output_filename))
+        if op_outputs:
+            # 第一个操作仍是主产物（保持旧字段与前端语义），其余操作各自有产物。
+            media_artifact, artifact_path, artifact_filename = op_outputs[0]
+            if not needs_video_encode:
+                output_path, output_filename = op_outputs[0][1], op_outputs[0][2]
+                primary_output = (output_path, output_filename)
+        frames_source = source_path
+        result["media_artifact"] = media_artifact
+        report(70, f"{media_artifact} 生成完成")
+    return (
+        media_artifact,
+        artifact_path,
+        artifact_filename,
+        op_outputs,
+        frames_total,
+        primary_output,
+        frames_source,
+    )
+
+
+def _write_report_and_bundle(
+    *,
+    stem: str,
+    tmp: Path,
+    upload_id: str,
+    out_ns: str,
+    bundle_step: dict[str, Any] | None,
+    result: dict[str, Any],
+    output_path: Path,
+    output_filename: str,
+    variant_files: list[tuple[Path, str, dict[str, Any]]],
+    op_outputs: list[tuple[str, Path, str]],
+    highlight_files: list[tuple[Path, dict]],
+    report,
+    register_artifact,
+) -> None:
+    """生成脱敏报告，按需打包并登记报告与 bundle 产物。"""
+    report_filename = f"{stem}_report.json"
+    report_path = tmp / "output" / report_filename
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_payload = _report_payload(result)
+    report_payload.setdefault("artifacts", []).append({
+        "kind": "report",
+        "filename": report_filename,
+        "size_mb": None,
+        "obs_key": obs_key(upload_id, report_filename, out_ns),
+    })
+
+    # 5c. 打包：把主产物与报告压成一个 zip，用户只需下载一个文件
+    bundle_zip_name = ""
+    bundle_zip_path: Path | None = None
+    want: set[str] = set()
+    if bundle_step:
+        bundle_params = bundle_step.get("params", {}) or {}
+        want = set(bundle_params.get("include") or ["output", "report"])
+        # 与主产物同名（只是扩展名不同）：图片 + 报告都在这一个包里。
+        # 包名统一跟主产物同名（中文标题 + 时间戳）。计划里的 filename 来自 LLM，
+        # 经常是源文件名派生（`BEADS_PLAIN_watermarked.zip`），与「中文名 + 时间戳」
+        # 的产物口径冲突 —— 用户看到下载目录里一半中文一半英文。
+        bundle_zip_name = f"{stem}.zip"
+        bundle_zip_path = tmp / "output" / bundle_zip_name
+        report_payload["bundle"] = {"filename": bundle_zip_name}
+        # 报告里也要列这个 zip：旧实现只写 bundle.filename，artifacts 里没有
+        # bundle 项 —— 用户拿到压缩包再翻报告，会以为"报告说打了包但没有"。
+        # 顺序上这里必须赶在 report_path.write_text() 之前（zip 里装的是这份报告）。
+        report_payload.setdefault("artifacts", []).append({
+            "kind": "bundle",
+            "filename": bundle_zip_name,
+            "size_mb": None,
+            "obs_key": "",
+        })
+    report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if bundle_zip_path is not None:
+        try:
+            with zipfile.ZipFile(bundle_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                if "output" in want:
+                    if output_path.exists():
+                        zf.write(output_path, output_filename)
+                    # 多变体：每份水印图都要进包，用户下的是"6 张图 + 报告"
+                    for vpath, vname, _vm in variant_files:
+                        if vpath.exists() and vpath != output_path:
+                            zf.write(vpath, vname)
+                    for _kind, _path, _name in op_outputs:
+                        if _path.exists() and _path != output_path:
+                            zf.write(_path, _name)
+                    for seg_path, _seg in highlight_files:
+                        if seg_path.exists():
+                            zf.write(seg_path, seg_path.name)
+                if "report" in want and report_path.exists():
+                    zf.write(report_path, report_filename)
+            register_artifact("bundle", bundle_zip_path, bundle_zip_name)
+            last = result["artifacts"][-1] if result["artifacts"] else {}
+            if last.get("kind") == "bundle":
+                result["bundle_url"] = last.get("download_url", "")
+                result["bundle_key"] = last.get("obs_key", "")
+                result["bundle_filename"] = bundle_zip_name
+                result["bundle_size_mb"] = last.get("size_mb")
+            report(95, "打包完成")
+        except Exception as _be:  # noqa: BLE001
+            result["warnings"] = result.get("warnings", []) + [f"打包失败：{_be}"]
+
+    register_artifact("report", report_path, report_filename)
+
+
 def transcode(
     upload_id: str,
     filename: str,
@@ -2398,244 +2763,49 @@ def transcode(
                 ]
         # 图片/动图生成（视频源 → GIF / 逐帧 ZIP / 首帧缩放图）
         # 与转码/水印不再互斥：产物各自独立，统一进入 result["artifacts"]。
-        media_artifact = None
-        artifact_path: Path | None = None
-        artifact_filename = ""
-        # R-07：每个媒体操作各自产出 (kind, path, filename)，不再共用一个 output_path。
-        op_outputs: list[tuple[str, Path, str]] = []
-        frames_total = 0
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
         frame_urls: list[str] = []
         if _expired():
             return _timeout("媒体操作前")
-        if gif_step or frames_step or resize_step or audio_step:
-            # R-07：GIF / 逐帧 / 缩放 / 音频改为各自独立的 if，全部执行并分别登记产物。
-            out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
-            if gif_step:
-                gp = gif_step.get("params", {})
-                n = int(gp.get("frames", 12) or 12)
-                fps = float(gp.get("fps", 2) or 2)
-                ml = int(gp.get("max_length", 480) or 480)
-                gif_start = max(0.0, float(gp.get("start", 0) or 0))
-                # 连续截取 n/fps 秒（真动图）。旧实现按 i*duration/n 全片均匀抽样，
-                # 出来是幻灯片不是动图。
-                gif_vf = _shot_vf(meta, is_hdr, ml)
-                seq = out_dir / "gifseq"; seq.mkdir(parents=True, exist_ok=True)
-                # 红队 R-20：单帧 60s × 60 帧最坏 1 小时占用并发名额，给整段抽帧加 600s 总预算
-                gif_deadline = time.monotonic() + 600
-                for i in range(n):
-                    remaining = gif_deadline - time.monotonic()
-                    if remaining <= 1:
-                        result["warnings"] = result.get("warnings", []) + [
-                            f"GIF 抽帧超过 600 秒总预算，已截断到 {i} 帧。"
-                        ]
-                        break
-                    t = min(max(0.0, duration - 0.05), gif_start + i / max(0.1, fps))
-                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.3f}", "-i", str(source_path),
-                                    "-frames:v", "1", "-vf", gif_vf,
-                                    str(seq / f"{i:05d}.png")], capture_output=True,
-                                   timeout=min(60, max(1, int(remaining))))
-                imgs = sorted(seq.glob("*.png"))
-                output_filename = f"{stem}.gif"
-                output_path = out_dir / output_filename
-                gi = build_gif(imgs, output_path, fps=fps, max_length=ml)
-                if "error" in gi:
-                    result["status"] = "failed"; result["error"] = gi["error"]; return result
-                media_artifact = "gif"
-                op_outputs.append(("gif", output_path, output_filename))
-            if frames_step:
-                fp_ = frames_step.get("params", {})
-                frames_mode = str(fp_.get("mode", "count") or "count")
-                raw_cnt = fp_.get("count", 12)
-                cnt = int(raw_cnt) if raw_cnt else (0 if frames_mode == "complete" else 12)
-                fmt = str(fp_.get("fmt", "png") or "png")
-                want_hdr_frames = fmt in ("hdr", "avif", "jxl", "hdr10")
-                _q = str(fp_.get("quality", "high") or "high").strip().lower()
-                _tier = {"high": (1.0, 7), "balanced": (2.0, 4), "fast": (4.0, 2)}.get(_q, (1.0, 7))
-                _jxl_distance, _jxl_effort = _tier
-                seq2 = out_dir / "framesseq"; seq2.mkdir(parents=True, exist_ok=True)
-                # 完整逐帧不设固定帧数上限：按当前磁盘/内存预算折算可导出帧数。
-                # 4K120fps 只要资源够就全量导出；不够时按预算截断并说明真实原因。
-                frame_cap, cap_reason = 0, ""
-                if frames_mode == "complete":
-                    total_frames = int(meta.get("total_frames") or 0)
-                    if not total_frames:
-                        fps_est = float(meta.get("fps") or 30.0)
-                        total_frames = int(duration * fps_est)
-                    src_w = max(1, int(width or 1920))
-                    out_w = min(1920, src_w)
-                    out_h = max(1, int(round((height or 1080) * out_w / src_w)))
-                    # 估算必须按「实际会产出的格式」算，不能照抄用户要求的 fmt：
-                    # complete 模式的 SDR 分支固定输出 JPEG（见 _extract_thumbnails 末尾），
-                    # 若仍按 fmt=png 估算（7.91 MB/帧 vs 实际 0.18 MB/帧，高估 40 倍），
-                    # 明明能全导的片子会被预算截断成几百帧（1075 帧只给了 809 帧）。
-                    estimate_fmt = "jxl" if want_hdr_frames else "jpg"
-                    frame_cap, cap_reason = _plan_frame_cap(
-                        total_frames, out_w, out_h, estimate_fmt,
-                        out_dir, max_bytes=quota_available)
-                    result["frame_budget"] = cap_reason
-                    _log.info(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
-                if source_path.suffix.lower() == ".gif":
-                    # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
-                    ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
-                    fr = extract_gif_frames(source_path, seq2, fmt=ext)
-                    if "error" in fr:
-                        result["status"] = "failed"; result["error"] = fr["error"]; return result
-                    frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
-                elif want_hdr_frames:
-                    # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径；
-                    # count 模式产 10-bit AVIF+JXL，批量模式只产 10-bit JXL + SDR JPG
-                    _log.info(f"[Frames] HDR mode: fmt={fmt} count={cnt} mode={frames_mode} src_hdr={is_hdr}")
-                    frames_out = _extract_thumbnails(
-                        source_path, seq2, count=max(1, cnt), duration=duration,
-                        is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
-                        mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort, deadline=deadline)
-                    frame_files = frames_out if isinstance(frames_out, list) else []
-                else:
-                    if frames_mode == "complete":
-                        # 完整模式：用 _extract_thumbnails 的 complete 路径
-                        # want_hdr 必须跟随 fmt（旧代码写死 False，导致"HDR 逐帧"永远只出 SDR）
-                        _log.info(f"[Frames] complete mode: every frame, HDR={want_hdr_frames}")
-                        frames_out = _extract_thumbnails(
-                            source_path, seq2, count=0, duration=duration,
-                            is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
-                            color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort, deadline=deadline)
-                        frame_files = frames_out if isinstance(frames_out, list) else []
-                    else:
-                        ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
-                        frame_vf = _shot_vf(meta, is_hdr, 1920)
-                        for i in range(cnt):
-                            t = min(max(0.0, duration - 0.1), i * max(0.1, duration / max(1, cnt)))
-                            subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
-                                            "-frames:v", "1", "-vf", frame_vf,
-                                            str(seq2 / f"frame_{i:04d}.{ext}")], capture_output=True, timeout=60)
-                        frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
-                # 完整模式的截断必须显式告知，避免用户误以为拿到了全片每一帧
-                frames_total = len({f.stem for f in frame_files})
-                if is_hdr and want_hdr_frames and frame_files and not any(
-                        f.suffix.lower() == ".jxl" for f in frame_files):
-                    # JXL 缺失时按实际产物如实告知：count 模式有 AVIF 兜底，
-                    # 批量模式已停掉 AVIF，只剩 tone map 后的 SDR JPEG。
-                    if any(f.suffix.lower() == ".avif" for f in frame_files):
-                        warn = "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧已改用 10-bit AVIF 输出。"
-                    else:
-                        warn = "当前 FFmpeg 构建不支持 JXL 编码，HDR 逐帧仅提供 tone map 后的 SDR JPEG。"
-                    result["warnings"] = result.get("warnings", []) + [warn]
-                if frames_mode == "complete" and frame_cap and total_frames > frame_cap \
-                        and frames_total >= frame_cap:
-                    result["frames_capped"] = True
-                    result["warnings"] = result.get("warnings", []) + [
-                        f"完整逐帧受资源预算限制（{cap_reason}），本次导出 {frames_total} 帧。"
-                    ]
-                # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
-                if not frame_files:
-                    result["status"] = "failed"
-                    result["error"] = "逐帧抽取没有产出任何图片（源文件损坏或色彩标记异常）"
-                    return result
-                import zipfile as _zf
-                output_filename = f"{stem}_frames.zip"
-                output_path = out_dir / output_filename
-                # 完整逐帧(HDR)图集：ZIP 只打包 JXL 主格式，JPG 仅作浏览器预览
-                # （前 FRAME_PREVIEW_LIMIT 帧单独上传），不再混入 ZIP，保持图集纯净。
-                _has_jxl = any(f.suffix.lower() == ".jxl" for f in frame_files)
-                _pack_files = ([f for f in frame_files if f.suffix.lower() == ".jxl"]
-                               if _has_jxl else frame_files)
-                with _zf.ZipFile(output_path, "w", _zf.ZIP_DEFLATED) as z:
-                    for f in _pack_files:
-                        z.write(f, f.name)
-
-                # 预览帧：只上传前 FRAME_PREVIEW_LIMIT 帧（同帧号的全部格式一起），其余在 ZIP 里。
-                # 旧版逐帧流水线完全不上传单帧，页面才会出现"已展示 —"。
-                ordered_stems = list(dict.fromkeys(f.stem for f in frame_files))
-                preview_set = set(ordered_stems[:FRAME_PREVIEW_LIMIT])
-                pair_map: dict[str, dict] = {}
-                for f in frame_files:
-                    if f.stem not in preview_set:
-                        continue
-                    frame_key = obs_key(upload_id, f.name, frames_ns)
-                    if not upload_to_obs(f, frame_key, bucket=settings.obs_bucket_done):
-                        continue
-                    url = sign_url_autodelete(
-                        frame_key, settings.signed_url_ttl_seconds,
-                        bucket=settings.obs_bucket_done)
-                    if not url:
-                        continue
-                    frame_urls.append(url)
-                    entry = pair_map.setdefault(f.stem, {"name": f.stem})
-                    ext = f.suffix.lstrip(".")
-                    entry[f"{ext}_url"] = url
-                    entry[f"{ext}_name"] = f.name
-                result["frames"].extend(pair_map[k] for k in sorted(pair_map))
-                media_artifact = "frames"
-                op_outputs.append(("frames", output_path, output_filename))
-            if resize_step:  # resize
-                rp = resize_step.get("params", {})
-                rw = int(rp.get("width", 0) or 0)
-                rml = int(rp.get("max_length", 0) or 0)
-                rpct = int(rp.get("percent", 0) or 0)
-                if not (rw or rml or rpct):
-                    rw = 640
-                rfmt = str(rp.get("fmt", "png") or "png")
-                want_hdr_resize = rfmt in ("hdr", "avif", "jxl", "hdr10")
-                if want_hdr_resize:
-                    # HDR 缩放：走 _extract_thumbnails 取 HDR 首帧，再缩放
-                    seq_r = out_dir / "resize_src"; seq_r.mkdir(parents=True, exist_ok=True)
-                    fr_result = _extract_thumbnails(
-                        source_path, seq_r, count=1, duration=duration,
-                        is_hdr=is_hdr, want_hdr=True, max_length=0, color_meta=meta,
-                        mode="count", deadline=deadline)
-                    if "error" in fr_result:
-                        result["status"] = "failed"; result["error"] = fr_result["error"]; return result
-                    # 找到产出的 HDR 文件作为缩放源
-                    hdr_src = sorted(list(seq_r.glob("*.avif")) + list(seq_r.glob("*.jxl")) + list(seq_r.glob("*.jpg")))
-                    if not hdr_src:
-                        result["status"] = "failed"; result["error"] = "HDR 首帧提取失败"; return result
-                    frame = hdr_src[0]
-                    rfmt = frame.suffix.lstrip(".")
-                else:
-                    frame = out_dir / f"source.{rfmt}"
-                    # HDR 源先把首帧 tone map 到 SDR 再缩放，否则得到一张发闷的图
-                    subprocess.run([settings.ffmpeg_path, "-y", "-ss", "0", "-i", str(source_path),
-                                    "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 0), str(frame)],
-                                   capture_output=True, timeout=60)
-                output_filename = f"{stem}_scaled.{rfmt}"
-                output_path = out_dir / output_filename
-                ri = resize_image(frame, output_path, width=rw, max_length=rml,
-                                  percent=rpct, fmt=rfmt)
-                if "error" in ri:
-                    result["status"] = "failed"; result["error"] = ri["error"]; return result
-                media_artifact = "resize"
-                op_outputs.append(("resize", output_path, output_filename))
-            if audio_step:
-                ap = audio_step.get("params", {})
-                afmt = str(ap.get("format", "mp3") or "mp3").lower()
-                if afmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
-                    afmt = "mp3"
-                abit = str(ap.get("bitrate", "192k") or "192k")
-                _acodec = {"mp3": "libmp3lame", "aac": "aac", "m4a": "aac",
-                           "wav": "pcm_s16le", "flac": "flac", "ogg": "libvorbis"}[afmt]
-                aext = "m4a" if afmt == "m4a" else afmt
-                output_filename = f"{stem}.{aext}"
-                output_path = out_dir / output_filename
-                _aargs = ["-i", str(source_path), "-vn", "-c:a", _acodec]
-                if afmt not in ("wav", "flac"):
-                    _aargs += ["-b:a", abit]
-                _aargs += ["-y", str(output_path)]
-                _aok, _aerr = _run_ffmpeg(_aargs, timeout=600)
-                if not _aok or not output_path.exists():
-                    result["status"] = "failed"
-                    result["error"] = f"音频提取失败（源视频可能没有音轨）：{str(_aerr)[:150]}"
-                    return result
-                media_artifact = "audio"
-                op_outputs.append(("audio", output_path, output_filename))
-            if op_outputs:
-                # 第一个操作仍是主产物（保持旧字段与前端语义），其余操作各自有产物。
-                media_artifact, artifact_path, artifact_filename = op_outputs[0]
-                if not needs_video_encode:
-                    output_path, output_filename = op_outputs[0][1], op_outputs[0][2]
-            frames_source = source_path
-            result["media_artifact"] = media_artifact
-            report(70, f"{media_artifact} 生成完成")
+        try:
+            (
+                media_artifact,
+                artifact_path,
+                artifact_filename,
+                op_outputs,
+                frames_total,
+                primary_output,
+                media_frames_source,
+            ) = _run_media_ops(
+                gif_step=gif_step,
+                frames_step=frames_step,
+                resize_step=resize_step,
+                audio_step=audio_step,
+                source_path=source_path,
+                duration=duration,
+                meta=meta,
+                is_hdr=is_hdr,
+                width=width,
+                height=height,
+                stem=stem,
+                tmp=tmp,
+                upload_id=upload_id,
+                frames_ns=frames_ns,
+                quota_available=quota_available,
+                deadline=deadline,
+                needs_video_encode=needs_video_encode,
+                result=result,
+                frame_urls=frame_urls,
+                report=report,
+            )
+        except _MediaOpFailed as exc:
+            result["status"] = "failed"
+            result["error"] = str(exc)
+            return result
+        if primary_output is not None:
+            output_path, output_filename = primary_output
+        if media_frames_source is not None:
+            frames_source = media_frames_source
 
         if media_op and needs_video_encode and not (watermark_step or transcode_step):
             # 无常规转码需求：直接裁剪生成主输出
@@ -3056,72 +3226,21 @@ def transcode(
         # 处理报告必须在 result 定稿之后生成：早期版本先写报告再 update，
         # 下载到的 JSON 永远是 status=processing、体积/帧数全 0 的半成品。
         # 报告内容经 _report_payload 脱敏：签名 URL 与 STS token 不落盘。
-        report_filename = f"{stem}_report.json"
-        report_path = tmp / "output" / report_filename
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_payload = _report_payload(result)
-        report_payload.setdefault("artifacts", []).append({
-            "kind": "report",
-            "filename": report_filename,
-            "size_mb": None,
-            "obs_key": obs_key(upload_id, report_filename, out_ns),
-        })
-
-        # 5c. 打包：把主产物与报告压成一个 zip，用户只需下载一个文件
-        bundle_zip_name = ""
-        bundle_zip_path: Path | None = None
-        want: set[str] = set()
-        if bundle_step:
-            bundle_params = bundle_step.get("params", {}) or {}
-            want = set(bundle_params.get("include") or ["output", "report"])
-            # 与主产物同名（只是扩展名不同）：图片 + 报告都在这一个包里。
-            # 包名统一跟主产物同名（中文标题 + 时间戳）。计划里的 filename 来自 LLM，
-            # 经常是源文件名派生（`BEADS_PLAIN_watermarked.zip`），与「中文名 + 时间戳」
-            # 的产物口径冲突 —— 用户看到下载目录里一半中文一半英文。
-            bundle_zip_name = f"{stem}.zip"
-            bundle_zip_path = tmp / "output" / bundle_zip_name
-            report_payload["bundle"] = {"filename": bundle_zip_name}
-            # 报告里也要列这个 zip：旧实现只写 bundle.filename，artifacts 里没有
-            # bundle 项 —— 用户拿到压缩包再翻报告，会以为"报告说打了包但没有"。
-            # 顺序上这里必须赶在 report_path.write_text() 之前（zip 里装的是这份报告）。
-            report_payload.setdefault("artifacts", []).append({
-                "kind": "bundle",
-                "filename": bundle_zip_name,
-                "size_mb": None,
-                "obs_key": "",
-            })
-        report_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        if bundle_zip_path is not None:
-            try:
-                with zipfile.ZipFile(bundle_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                    if "output" in want:
-                        if output_path.exists():
-                            zf.write(output_path, output_filename)
-                        # 多变体：每份水印图都要进包，用户下的是"6 张图 + 报告"
-                        for vpath, vname, _vm in variant_files:
-                            if vpath.exists() and vpath != output_path:
-                                zf.write(vpath, vname)
-                        for _kind, _path, _name in op_outputs:
-                            if _path.exists() and _path != output_path:
-                                zf.write(_path, _name)
-                        for seg_path, _seg in highlight_files:
-                            if seg_path.exists():
-                                zf.write(seg_path, seg_path.name)
-                    if "report" in want and report_path.exists():
-                        zf.write(report_path, report_filename)
-                _register_artifact("bundle", bundle_zip_path, bundle_zip_name)
-                last = result["artifacts"][-1] if result["artifacts"] else {}
-                if last.get("kind") == "bundle":
-                    result["bundle_url"] = last.get("download_url", "")
-                    result["bundle_key"] = last.get("obs_key", "")
-                    result["bundle_filename"] = bundle_zip_name
-                    result["bundle_size_mb"] = last.get("size_mb")
-                report(95, "打包完成")
-            except Exception as _be:  # noqa: BLE001
-                result["warnings"] = result.get("warnings", []) + [f"打包失败：{_be}"]
-
-        _register_artifact("report", report_path, report_filename)
+        _write_report_and_bundle(
+            stem=stem,
+            tmp=tmp,
+            upload_id=upload_id,
+            out_ns=out_ns,
+            bundle_step=bundle_step,
+            result=result,
+            output_path=output_path,
+            output_filename=output_filename,
+            variant_files=variant_files,
+            op_outputs=op_outputs,
+            highlight_files=highlight_files,
+            report=report,
+            register_artifact=_register_artifact,
+        )
 
         report(100, "完成")
         _log.info(f"[Transcode] done in {elapsed}s, output {output_size_mb} MB"
