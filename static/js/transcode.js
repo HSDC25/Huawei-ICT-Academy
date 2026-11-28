@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261128b";
-import { fetchJson } from "./api.js?v=20261128b";
-import { paintPreview } from "./media.js?v=20261128b";
+import { dom, formatSize, state, toast } from "./core.js?v=20261129a";
+import { fetchJson } from "./api.js?v=20261129a";
+import { paintPreview } from "./media.js?v=20261129a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -67,7 +67,7 @@ export function resetTranscode() {
     dom.resultImage.removeAttribute("src");
   }
   // 重置动态 label
-  if (dom.downloadOutputText) dom.downloadOutputText.textContent = "下载 MP4";
+  if (dom.downloadOutputText) dom.downloadOutputText.textContent = "下载文件";
   if (dom.metricCompressionLabel) dom.metricCompressionLabel.textContent = "转码输出";
   if (dom.metricSizesLabel) dom.metricSizesLabel.textContent = "源文件";
   if (dom.metricShotsLabel) dom.metricShotsLabel.textContent = "服务端截帧";
@@ -186,6 +186,17 @@ function showEstimateDialog(est) {
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); });
     dlg.showModal();
   });
+}
+
+// 按产物实际扩展名给出准确下载文案：避免非 mp4 产物（.mov/.mkv/.mp3/.zip 等）误标“下载 MP4”。
+function downloadLabelFor(filename, fallback) {
+  const name = String(filename || "");
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if (/^(png|jpe?g|webp|gif|bmp|avif|jxl)$/.test(ext)) return "下载图片";
+  if (/^(mp3|wav|aac|m4a|flac|ogg|opus)$/.test(ext)) return "下载音频";
+  if (ext === "zip") return "下载压缩包";
+  if (/^(mp4|mov|webm|mkv|m4v|avi|ts|flv)$/.test(ext)) return `下载 ${ext.toUpperCase()} 视频`;
+  return fallback || "下载文件";
 }
 
 export async function runTranscode() {
@@ -445,7 +456,7 @@ export async function runTranscode() {
         label: "转码", verb: "转码", button: "重新转码",
         overlay: "SERVER OUTPUT", chip: "服务端真实转码",
         compressionLabel: "转码输出", sizesLabel: "源文件",
-        shotsLabel: "服务端截帧", dlText: "下载 MP4",
+        shotsLabel: "服务端截帧", dlText: "下载文件",
     };
 
     const elapsedSec = (result.elapsed_seconds || elapsed).toFixed(1);
@@ -514,7 +525,9 @@ export async function runTranscode() {
       const hasWatermark = Boolean(String(result.watermark_text || "").trim());
       const primaryIsVideo = /\.(mp4|mov|webm)$/i.test(outputFilename || "");
       const watermarkedPrimary = isFrames && hasWatermark && primaryIsVideo && Boolean(result.frames_zip_url);
-      dom.downloadOutputText.textContent = watermarkedPrimary ? "下载水印视频" : opMeta.dlText;
+      dom.downloadOutputText.textContent = watermarkedPrimary
+        ? "下载水印视频"
+        : downloadLabelFor(outputFilename, opMeta.dlText);
     }
 
     // 产物清单：主视频之外的可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
