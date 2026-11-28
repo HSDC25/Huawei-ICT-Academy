@@ -2401,23 +2401,15 @@ def transcode(
         media_artifact = None
         artifact_path: Path | None = None
         artifact_filename = ""
+        # R-07：每个媒体操作各自产出 (kind, path, filename)，不再共用一个 output_path。
+        op_outputs: list[tuple[str, Path, str]] = []
         frames_total = 0
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
         frame_urls: list[str] = []
         if _expired():
             return _timeout("媒体操作前")
         if gif_step or frames_step or resize_step or audio_step:
-            # 红队 R-07：下面是 if/elif 链，同类多操作只会执行第一个。
-            # 完整的多产物并行执行是另一次重构，这里先把"被跳过"说出来，不再静默丢失。
-            _ops = [(name, st) for name, st in (
-                ("gif", gif_step), ("frames", frames_step),
-                ("resize", resize_step), ("audio", audio_step)) if st]
-            if len(_ops) > 1:
-                result["warnings"] = result.get("warnings", []) + [
-                    "计划包含多个媒体操作（"
-                    + "/".join(name for name, _ in _ops)
-                    + f"），当前版本只执行第一个（{_ops[0][0]}），其余已跳过。"
-                ]
+            # R-07：GIF / 逐帧 / 缩放 / 音频改为各自独立的 if，全部执行并分别登记产物。
             out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
             if gif_step:
                 gp = gif_step.get("params", {})
@@ -2450,7 +2442,8 @@ def transcode(
                 if "error" in gi:
                     result["status"] = "failed"; result["error"] = gi["error"]; return result
                 media_artifact = "gif"
-            elif frames_step:
+                op_outputs.append(("gif", output_path, output_filename))
+            if frames_step:
                 fp_ = frames_step.get("params", {})
                 frames_mode = str(fp_.get("mode", "count") or "count")
                 raw_cnt = fp_.get("count", 12)
@@ -2574,7 +2567,8 @@ def transcode(
                     entry[f"{ext}_name"] = f.name
                 result["frames"].extend(pair_map[k] for k in sorted(pair_map))
                 media_artifact = "frames"
-            elif resize_step:  # resize
+                op_outputs.append(("frames", output_path, output_filename))
+            if resize_step:  # resize
                 rp = resize_step.get("params", {})
                 rw = int(rp.get("width", 0) or 0)
                 rml = int(rp.get("max_length", 0) or 0)
@@ -2611,7 +2605,8 @@ def transcode(
                 if "error" in ri:
                     result["status"] = "failed"; result["error"] = ri["error"]; return result
                 media_artifact = "resize"
-            elif audio_step:
+                op_outputs.append(("resize", output_path, output_filename))
+            if audio_step:
                 ap = audio_step.get("params", {})
                 afmt = str(ap.get("format", "mp3") or "mp3").lower()
                 if afmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
@@ -2632,8 +2627,12 @@ def transcode(
                     result["error"] = f"音频提取失败（源视频可能没有音轨）：{str(_aerr)[:150]}"
                     return result
                 media_artifact = "audio"
-            artifact_path = output_path
-            artifact_filename = output_filename
+                op_outputs.append(("audio", output_path, output_filename))
+            if op_outputs:
+                # 第一个操作仍是主产物（保持旧字段与前端语义），其余操作各自有产物。
+                media_artifact, artifact_path, artifact_filename = op_outputs[0]
+                if not needs_video_encode:
+                    output_path, output_filename = op_outputs[0][1], op_outputs[0][2]
             frames_source = source_path
             result["media_artifact"] = media_artifact
             report(70, f"{media_artifact} 生成完成")
@@ -2996,14 +2995,19 @@ def transcode(
             result["artifacts"].append(item)
 
         media_item: dict | None = None
-        if media_artifact and artifact_path is not None and artifact_path.exists():
+        for _kind, _path, _name in op_outputs:
+            if not _path.exists():
+                continue
             before_artifacts = len(result["artifacts"])
-            _register_artifact(media_artifact, artifact_path, artifact_filename)
+            _register_artifact(_kind, _path, _name)
             if len(result["artifacts"]) > before_artifacts:
-                media_item = result["artifacts"][-1]
-            if media_artifact == "frames" and media_item:
-                result["frames_zip_url"] = media_item["download_url"]
-                result["frames_zip_key"] = media_item["obs_key"]
+                # 主产物 = 第一个成功登记的操作产物（与旧单操作行为一致）
+                if media_item is None:
+                    media_item = result["artifacts"][-1]
+                if _kind == "frames":
+                    _frames_item = result["artifacts"][-1]
+                    result["frames_zip_url"] = _frames_item["download_url"]
+                    result["frames_zip_key"] = _frames_item["obs_key"]
 
         for seg_path, seg in highlight_files:
             _register_artifact("highlight", seg_path, seg_path.name,
@@ -3098,8 +3102,9 @@ def transcode(
                         for vpath, vname, _vm in variant_files:
                             if vpath.exists() and vpath != output_path:
                                 zf.write(vpath, vname)
-                        if artifact_path is not None and artifact_path.exists():
-                            zf.write(artifact_path, artifact_filename)
+                        for _kind, _path, _name in op_outputs:
+                            if _path.exists() and _path != output_path:
+                                zf.write(_path, _name)
                         for seg_path, _seg in highlight_files:
                             if seg_path.exists():
                                 zf.write(seg_path, seg_path.name)
