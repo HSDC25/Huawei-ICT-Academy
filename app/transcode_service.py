@@ -34,6 +34,7 @@ from .obs import (
     upload_to_obs,
 )
 from .planner import plan_fingerprint, sanitize_font_color
+from .dv_meta import patch_mp4_dovi
 from .logging_utils import get_logger
 
 _log = get_logger(__name__)
@@ -191,6 +192,88 @@ def _run_avifenc(src: Path, out: Path) -> tuple[bool, str]:
     if proc.returncode != 0 or not out.exists():
         return False, (proc.stderr or proc.stdout or "avifenc 失败")[-300:]
     return True, proc.stdout[-200:]
+
+
+def dovi_tool_available() -> bool:
+    path = str(getattr(settings, "dovi_tool_path", "") or "")
+    return bool(path) and Path(path).exists()
+
+
+def _run_dovi(args: list[str], timeout: int = 900) -> tuple[bool, str]:
+    exe = str(getattr(settings, "dovi_tool_path", "") or "")
+    if not exe or not Path(exe).exists():
+        return False, "未找到 dovi_tool"
+    try:
+        proc = subprocess.run([exe, *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              timeout=timeout, check=False)
+    except OSError as exc:
+        return False, f"dovi_tool 无法执行：{exc}"
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout or "dovi_tool 失败")[-400:]
+    return True, proc.stdout[-200:]
+
+
+def _preserve_dv_metadata(
+    encoded: Path, source: Path, tmp: Path, meta: dict[str, Any], container: str
+) -> Path | None:
+    """把源片 RPU 注入重编码结果，并在 MP4/MOV 里补 dvvC。失败返回 None。
+
+    RPU 只能从**源片**抽取：x265 重编码后的文件本身不含 RPU。
+    """
+    profile = int(meta.get("dv_profile") or 8)
+    level = int(meta.get("dv_level") or 7)
+    compat = int(meta.get("dv_bl_compatibility_id") or 4)
+    container = str(container or "").lower()
+
+    # 1) 从源片抽 RPU
+    src_hevc = tmp / "dv_src.hevc"
+    ok, _ = _run_ffmpeg(["-i", str(source), "-map", "0:v:0", "-c", "copy",
+                         "-f", "hevc", str(src_hevc)], timeout=1800)
+    if not ok:
+        return None
+    rpu = tmp / "dv_rpu.bin"
+    ok, _ = _run_dovi(["extract-rpu", "-i", str(src_hevc), "-o", str(rpu)])
+    if not ok:
+        return None
+    # 2) 从重编码结果抽裸流，注入 RPU
+    plain = tmp / "dv_plain.hevc"
+    ok, _ = _run_ffmpeg(["-i", str(encoded), "-map", "0:v:0", "-c", "copy",
+                         "-f", "hevc", str(plain)], timeout=900)
+    if not ok:
+        return None
+    injected = tmp / "dv_injected.hevc"
+    ok, _ = _run_dovi(["inject-rpu", "-i", str(plain), "--rpu-in", str(rpu),
+                       "-o", str(injected)])
+    if not ok:
+        return None
+    # 先把带 RPU 的视频单独封成 MP4（实测 MP4 复用能保住 NAL 62），再补 dvvC
+    video_only = tmp / "dv_video.mp4"
+    ok, _ = _run_ffmpeg(["-i", str(injected), "-map", "0:v", "-c", "copy",
+                         "-movflags", "+faststart", str(video_only)], timeout=900)
+    if not ok or not video_only.exists():
+        return None
+    # 3) 先带音轨回封成 MP4，再补盒。
+    # 实测：补过盒的文件再被 ffmpeg 读取时会丢 RPU，所以补盒必须放在最后一次封装之后。
+    av_mp4 = tmp / "dv_av.mp4"
+    ok, _ = _run_ffmpeg([
+        "-i", str(video_only), "-i", str(encoded),
+        "-map", "0:v:0", "-map", "1:a?", "-c", "copy",
+        "-strict", "unofficial", "-movflags", "+faststart", "-y", str(av_mp4),
+    ], timeout=1800)
+    if not ok or not av_mp4.exists():
+        return None
+    patch_mp4_dovi(av_mp4, profile, level, compat)
+
+    final = tmp / f"dv_final.{container}"
+    if container == "mkv":
+        ok, _ = _run_ffmpeg(["-i", str(av_mp4), "-map", "0", "-c", "copy",
+                             "-y", str(final)], timeout=1800)
+        if not ok or not final.exists():
+            return None
+    else:
+        final.write_bytes(av_mp4.read_bytes())
+    return final
 
 
 def resize_image(
@@ -810,6 +893,13 @@ def _detect_hdr(stream: dict[str, Any]) -> dict[str, Any]:
 
     side = stream.get("side_data_list") or []
     dolby_vision = any("DOVI" in str((item or {}).get("side_data_type", "")) for item in side if isinstance(item, dict))
+    dv_profile = dv_level = dv_compat = 0
+    for item in side:
+        if isinstance(item, dict) and "DOVI" in str(item.get("side_data_type", "")):
+            dv_profile = int(item.get("dv_profile") or 0)
+            dv_level = int(item.get("dv_level") or 0)
+            dv_compat = int(item.get("dv_bl_signal_compatibility_id") or 0)
+            break
     # Dolby Vision profile 5 / 8.1 的基础层是 PQ，但源通常不写 transfer 标签。
     # 若沿用下游的 HLG 回退，静帧会被播放器按 HLG 解释，亮度与源明显不符
     # （实测 129 上 4K DV 片源的逐帧 JXL 被标成 arib-std-b67）。
@@ -836,6 +926,9 @@ def _detect_hdr(stream: dict[str, Any]) -> dict[str, Any]:
         "color_space": cs,
         "hdr_type": hdr_type,
         "dolby_vision": dolby_vision,
+        "dv_profile": dv_profile,
+        "dv_level": dv_level,
+        "dv_bl_compatibility_id": dv_compat,
     }
 
 
@@ -892,6 +985,9 @@ def probe_metadata(path: Path) -> dict[str, Any]:
         "total_frames": total_frames or None,
         "codec": str(vs.get("codec_name") or "")[:24] or None,
         "is_hdr": hdr_info["is_hdr"],
+        "dv_profile": hdr_info["dv_profile"],
+        "dv_level": hdr_info["dv_level"],
+        "dv_bl_compatibility_id": hdr_info["dv_bl_compatibility_id"],
         "hdr_type": hdr_type,
         "color_primaries": hdr_info["color_primaries"],
         "color_transfer": hdr_info["color_transfer"],
@@ -3075,6 +3171,32 @@ def transcode(
                     result["status"] = "failed"
                     result["error"] = f"FFmpeg 转码失败: {msg}"
                     return result
+            # 2c. 杜比视界：重编码不会自动带 RPU/dvvC，必须显式抽注 + 补盒
+            if meta.get("dolby_vision"):
+                _dv_ok = False
+                if _remuxed:
+                    if video_container in ("mp4", "mov"):
+                        _dv_ok = patch_mp4_dovi(
+                            output_path,
+                            int(meta.get("dv_profile") or 8),
+                            int(meta.get("dv_level") or 7),
+                            int(meta.get("dv_bl_compatibility_id") or 4),
+                        )
+                    else:
+                        _dv_ok = True  # MKV 流拷贝实测保留 dvvC 与 RPU
+                elif dovi_tool_available():
+                    _dv_path = _preserve_dv_metadata(
+                        output_path, encode_source, tmp, meta, video_container)
+                    if _dv_path is not None:
+                        output_path = _dv_path
+                        output_filename = _dv_path.name
+                        _dv_ok = True
+                result["dv_preserved"] = _dv_ok
+                if not _dv_ok:
+                    result["warnings"] = result.get("warnings", []) + [
+                        "检测到杜比视界，但 DV 元数据（RPU/dvvC）未能保留；输出按 HLG HDR 播放。"
+                    ]
+
             out_meta = probe_metadata(output_path)
             if preserve_hdr and is_hdr and (
                 out_meta.get("color_primaries") != meta.get("color_primaries")

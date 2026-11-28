@@ -11,6 +11,18 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _find_dovi_tool() -> str:
+    """定位 dovi_tool：显式环境变量 > PATH > 项目 .tools/。"""
+    explicit = os.getenv("DOVI_TOOL_PATH", "").strip()
+    if explicit:
+        return explicit
+    found = shutil.which("dovi_tool")
+    if found:
+        return found
+    local = BASE_DIR / ".tools" / ("dovi_tool.exe" if os.name == "nt" else "dovi_tool")
+    return str(local) if local.exists() else ""
+
+
 def _find_avifenc() -> str:
     """定位 avifenc：显式环境变量 > PATH > 项目 .tools/（本机开发用）。"""
     explicit = os.getenv("AVIFENC_PATH", "").strip()
@@ -160,6 +172,8 @@ class Settings:
     # 给整个 transcode() 一个上限，超时按 failed 收尾，不无限占用并发名额。
     # AVIF 真透明依赖 libavif 的 avifenc（ffmpeg 自带 AVIF 编码会丢 alpha）
     avifenc_path: str = field(default_factory=_find_avifenc)
+    # Dolby Vision RPU 抽取/注入（ffmpeg 重编码不会自动保留 DV 元数据）
+    dovi_tool_path: str = field(default_factory=_find_dovi_tool)
     transcode_max_seconds: int = field(
         default_factory=lambda: _clamp_int(
             "TRANSCODE_MAX_SECONDS", _env_int("TRANSCODE_MAX_SECONDS", 7200), 60, 86400
