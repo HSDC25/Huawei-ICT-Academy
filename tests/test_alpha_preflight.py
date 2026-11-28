@@ -143,19 +143,41 @@ def test_prefer_lossless_switches_plan_to_png(api, monkeypatch, register_plan) -
     assert any("PNG" in w for w in captured["plan"].get("warnings") or [])
 
 
-def test_preflight_flags_alpha_to_avif(api, register_plan) -> None:
-    _seed("img-avif")
-    pid = register_plan(_plan("avif"), upload_id="img-avif")
+def test_preflight_alpha_to_avif_without_encoder(api, register_plan) -> None:
+    """没有 avifenc 时 AVIF 会丢 alpha，必须确认。"""
+    saved = m.settings.avifenc_path
+    object.__setattr__(m.settings, "avifenc_path", "")
+    try:
+        _seed("img-avif")
+        pid = register_plan(_plan("avif"), upload_id="img-avif")
+        client = TestClient(m.app)
+        body = client.post("/api/transcode/preflight",
+                           json={"upload_id": "img-avif", "plan_id": pid}).json()
+        assert body["requires_confirmation"] is True
+        assert body["warnings"][0]["code"] == "alpha_lossy"
+        assert "AVIF" in body["warnings"][0]["message"]
+        assert body["suggested_format"] == "png"
+    finally:
+        object.__setattr__(m.settings, "avifenc_path", saved)
+
+
+def test_preflight_alpha_to_avif_is_lossless_with_encoder(api, register_plan) -> None:
+    from app import transcode_service as ts
+    if not ts.avif_encoder_available():
+        pytest.skip("没有 avifenc")
+    _seed("img-avif2")
+    pid = register_plan(_plan("avif"), upload_id="img-avif2")
     client = TestClient(m.app)
     body = client.post("/api/transcode/preflight",
-                       json={"upload_id": "img-avif", "plan_id": pid}).json()
-    assert body["requires_confirmation"] is True
-    assert body["warnings"][0]["code"] == "alpha_lossy"
-    assert "AVIF" in body["warnings"][0]["message"]
-    assert body["suggested_format"] == "png"
+                       json={"upload_id": "img-avif2", "plan_id": pid}).json()
+    assert body["requires_confirmation"] is False
+    assert body["warnings"] == []
 
 
 def test_prefer_lossless_switches_avif_plan_to_png(api, monkeypatch, register_plan) -> None:
+    from app import transcode_service as ts
+    if ts.avif_encoder_available():
+        pytest.skip("avifenc 可用时 alpha→AVIF 无损，不会触发确认")
     _seed("img-avif-auto")
     pid = register_plan(_plan("avif"), upload_id="img-avif-auto")
     monkeypatch.setattr(m, "_request_subject", lambda request: "")

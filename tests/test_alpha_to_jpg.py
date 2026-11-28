@@ -85,11 +85,49 @@ def test_opaque_png_to_avif(tmp_path: Path) -> None:
     assert not res.get("warnings")
 
 
-def test_transparent_png_to_avif_flattens_and_warns(tmp_path: Path) -> None:
+def _avifdec() -> Path | None:
+    enc = Path(str(getattr(settings, "avifenc_path", "") or ""))
+    cand = enc.with_name("avifdec.exe" if enc.suffix.lower() == ".exe" else "avifdec")
+    return cand if cand.exists() else None
+
+
+def test_transparent_png_to_avif_preserves_alpha_with_encoder(tmp_path: Path) -> None:
+    if not ts.avif_encoder_available():
+        pytest.skip("没有 avifenc")
+    dec = _avifdec()
+    if dec is None:
+        pytest.skip("没有 avifdec")
+
     src = tmp_path / "src.png"
     out = tmp_path / "out.avif"
     _transparent_png(src)
     res = ts.watermark_image(src, out, width=64, height=64, text="")
     assert "error" not in res, res
-    assert any("AVIF" in w and "透明" in w for w in res.get("warnings", [])), res
-    assert min(_corner_rgb(out, tmp_path)) >= 240
+    assert not res.get("warnings"), res
+
+    png = tmp_path / "decoded.png"
+    subprocess.run([str(dec), str(out), str(png)], check=True, capture_output=True)
+    raw = tmp_path / "decoded.rgba"
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-i", str(png), "-frames:v", "1",
+         "-pix_fmt", "rgba", "-f", "rawvideo", str(raw)],
+        check=True,
+    )
+    alpha = raw.read_bytes()[3::4]
+    assert min(alpha) == 0, "AVIF 没有保留透明区域"
+
+
+def test_transparent_png_to_avif_fallback_without_encoder(tmp_path: Path) -> None:
+    """没有 avifenc 时退回 ffmpeg：合成白底并警告。"""
+    saved = settings.avifenc_path
+    object.__setattr__(settings, "avifenc_path", "")
+    try:
+        src = tmp_path / "src.png"
+        out = tmp_path / "out.avif"
+        _transparent_png(src)
+        res = ts.watermark_image(src, out, width=64, height=64, text="")
+        assert "error" not in res, res
+        assert any("AVIF" in w and "透明" in w for w in res.get("warnings", [])), res
+        assert min(_corner_rgb(out, tmp_path)) >= 240
+    finally:
+        object.__setattr__(settings, "avifenc_path", saved)

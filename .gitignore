@@ -85,3 +85,6 @@ data/session-state.json
 data/session-state.broken-*
 data/*.tmp
 data/uv-cache/
+
+# 本机工具（avifenc/avifdec 等），不入库
+.tools/

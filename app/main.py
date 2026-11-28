@@ -363,6 +363,11 @@ def _alpha_to_jpeg_warning(record: dict, plan: dict) -> list[dict]:
             break
     if target not in ("jpg", "jpeg", "avif"):
         return []
+    if target == "avif":
+        # 有 avifenc 时 AVIF 能保留 alpha，不再算有损
+        from .transcode_service import avif_encoder_available
+        if avif_encoder_available():
+            return []
     label = "AVIF" if target == "avif" else "JPG"
     return [{
         "code": "alpha_lossy",

@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261129e";
-import { fetchJson } from "./api.js?v=20261129e";
-import { paintPreview } from "./media.js?v=20261129e";
+import { dom, formatSize, state, toast } from "./core.js?v=20261129f";
+import { fetchJson } from "./api.js?v=20261129f";
+import { paintPreview } from "./media.js?v=20261129f";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -163,7 +163,7 @@ function showLossyWarningDialog(warnings, suggestedFormat) {
       <form method="dialog" class="access-dialog-form">
         <h2>⚠ 会丢失透明背景</h2>
         <ul data-role="tips" style="margin:0;padding-left:18px;line-height:1.7;"></ul>
-        <p style="opacity:.85;">JPG / AVIF 输出不保留透明通道。推荐自动改用无损格式（系统按源图选 PNG/WebP），透明背景完整保留。</p>
+        <p style="opacity:.85;">JPG 输出不保留透明通道（缺少 avifenc 时 AVIF 亦然）。推荐自动改用无损格式（系统按源图选 PNG/WebP），透明背景完整保留。</p>
         <div class="access-actions">
           <button type="button" data-act="lossless" class="download-button">改用无损格式（自动 ${(suggestedFormat || "png").toUpperCase()}）</button>
           <button type="button" data-act="ok" class="download-button">仍然转 JPG（合成白底）</button>

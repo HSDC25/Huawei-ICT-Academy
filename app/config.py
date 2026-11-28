@@ -3,11 +3,24 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _find_avifenc() -> str:
+    """定位 avifenc：显式环境变量 > PATH > 项目 .tools/（本机开发用）。"""
+    explicit = os.getenv("AVIFENC_PATH", "").strip()
+    if explicit:
+        return explicit
+    found = shutil.which("avifenc")
+    if found:
+        return found
+    local = BASE_DIR / ".tools" / ("avifenc.exe" if os.name == "nt" else "avifenc")
+    return str(local) if local.exists() else ""
 logger = logging.getLogger("yanlian.config")
 
 
@@ -145,6 +158,8 @@ class Settings:
     )
     # R-19：单任务墙钟预算（秒）。complete 逐帧在大磁盘机器上可能跑数小时，
     # 给整个 transcode() 一个上限，超时按 failed 收尾，不无限占用并发名额。
+    # AVIF 真透明依赖 libavif 的 avifenc（ffmpeg 自带 AVIF 编码会丢 alpha）
+    avifenc_path: str = field(default_factory=_find_avifenc)
     transcode_max_seconds: int = field(
         default_factory=lambda: _clamp_int(
             "TRANSCODE_MAX_SECONDS", _env_int("TRANSCODE_MAX_SECONDS", 7200), 60, 86400

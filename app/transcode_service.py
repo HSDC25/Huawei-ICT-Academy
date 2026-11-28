@@ -168,6 +168,31 @@ def _image_has_alpha(path: Path) -> bool:
     return False
 
 
+def avif_encoder_available() -> bool:
+    """是否有真正的 AVIF 编码器（libavif avifenc，能保留 alpha）。"""
+    path = str(getattr(settings, "avifenc_path", "") or "")
+    return bool(path) and Path(path).exists()
+
+
+def _run_avifenc(src: Path, out: Path) -> tuple[bool, str]:
+    """用 avifenc 把 PNG 编成 AVIF（保留 alpha）。失败返回 (False, 原因)。"""
+    encoder = str(getattr(settings, "avifenc_path", "") or "")
+    if not encoder or not Path(encoder).exists():
+        return False, "未找到 avifenc"
+    cmd = [encoder, "--min", "0", "--max", "50",
+           "--minalpha", "0", "--maxalpha", "50",
+           "--speed", "6", "--jobs", "all", str(src), str(out)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              timeout=300, check=False)
+    except OSError as exc:
+        return False, f"avifenc 无法执行：{exc}"
+    if proc.returncode != 0 or not out.exists():
+        return False, (proc.stderr or proc.stdout or "avifenc 失败")[-300:]
+    return True, proc.stdout[-200:]
+
+
 def resize_image(
     src: Path,
     out: Path,
@@ -203,7 +228,9 @@ def resize_image(
     if fmt:
         ext = "." + fmt.lstrip(".")
     warnings: list[str] = []
-    if ext in (".jpg", ".jpeg", ".avif"):
+    use_avifenc = ext == ".avif" and avif_encoder_available()
+    encode_ext = ".png" if use_avifenc else ext
+    if ext in (".jpg", ".jpeg") or (ext == ".avif" and not use_avifenc):
         vf = f"{vf},{_FLATTEN_ON_WHITE}"
         if _image_has_alpha(src):
             warnings.append(
@@ -218,9 +245,15 @@ def resize_image(
         ".webp": ["-c:v", "libwebp", "-quality", "90"],
         ".avif": ["-c:v", "libaom-av1", "-crf", "30", "-cpu-used", "4",
                   "-still-picture", "1", "-pix_fmt", "yuv420p"],
-    }.get(ext, [])
-    args += codec_args + ["-frames:v", "1", "-y", str(out)]
+    }.get(encode_ext, [])
+    encode_target = out.with_name(f".{out.stem}_avif_src.png") if use_avifenc else out
+    args += codec_args + ["-frames:v", "1", "-y", str(encode_target)]
     ok, msg = _run_ffmpeg(args, timeout=60)
+    if ok and use_avifenc:
+        ok, msg = _run_avifenc(encode_target, out)
+        encode_target.unlink(missing_ok=True)
+    elif use_avifenc:
+        encode_target.unlink(missing_ok=True)
     if not ok or not out.exists():
         return {"error": f"缩放失败: {msg[-200:]}"}
 
@@ -1471,7 +1504,10 @@ def watermark_image(
     vf = ""
     graph = ""
     warnings: list[str] = []
-    is_lossy_alpha = ext in (".jpg", ".jpeg", ".avif")
+    use_avifenc = ext == ".avif" and avif_encoder_available()
+    encode_ext = ".png" if use_avifenc else ext
+    # AVIF + avifenc：真透明；AVIF 无 avifenc / JPG：丢 alpha，必须合成白底
+    is_lossy_alpha = ext in (".jpg", ".jpeg") or (ext == ".avif" and not use_avifenc)
     if is_lossy_alpha and _image_has_alpha(src):
         warnings.append(
             f"{ext.lstrip('.').upper()} 输出不保留透明通道：透明区域已合成到白色背景；"
@@ -1526,7 +1562,7 @@ def watermark_image(
         # 本机 ffmpeg 的 AVIF 输出不保留 alpha（解码后全 255），因此与 JPG 同路：先合成白底
         ".avif": ["-c:v", "libaom-av1", "-crf", "30", "-cpu-used", "4",
                   "-still-picture", "1", "-pix_fmt", "yuv420p"],
-    }.get(ext, ["-c:v", "png", "-pix_fmt", "rgba64be" if deep else "rgba"])
+    }.get(encode_ext, ["-c:v", "png", "-pix_fmt", "rgba64be" if deep else "rgba"])
     if is_lossy_alpha:
         # 透明像素合成到白底；没有水印/文字时也要走这条链
         if graph:
@@ -1539,9 +1575,15 @@ def watermark_image(
         args += ["-filter_complex", graph, "-map", "[vflat]" if is_lossy_alpha else "[v]"]
     elif vf:
         args += ["-vf", vf]
-    args += ["-frames:v", "1", *codec_args, "-y", str(out)]
+    encode_target = out.with_name(f".{out.stem}_avif_src.png") if use_avifenc else out
+    args += ["-frames:v", "1", *codec_args, "-y", str(encode_target)]
 
     ok, msg = _run_ffmpeg(args, timeout=180)
+    if ok and use_avifenc:
+        ok, msg = _run_avifenc(encode_target, out)
+        encode_target.unlink(missing_ok=True)
+    elif use_avifenc:
+        encode_target.unlink(missing_ok=True)
     if not ok or not out.exists():
         return {"error": f"图片水印处理失败: {msg[-300:]}"}
     payload: dict[str, Any] = {"ok": True, "bytes": out.stat().st_size}
