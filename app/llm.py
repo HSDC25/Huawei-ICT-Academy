@@ -337,7 +337,7 @@ def _call_config(app_settings: Settings, vision: bool = False) -> dict[str, Any]
     return {
         "model": app_settings.llm_model,
         "temperature": 0.1,
-        "max_tokens": 2000 if vision else 2400,
+        "max_tokens": 4096 if vision else 2400,
         "thinking_mode": app_settings.llm_thinking_mode,
     }
 
@@ -682,6 +682,7 @@ def request_vision_highlights(
     settings_obj: Settings,
     instruction: str = "",
     interval_seconds: float | None = None,
+    _max_tokens_override: int | None = None,
 ) -> tuple[list[dict], str]:
     """用多模态模型从抽帧中识别高光时间窗。
 
@@ -714,7 +715,7 @@ def request_vision_highlights(
     payload = {
         "model": config["model"],
         "messages": [{"role": "user", "content": content}],
-        "max_tokens": config["max_tokens"],  # 深度思考 reasoning 会占额度
+        "max_tokens": _max_tokens_override or config["max_tokens"],  # 深度思考 reasoning 会占额度
     }
     headers = _headers(settings_obj)
     url = f"{settings_obj.llm_base_url}/chat/completions"
@@ -756,6 +757,11 @@ def request_vision_highlights(
     if finish == "content_filter" or msg.get("refusal"):
         return [], f"视觉模型{_FAILURE_TEXT['REFUSAL']}"
     if finish == "length":
+        if not _max_tokens_override or _max_tokens_override < 8192:
+            # 强制思考模型常把 max_tokens 耗在 reasoning 上：提高额度重试一次
+            return request_vision_highlights(
+                frames, settings_obj, instruction, interval_seconds,
+                _max_tokens_override=8192)
         return [], "视觉模型输出被截断（max_tokens 不足）。"
     content_text = msg.get("content") or ""
     raw = extract_json_object(content_text)
