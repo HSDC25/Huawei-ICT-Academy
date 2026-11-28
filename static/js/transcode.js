@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261129b";
-import { fetchJson } from "./api.js?v=20261129b";
-import { paintPreview } from "./media.js?v=20261129b";
+import { dom, formatSize, state, toast } from "./core.js?v=20261129c";
+import { fetchJson } from "./api.js?v=20261129c";
+import { paintPreview } from "./media.js?v=20261129c";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -153,6 +153,36 @@ function _fmtDuration(sec) {
   return `约 ${h} 小时${mm ? ` ${mm} 分` : ""}`;
 }
 
+// 需要用户确认的破坏性提示（当前用于透明图转 JPG）：返回 true 表示继续。
+function showLossyWarningDialog(warnings) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement("dialog");
+    dlg.className = "access-dialog";
+    dlg.innerHTML = `
+      <form method="dialog" class="access-dialog-form">
+        <h2>⚠ 会丢失透明背景</h2>
+        <ul data-role="tips" style="margin:0;padding-left:18px;line-height:1.7;"></ul>
+        <p style="opacity:.85;">JPG 不支持透明通道，本操作会先把透明区域合成白底，且不可恢复。</p>
+        <div class="access-actions">
+          <button type="button" data-act="cancel" class="download-button">取消，改用 PNG/WebP</button>
+          <button type="button" data-act="ok" class="download-button">继续，合成白底</button>
+        </div>
+      </form>`;
+    const list = dlg.querySelector('[data-role="tips"]');
+    for (const w of warnings || []) {
+      const li = document.createElement("li");
+      li.textContent = w.message || String(w);
+      list.append(li);
+    }
+    document.body.append(dlg);
+    const done = (val) => { try { dlg.close(); } catch (_) {} dlg.remove(); resolve(val); };
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => done(false));
+    dlg.querySelector('[data-act="ok"]').addEventListener("click", () => done(true));
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
+    dlg.showModal();
+  });
+}
+
 // 重量级任务预估弹窗：让用户在高画质(慢)/标准/快速(低画质)之间选择，每档显示预估耗时。
 function showEstimateDialog(est) {
   return new Promise((resolve) => {
@@ -268,6 +298,25 @@ export async function runTranscode() {
     };
 
     setTranscodeProgress(15, "TRANSCODE / 服务端 FFmpeg 转码中，请稍候…");
+
+    // 执行前预检：破坏性操作（透明图转 JPG）必须先确认，服务端也会二次拦截
+    const preflight = await fetchJson("/api/transcode/preflight", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ upload_id: uploadId, plan_id: transcodePayload.plan_id }),
+    });
+    if (preflight && preflight.requires_confirmation) {
+      const goOn = await showLossyWarningDialog(preflight.warnings);
+      if (!goOn) {
+        dom.transcodePanel.classList.remove("is-running");
+        dom.transcodePanel.classList.add("is-error");
+        dom.transcodeButton.textContent = "已取消，可改选 PNG/WebP";
+        setTranscodeProgress(0, "CANCELLED / 未执行，未产生任何文件");
+        toast("已取消：未执行转换。需要保留透明请改用 PNG 或 WebP。");
+        return;
+      }
+      transcodePayload.confirm_warnings = true;
+    }
 
     // 提交异步转码任务，然后轮询状态（间隔/超时均取服务端实际返回值）
     const submission = await fetchJson("/api/transcode", {

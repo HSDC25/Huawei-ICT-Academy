@@ -1,0 +1,105 @@
+"""透明图转 JPG 的执行前预检与强制确认（2026-11-28）。"""
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main as m
+
+
+@pytest.fixture(autouse=True)
+def clean_state():
+    m._transcode_inflight.clear()
+    m._transcode_done.clear()
+    m._transcode_jobs.clear()
+    m.upload_records.clear()
+    m.transcode_results.clear()
+    m.local_plans.clear()
+    m.local_plan_context.clear()
+    m.planner_limiter._hits.clear()
+    yield
+    m._transcode_inflight.clear()
+    m._transcode_done.clear()
+    m._transcode_jobs.clear()
+    m.upload_records.clear()
+    m.transcode_results.clear()
+    m.local_plans.clear()
+    m.local_plan_context.clear()
+
+
+@pytest.fixture
+def api(monkeypatch):
+    monkeypatch.setattr(m, "_access_failure", lambda request: None)
+    monkeypatch.setattr(m, "_require_access", lambda request: None)
+
+
+def _seed(upload_id: str, *, pix_fmt: str = "rgba", is_image: bool = True, name: str = "a.png") -> None:
+    m._remember(m.upload_records, upload_id, {
+        "filename": name,
+        "is_image": is_image,
+        "pix_fmt": pix_fmt,
+        "size_mb": 1.0,
+        "width": 2560,
+        "height": 2560,
+        "obs_key": f"input/{upload_id}/{name}",
+        "owner": "",
+    })
+
+
+def _plan(format_: str = "jpg") -> dict:
+    return {"title": "格式转换", "pipeline": [
+        {"tool": "video.inspect", "params": {}},
+        {"tool": "local.transcode", "params": {"format": format_}},
+    ]}
+
+
+def _job_stub(monkeypatch):
+    def _fake_job(job_id, upload_id, filename, plan, media, fingerprint):
+        m._TRANSCODE_SEM.release()
+
+    monkeypatch.setattr(m, "_run_transcode_job", _fake_job)
+
+
+def test_preflight_flags_alpha_to_jpeg(api, register_plan) -> None:
+    _seed("img-alpha")
+    pid = register_plan(_plan("jpg"), upload_id="img-alpha")
+    client = TestClient(m.app)
+    body = client.post("/api/transcode/preflight",
+                       json={"upload_id": "img-alpha", "plan_id": pid}).json()
+    assert body["requires_confirmation"] is True
+    assert body["warnings"][0]["code"] == "alpha_to_jpeg"
+
+
+@pytest.mark.parametrize("pix_fmt,format_", [("rgb24", "jpg"), ("rgba", "png")])
+def test_preflight_silent_when_lossless(api, register_plan, pix_fmt, format_) -> None:
+    _seed("img-safe", pix_fmt=pix_fmt)
+    pid = register_plan(_plan(format_), upload_id="img-safe")
+    client = TestClient(m.app)
+    body = client.post("/api/transcode/preflight",
+                       json={"upload_id": "img-safe", "plan_id": pid}).json()
+    assert body["requires_confirmation"] is False
+    assert body["warnings"] == []
+
+
+def test_transcode_blocks_unconfirmed_alpha_to_jpeg(api, monkeypatch, register_plan) -> None:
+    _seed("img-block")
+    pid = register_plan(_plan("jpg"), upload_id="img-block")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "")
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={"upload_id": "img-block", "plan_id": pid})
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["requires_confirmation"] is True
+    assert body["warnings"][0]["code"] == "alpha_to_jpeg"
+
+
+def test_transcode_runs_after_confirmation(api, monkeypatch, register_plan) -> None:
+    _seed("img-ok")
+    pid = register_plan(_plan("jpg"), upload_id="img-ok")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "")
+    _job_stub(monkeypatch)
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={
+        "upload_id": "img-ok", "plan_id": pid, "confirm_warnings": True,
+    })
+    assert resp.status_code == 202, resp.text

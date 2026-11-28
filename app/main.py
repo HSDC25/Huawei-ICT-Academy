@@ -346,6 +346,32 @@ def _ticket_url(obs_object_key: str, filename: str, media_type: str = "applicati
     return _download_url(f"/api/files/{token}")
 
 
+_ALPHA_PIX_FMTS = ("rgba", "yuva", "gbrap", "ya", "argb", "abgr")
+
+
+def _alpha_to_jpeg_warning(record: dict, plan: dict) -> list[dict]:
+    """预检：透明图转 JPG 会丢 alpha（服务端会合成白底，不可恢复），必须先确认。"""
+    if not record.get("is_image"):
+        return []
+    pix = str(record.get("pix_fmt") or "").lower()
+    if not pix.startswith(_ALPHA_PIX_FMTS):
+        return []
+    target = ""
+    for step in plan.get("pipeline") or []:
+        if isinstance(step, dict) and str(step.get("tool", "")).endswith(".transcode"):
+            target = str((step.get("params") or {}).get("format") or "").lower()
+            break
+    if target not in ("jpg", "jpeg"):
+        return []
+    return [{
+        "code": "alpha_to_jpeg",
+        "message": (
+            "源图含透明背景，转成 JPG 会把透明区域合成白底且不可恢复。"
+            "需要保留透明请改用 PNG 或 WebP；确认继续将输出白底 JPG。"
+        ),
+    }]
+
+
 def _attach_download_tickets(result: dict) -> dict:
     """给转码结果补同源下载地址（主产物、各产物、逐帧 ZIP）。
 
@@ -634,7 +660,7 @@ async def harden_response(request: Request, call_next):
         _rl_path.startswith("/api/uploads")
         or _rl_path.startswith("/api/media/")
         or _rl_path.startswith("/api/image/")
-        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
+        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode", "/api/transcode/preflight"}
     ):
         denial = _access_failure(request)
         if denial is not None:
@@ -646,7 +672,7 @@ async def harden_response(request: Request, call_next):
         _rl_path.startswith("/api/uploads")
         or _rl_path.startswith("/api/media/")
         or _rl_path.startswith("/api/image/")
-        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode"}
+        or _rl_path in {"/api/plans", "/api/jobs", "/api/transcode", "/api/transcode/preflight"}
     ):
         # 按用途分桶：三个窗口共用同一个 client key 时，一次"传 60 张图 + 合成 GIF"
         # 会先把自己的 6/min 作业桶打满，GIF 那一步直接 429（实测 6 张就复现）。
@@ -1698,6 +1724,32 @@ async def estimate_transcode(payload: dict, request: Request) -> JSONResponse:
         raise HTTPException(status_code=400, detail="media 参数格式不正确。") from _e
 
 
+@app.post("/api/transcode/preflight")
+async def transcode_preflight(payload: dict, request: Request) -> JSONResponse:
+    """执行前预检：返回必须让用户确认的警告（目前是透明图转 JPG）。"""
+    _require_access(request)
+    upload_id = str(payload.get("upload_id") or "")
+    plan_id = str(payload.get("plan_id") or "")
+    if not upload_id or not plan_id:
+        raise HTTPException(status_code=400, detail="缺少 upload_id 或 plan_id。")
+    record = _authorize_upload(request, upload_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="上传记录不存在或已过期。")
+    stored_plan = _recall(local_plans, plan_id)
+    if stored_plan is None:
+        raise HTTPException(status_code=404, detail="计划不存在或已过期，请重新生成。")
+    plan_ctx = _recall(local_plan_context, plan_id) or {}
+    _authorize_subject(request, plan_ctx.get("owner"), what="执行计划")
+    _plan_upload = getattr(getattr(stored_plan, "media", None), "upload_id", None)
+    if _plan_upload and str(_plan_upload) != upload_id:
+        raise HTTPException(status_code=400, detail="计划与素材不匹配，请重新生成计划。")
+    warnings = _alpha_to_jpeg_warning(record, stored_plan.plan.model_dump())
+    return JSONResponse(content={
+        "requires_confirmation": bool(warnings),
+        "warnings": warnings,
+    })
+
+
 @app.post("/api/transcode")
 async def start_transcode(payload: dict, request: Request) -> Response:
     """提交异步转码任务：立即返回 job_id，前端轮询状态，避免长请求超过隧道超时。"""
@@ -1754,6 +1806,18 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         plan = normalized.model_dump()
     except Exception as _e:
         raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}") from _e
+
+    # 透明图转 JPG：必须显式确认，避免"转完才发现透明被合成白底"。
+    _pre_warnings = _alpha_to_jpeg_warning(record, plan)
+    if _pre_warnings and payload.get("confirm_warnings") is not True:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "该操作会丢失透明背景，请确认后重试。",
+                "requires_confirmation": True,
+                "warnings": _pre_warnings,
+            },
+        )
 
     # 红队 R-14：水印素材的 image_upload_id 不在顶层 upload_id 的鉴权范围内，
     # 必须逐个做归属校验，否则可把他人上传的图片下载并叠进自己的成品。
