@@ -105,3 +105,28 @@ def pytest_collection_modifyitems(config, items):
                         strict=False,
                     )
                 )
+
+@pytest.fixture()
+def register_plan():
+    """把一份原始计划登记为服务端计划，返回 plan_id。
+
+    /api/transcode 现在只认 plan_id，测试也要走同一条路径。
+    """
+    import uuid
+    from types import SimpleNamespace
+
+    from app import main as m
+    from app.models import MediaInfo
+    from app.planner import normalize_plan
+
+    def _register(raw_plan, prompt="", upload_id=None, owner="", media=None):
+        media_obj = media or MediaInfo(
+            duration_seconds=60, width=3840, height=2160, size_mb=8, upload_id=upload_id
+        )
+        normalized = normalize_plan(raw_plan, prompt, media_obj, mode="local")
+        pid = uuid.uuid4().hex
+        m._remember(m.local_plans, pid, SimpleNamespace(plan=normalized, media=media_obj))
+        m._remember(m.local_plan_context, pid, {"prompt": prompt, "owner": owner})
+        return pid
+
+    return _register

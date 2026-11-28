@@ -58,11 +58,11 @@ def _seed_record(upload_id: str) -> None:
     )
 
 
-def _payload(upload_id: str, pipeline: list[dict]) -> dict:
+def _payload(upload_id: str, plan_id: str) -> dict:
     return {
         "upload_id": upload_id,
         "filename": "demo.mp4",
-        "plan": {"title": "幂等测试", "pipeline": pipeline, "warnings": []},
+        "plan_id": plan_id,
         "media": {
             "duration_seconds": 5.0,
             "width": 1280,
@@ -99,7 +99,7 @@ def test_fingerprint_is_order_insensitive_and_upload_scoped() -> None:
     assert plan_fingerprint("u1", {"a": 1}) != plan_fingerprint("u1", {"a": 2})
 
 
-def test_concurrent_duplicate_submission_runs_only_once(monkeypatch, api) -> None:
+def test_concurrent_duplicate_submission_runs_only_once(monkeypatch, api, register_plan) -> None:
     calls: list[str] = []
     gate = threading.Event()
     started = threading.Event()
@@ -118,7 +118,8 @@ def test_concurrent_duplicate_submission_runs_only_once(monkeypatch, api) -> Non
 
     monkeypatch.setattr(main, "transcode", fake_transcode)
     _seed_record("up-idem-1")
-    payload = _payload("up-idem-1", INSPECT_ONLY)
+    payload = _payload("up-idem-1", register_plan(
+        {"title": "幂等测试", "pipeline": INSPECT_ONLY}, upload_id="up-idem-1"))
 
     first = client.post("/api/transcode", json=payload)
     assert first.status_code == 202, first.text
@@ -145,7 +146,7 @@ def test_concurrent_duplicate_submission_runs_only_once(monkeypatch, api) -> Non
     assert len(calls) == 1
 
 
-def test_different_plan_is_not_deduplicated(monkeypatch, api) -> None:
+def test_different_plan_is_not_deduplicated(monkeypatch, api, register_plan) -> None:
     seen: list[str] = []
 
     def fake_transcode(upload_id, filename, plan, media, progress_cb=None):
@@ -161,16 +162,19 @@ def test_different_plan_is_not_deduplicated(monkeypatch, api) -> None:
     monkeypatch.setattr(main, "transcode", fake_transcode)
     _seed_record("up-idem-2")
 
-    first = client.post("/api/transcode", json=_payload("up-idem-2", INSPECT_ONLY))
+    first_payload = _payload("up-idem-2", register_plan(
+        {"title": "A", "pipeline": INSPECT_ONLY}, upload_id="up-idem-2"))
+    first = client.post("/api/transcode", json=first_payload)
     assert first.status_code == 202
     _wait_status(first.json()["job_id"])
 
-    repeat = client.post("/api/transcode", json=_payload("up-idem-2", INSPECT_ONLY))
+    repeat = client.post("/api/transcode", json=first_payload)
     assert repeat.json()["deduplicated"] is True
     assert len(seen) == 1
 
     other = client.post(
-        "/api/transcode", json=_payload("up-idem-2", DIFFERENT_PLAN)
+        "/api/transcode", json=_payload(
+            "up-idem-2", register_plan({"title": "B", "pipeline": DIFFERENT_PLAN}, upload_id="up-idem-2"))
     )
     assert other.status_code == 202
     assert not other.json().get("deduplicated")
@@ -179,7 +183,7 @@ def test_different_plan_is_not_deduplicated(monkeypatch, api) -> None:
     assert len(seen) == 2
 
 
-def test_failed_job_releases_inflight_slot(monkeypatch, api) -> None:
+def test_failed_job_releases_inflight_slot(monkeypatch, api, register_plan) -> None:
     """失败不登记为已完成，用户可以原样重试。"""
     seen: list[str] = []
     outcomes = iter(
@@ -201,7 +205,8 @@ def test_failed_job_releases_inflight_slot(monkeypatch, api) -> None:
 
     monkeypatch.setattr(main, "transcode", fake_transcode)
     _seed_record("up-idem-3")
-    payload = _payload("up-idem-3", INSPECT_ONLY)
+    payload = _payload("up-idem-3", register_plan(
+        {"title": "重试", "pipeline": INSPECT_ONLY}, upload_id="up-idem-3"))
 
     failed = client.post("/api/transcode", json=payload)
     body = _wait_status(failed.json()["job_id"])

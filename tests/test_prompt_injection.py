@@ -43,6 +43,8 @@ def clean_state():
     m._transcode_jobs.clear()
     m.upload_records.clear()
     m.transcode_results.clear()
+    m.local_plans.clear()
+    m.local_plan_context.clear()
     m.planner_limiter._hits.clear()
     yield
     m._transcode_inflight.clear()
@@ -50,6 +52,8 @@ def clean_state():
     m._transcode_jobs.clear()
     m.upload_records.clear()
     m.transcode_results.clear()
+    m.local_plans.clear()
+    m.local_plan_context.clear()
     m.planner_limiter._hits.clear()
 
 
@@ -134,7 +138,7 @@ def test_planner_keeps_hex_image_upload_id() -> None:
     assert _watermark_params(plan.model_dump())["image_upload_id"] == valid
 
 
-def test_transcode_rejects_foreign_watermark_asset(api, monkeypatch) -> None:
+def test_transcode_rejects_foreign_watermark_asset(api, monkeypatch, register_plan) -> None:
     object.__setattr__(settings, "download_secret", "unit-test-secret")
     monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
     _seed("up-mine", owner="sess:a")
@@ -145,13 +149,13 @@ def test_transcode_rejects_foreign_watermark_asset(api, monkeypatch) -> None:
         json={
             "upload_id": "up-mine",
             "filename": "demo.mp4",
-            "plan": _watermark_plan("img-other"),
+            "plan_id": register_plan(_watermark_plan("img-other"), upload_id="up-mine"),
         },
     )
     assert resp.status_code == 404, resp.text
 
 
-def test_transcode_rejects_non_image_watermark_asset(api, monkeypatch) -> None:
+def test_transcode_rejects_non_image_watermark_asset(api, monkeypatch, register_plan) -> None:
     object.__setattr__(settings, "download_secret", "unit-test-secret")
     monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
     _seed("up-mine", owner="sess:a")
@@ -162,7 +166,7 @@ def test_transcode_rejects_non_image_watermark_asset(api, monkeypatch) -> None:
         json={
             "upload_id": "up-mine",
             "filename": "demo.mp4",
-            "plan": _watermark_plan("vid-same"),
+            "plan_id": register_plan(_watermark_plan("vid-same"), upload_id="up-mine"),
         },
     )
     assert resp.status_code == 400, resp.text
@@ -191,7 +195,7 @@ def test_upload_status_checks_owner_and_hides_internal_fields(api, monkeypatch) 
 # ------------------------------------------------- R-18 / R-21 元数据以探测为准
 
 
-def test_transcode_uses_probed_media_not_client_values(api, monkeypatch) -> None:
+def test_transcode_uses_probed_media_not_client_values(api, monkeypatch, register_plan) -> None:
     monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
     _seed("up-4k", owner="sess:a")
     captured: dict = {}
@@ -207,14 +211,14 @@ def test_transcode_uses_probed_media_not_client_values(api, monkeypatch) -> None
         json={
             "upload_id": "up-4k",
             "filename": "demo.mp4",
-            "plan": {
+            "plan_id": register_plan({
                 "title": "转码",
                 "pipeline": [
                     {"tool": "video.inspect", "params": {}},
                     {"tool": "local.transcode", "params": {"max_size_mb": 50}},
                     {"tool": "local.report", "params": {}},
                 ],
-            },
+            }, upload_id="up-4k"),
             # 伪造 1×1 / 1s：不能覆盖服务端记录里的 3840×2160 / 60s
             "media": {"width": 1, "height": 1, "duration_seconds": 1, "size_mb": 8},
         },
@@ -239,7 +243,8 @@ def test_media_info_rejects_degenerate_dimensions() -> None:
 # ------------------------------------------------------------- R-03 / R-06
 
 
-def test_empty_plan_is_rejected(api, monkeypatch) -> None:
+def test_inline_plan_is_rejected(api, monkeypatch) -> None:
+    """R-01/R-02：客户端直接塞 plan 对象一律 400，只认 plan_id。"""
     _seed("up-empty")
     monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
     client = TestClient(m.app)
@@ -247,7 +252,41 @@ def test_empty_plan_is_rejected(api, monkeypatch) -> None:
     assert resp.status_code == 400, resp.text
 
 
-def test_transcode_revalidation_honours_prompt(api, monkeypatch) -> None:
+def test_unknown_plan_id_is_404(api, monkeypatch) -> None:
+    _seed("up-empty")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={"upload_id": "up-empty", "plan_id": "nope"})
+    assert resp.status_code == 404, resp.text
+
+
+def test_plan_must_match_upload(api, monkeypatch, register_plan) -> None:
+    _seed("up-a")
+    _seed("up-b")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
+    pid = register_plan({"title": "转码", "pipeline": [
+        {"tool": "video.inspect", "params": {}},
+        {"tool": "local.transcode", "params": {"max_size_mb": 50}},
+    ]}, upload_id="up-a")
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={"upload_id": "up-b", "plan_id": pid})
+    assert resp.status_code == 400, resp.text
+
+
+def test_foreign_plan_is_404(api, monkeypatch, register_plan) -> None:
+    object.__setattr__(settings, "download_secret", "unit-test-secret")
+    _seed("up-mine", owner="sess:a")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
+    pid = register_plan({"title": "别人的计划", "pipeline": [
+        {"tool": "video.inspect", "params": {}},
+        {"tool": "local.transcode", "params": {"max_size_mb": 50}},
+    ]}, upload_id="up-mine", owner="sess:b")
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={"upload_id": "up-mine", "plan_id": pid})
+    assert resp.status_code == 404, resp.text
+
+
+def test_transcode_revalidation_honours_prompt(api, monkeypatch, register_plan) -> None:
     monkeypatch.setattr(m, "_request_subject", lambda request: "sess:a")
     _seed("up-nw", owner="sess:a")
     captured: dict = {}
@@ -263,8 +302,13 @@ def test_transcode_revalidation_honours_prompt(api, monkeypatch) -> None:
         json={
             "upload_id": "up-nw",
             "filename": "demo.mp4",
+            # 客户端这次提交的 prompt 不应生效：以生成计划时的 prompt 为准
             "prompt": "只截三张封面图，不要水印",
-            "plan": _watermark_plan("a1b2c3d4e5f60718"),
+            "plan_id": register_plan(
+                _watermark_plan("a1b2c3d4e5f60718"),
+                prompt="加图片水印 图片水印素材 upload_id=a1b2c3d4e5f60718 filename=logo.png",
+                upload_id="up-nw",
+            ),
         },
     )
     assert resp.status_code == 202, resp.text
@@ -273,7 +317,8 @@ def test_transcode_revalidation_honours_prompt(api, monkeypatch) -> None:
             break
         time.sleep(0.02)
     tools = [str(s.get("tool", "")) for s in captured["plan"].get("pipeline") or []]
-    assert not any(t.endswith(".watermark") for t in tools)
+    # 生成计划时要求了水印，客户端再说"不要水印"也不能把它剥掉
+    assert any(t.endswith(".watermark") for t in tools)
 
 
 # ------------------------------------------------------------- R-08 / R-09

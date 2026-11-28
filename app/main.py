@@ -154,6 +154,8 @@ def _media_limited(func):
 uploads = UploadStore(settings)
 jobs: OrderedDict[str, tuple[float, JobResponse]] = OrderedDict()
 local_plans: OrderedDict[str, tuple[float, LocalPlanResponse]] = OrderedDict()
+# 计划上下文：生成时的原始 prompt 与归属主体。转码只认 plan_id，prompt 以这里为准。
+local_plan_context: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 planner_limiter = SlidingWindowLimiter()
 
 # 服务端模式：上传记录和转码结果
@@ -1541,6 +1543,8 @@ async def create_local_plan(
         plan_download_url=_download_url(f"/api/plans/{plan_id}/plan"),
     )
     _remember(local_plans, plan_id, response)
+    _remember(local_plan_context, plan_id,
+              {"prompt": payload.prompt, "owner": _request_subject(request)})
     return response
 
 
@@ -1711,7 +1715,6 @@ async def start_transcode(payload: dict, request: Request) -> Response:
 
     _authorize_subject(request, record.get("owner"), what="素材")
     filename = payload.get("filename") or record.get("filename") or "upload.mp4"
-    raw_plan = payload.get("plan") or {}
     media = dict(payload.get("media") or {})
     # 红队 R-18/R-21：上传记录里的尺寸/时长来自服务端 ffprobe，是权威值。
     # 旧实现只在客户端没传时补齐，客户端传 width=1 即可绕过帧预算。
@@ -1719,10 +1722,25 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         if record.get(key):
             media[key] = record.get(key)
 
-    # 红队 R-03/R-06：空计划不再静默回落成一次默认转码；拒绝比"以为没操作却真转码"安全。
-    if not isinstance(raw_plan, dict) or not isinstance(raw_plan.get("pipeline"), list) \
-            or not raw_plan.get("pipeline"):
-        raise HTTPException(status_code=400, detail="计划为空或格式不正确，请先生成计划再提交。")
+    # 红队 R-01/R-02：只接受服务端签发并保存的 plan_id。
+    # 客户端不再能直接塞一份任意 plan（少步骤/多步骤/伪造意图都从这里断掉）。
+    plan_id = str(payload.get("plan_id") or "").strip()
+    if not plan_id:
+        raise HTTPException(status_code=400, detail="缺少 plan_id，请先在页面生成计划。")
+    stored_plan = _recall(local_plans, plan_id)
+    if stored_plan is None:
+        raise HTTPException(status_code=404, detail="计划不存在或已过期，请重新生成。")
+    plan_ctx = _recall(local_plan_context, plan_id) or {}
+    _authorize_subject(request, plan_ctx.get("owner"), what="执行计划")
+    # 计划与素材绑定：不能拿 A 视频的计划去跑 B 视频
+    _plan_upload = getattr(getattr(stored_plan, "media", None), "upload_id", None)
+    if _plan_upload and str(_plan_upload) != str(upload_id):
+        raise HTTPException(status_code=400, detail="计划与素材不匹配，请重新生成计划。")
+    raw_plan = stored_plan.plan.model_dump()
+    # R-03：复校验用生成计划时的原始 prompt，而不是客户端这次提交的内容
+    prompt = str(plan_ctx.get("prompt") or "")
+    if not raw_plan.get("pipeline"):
+        raise HTTPException(status_code=400, detail="计划为空，请重新生成。")
 
     # H-1 安全修复：/api/transcode 也必须过 normalize_plan 白名单校验
     # 防止客户端直连绕过工具白名单、数值上限和枚举校验
@@ -1732,8 +1750,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         media_obj = MediaInfo(**{k: v for k, v in media.items()
                                  if k in ("duration_seconds", "width", "height", "size_mb",
                                           "filename", "upload_id", "codec")})
-        # 红队 R-03：复校验必须带原始 prompt，否则"没要求水印"的过滤条件永远不成立
-        normalized = normalize_plan(raw_plan, str(payload.get("prompt") or ""), media_obj, mode="local")
+        normalized = normalize_plan(raw_plan, prompt, media_obj, mode="local")
         plan = normalized.model_dump()
     except Exception as _e:
         raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}") from _e

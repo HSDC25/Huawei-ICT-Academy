@@ -242,14 +242,12 @@ export async function runTranscode() {
 
     setTranscodeProgress(5, "DOWNLOAD / 从 OBS 拉取源文件…");
 
-    // 构建转码请求
-    const plan = state.job?.plan;
+    // 构建转码请求（只带 plan_id，计划本体在服务端）
     const transcodePayload = {
       upload_id: uploadId,
       filename: media.filename || "upload.mp4",
-      // 红队 R-03：服务端复校验要用原始 prompt 判断"是否要求水印"
-      prompt: (dom.prompt?.value || "").trim(),
-      plan: plan,
+      // R-01/R-02：只传服务端签发的 plan_id，计划与原始 prompt 以服务端存档为准
+      plan_id: state.job?.plan_id,
       media: {
         duration_seconds: media.duration_seconds,
         width: media.width,

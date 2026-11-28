@@ -47,7 +47,7 @@ def no_access_token(monkeypatch):
     monkeypatch.setattr(main, "_require_access", lambda request: None)
 
 
-def _seed(upload_id: str) -> dict:
+def _seed(upload_id: str, plan_id: str) -> dict:
     main._remember(
         main.upload_records,
         upload_id,
@@ -63,7 +63,7 @@ def _seed(upload_id: str) -> dict:
     return {
         "upload_id": upload_id,
         "filename": "demo.mp4",
-        "plan": {"title": "并发闸", "pipeline": INSPECT_ONLY, "warnings": []},
+        "plan_id": plan_id,
         "media": {
             "duration_seconds": 5.0,
             "width": 1280,
@@ -84,13 +84,13 @@ def _wait(job_id: str, timeout: float = 20.0) -> dict:
     raise AssertionError(f"任务 {job_id} 在 {timeout}s 内未结束")
 
 
-def test_rejects_with_429_when_all_slots_taken(monkeypatch) -> None:
+def test_rejects_with_429_when_all_slots_taken(monkeypatch, register_plan) -> None:
     """名额满 → 429，并且不能在 _transcode_jobs 里留下幽灵任务。"""
     sem = threading.BoundedSemaphore(1)
     sem.acquire()  # 模拟已有任务占满
     monkeypatch.setattr(main, "_TRANSCODE_SEM", sem)
 
-    payload = _seed("up-gate-1")
+    payload = _seed("up-gate-1", register_plan({"title": "并发闸", "pipeline": INSPECT_ONLY}, upload_id="up-gate-1"))
     resp = client.post("/api/transcode", json=payload)
 
     assert resp.status_code == 429, resp.text
@@ -102,13 +102,13 @@ def test_rejects_with_429_when_all_slots_taken(monkeypatch) -> None:
     sem.release()
 
 
-def test_slot_is_released_after_job_finishes(monkeypatch) -> None:
+def test_slot_is_released_after_job_finishes(monkeypatch, register_plan) -> None:
     """跑完必须还名额，否则闸只会越来越紧，最后永久卡死。"""
     sem = threading.BoundedSemaphore(2)
     monkeypatch.setattr(main, "_TRANSCODE_SEM", sem)
 
     before = sem._value  # noqa: SLF001 私有属性仅用于断言名额数
-    resp = client.post("/api/transcode", json=_seed("up-gate-2"))
+    resp = client.post("/api/transcode", json=_seed("up-gate-2", register_plan({"title": "并发闸", "pipeline": INSPECT_ONLY}, upload_id="up-gate-2")))
     assert resp.status_code == 202, resp.text
     body = _wait(resp.json()["job_id"])
     assert body["status"] in ("succeeded", "failed")
@@ -119,7 +119,7 @@ def test_slot_is_released_after_job_finishes(monkeypatch) -> None:
     assert sem._value == before, (before, sem._value)  # noqa: SLF001
 
 
-def test_failing_job_still_releases_slot(monkeypatch) -> None:
+def test_failing_job_still_releases_slot(monkeypatch, register_plan) -> None:
     """失败路径同样要还名额：旧代码只在成功分支收尾时容易漏掉。"""
 
     def boom(*args, **kwargs):
@@ -129,7 +129,7 @@ def test_failing_job_still_releases_slot(monkeypatch) -> None:
     sem = threading.BoundedSemaphore(1)
     monkeypatch.setattr(main, "_TRANSCODE_SEM", sem)
 
-    resp = client.post("/api/transcode", json=_seed("up-gate-3"))
+    resp = client.post("/api/transcode", json=_seed("up-gate-3", register_plan({"title": "并发闸", "pipeline": INSPECT_ONLY}, upload_id="up-gate-3")))
     assert resp.status_code == 202, resp.text
     body = _wait(resp.json()["job_id"])
     assert body["status"] == "failed"
