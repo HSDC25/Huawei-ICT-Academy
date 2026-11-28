@@ -731,6 +731,8 @@ def check_obs_access(ttl: float = 60.0) -> tuple[bool, str]:
     global _obs_access_cache
     # 未配置 OBS 的本地开发/测试环境不做预检（交给实际上传阶段按原逻辑报错），
     # 否则没有 obsutil 或凭证的机器会在 init 就被 503，既有用例与本地开发全挂。
+    if not getattr(settings, "obs_access_precheck", True):
+        return True, ""
     if not settings.obs_ak or not settings.obs_sk:
         return True, ""
     now = time.monotonic()

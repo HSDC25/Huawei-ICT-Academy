@@ -11,6 +11,8 @@ os.environ["ACCESS_TOKEN"] = ""
 os.environ["DOWNLOAD_SECRET"] = ""
 os.environ["ALLOW_INSECURE_ACCESS"] = "1"
 os.environ["ALLOW_INSECURE_DOWNLOADS"] = "1"
+# 测试环境关闭 OBS 上传预检：避免用过期 STS 凭证真实调 obsutil 导致 init 503、拖慢用例。
+os.environ["OBS_ACCESS_PRECHECK"] = "0"
 # 限流桶：变量名必须与 app/config.py 里读取的完全一致，否则写了也不生效。
 os.environ["RATE_LIMIT_PLANS_PER_MINUTE"] = "9999"
 os.environ["RATE_LIMIT_JOBS_PER_MINUTE"] = "9999"

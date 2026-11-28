@@ -211,6 +211,12 @@ class Settings:
     upload_process_concurrency: int = field(
         default_factory=lambda: max(1, _env_int("UPLOAD_PROCESS_CONCURRENCY", 2))
     )
+    # 上传 init 阶段是否预检 OBS 凭证（凭证过期时立刻拒绝，避免传完才失败）。
+    # 默认开；测试/本地无有效凭证的环境设 OBS_ACCESS_PRECHECK=0 关闭。
+    obs_access_precheck: bool = field(
+        default_factory=lambda: os.getenv("OBS_ACCESS_PRECHECK", "1").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
     allow_insecure_downloads: bool = field(
         default_factory=lambda: os.getenv("ALLOW_INSECURE_DOWNLOADS", "0").strip().lower()
         in {"1", "true", "yes", "on"}
