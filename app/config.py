@@ -143,6 +143,13 @@ class Settings:
             "TRANSCODE_CONCURRENCY", _env_int("TRANSCODE_CONCURRENCY", 2), 1, 8
         )
     )
+    # R-19：单任务墙钟预算（秒）。complete 逐帧在大磁盘机器上可能跑数小时，
+    # 给整个 transcode() 一个上限，超时按 failed 收尾，不无限占用并发名额。
+    transcode_max_seconds: int = field(
+        default_factory=lambda: _clamp_int(
+            "TRANSCODE_MAX_SECONDS", _env_int("TRANSCODE_MAX_SECONDS", 7200), 60, 86400
+        )
+    )
     # 完整逐帧不设固定帧数上限：按"可用磁盘 + 可用内存"动态折算可导出的帧数。
     # frame_budget_mb=0 表示自动（min(磁盘剩余*0.6, 可用内存*0.35)）；显式指定则作为硬预算。
     frame_budget_mb: int = field(

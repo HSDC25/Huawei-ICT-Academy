@@ -391,3 +391,29 @@ def test_estimate_prefers_probed_record(api) -> None:
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["frames"] == 1800
+
+
+
+# ------------------------------------------------------------- R-19 墙钟预算
+
+
+def test_frames_respects_job_deadline(tmp_path, monkeypatch) -> None:
+    """R-19：墙钟预算用尽时不再起 FFmpeg，直接返回已产出的帧。"""
+    import time as _time
+    from pathlib import Path
+
+    from app import transcode_service as ts
+
+    def _boom(*a, **k):
+        raise AssertionError("预算用尽后不应再调 FFmpeg")
+
+    monkeypatch.setattr(ts, "_run_ffmpeg", _boom)
+    out = ts._extract_thumbnails(
+        Path("dummy.mp4"), tmp_path, count=0, duration=60,
+        mode="complete", deadline=_time.monotonic() - 1,
+    )
+    assert out == []
+
+
+def test_transcode_max_seconds_setting() -> None:
+    assert settings.transcode_max_seconds >= 60

@@ -1507,6 +1507,7 @@ def _extract_thumbnails(
     max_frames: int = 0,
     jxl_distance: float = 1.0,
     jxl_effort: int = 7,
+    deadline: float | None = None,
 ) -> list[Path]:
     """从源视频截帧。
 
@@ -1545,6 +1546,9 @@ def _extract_thumbnails(
         count = max(1, min(120, count))
         _log.info(f"[Frames] count mode: {count} frames from {duration:.1f}s, HDR={is_hdr}")
         for i in range(count):
+            if deadline is not None and deadline - time.monotonic() <= 0:
+                _log.info("[Frames] count 模式遇到任务墙钟预算，提前结束")
+                break
             point = duration * ((i + 1) / (count + 1))
             tag = f"frame-{i+1:04d} @ {point:.1f}s/{duration:.1f}s"
             if is_hdr and want_hdr:
@@ -1637,6 +1641,19 @@ def _extract_thumbnails(
     # 批量路径不产 AVIF：libaom image2 序列只有首帧可靠，其余是空壳（见文档结论）。
     # 上限由调用方按"磁盘/内存预算"算好后传入（max_frames=0 表示不限制）
     timeout = 600 if mode == "complete" else 300
+
+    # R-19：服从任务级墙钟预算，剩余不足就不再起新的 FFmpeg 进程。
+    def _batch(args: list[str], to: int) -> tuple[bool, str]:
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False, "任务墙钟预算已用尽"
+            to = max(30, min(to, int(rem)))
+        return _run_ffmpeg(args, timeout=to)
+
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        _log.info("[Frames] 任务墙钟预算已用尽，跳过截帧")
+        return frames
     if mode == "complete":
         cap = max_frames
         if cap:
@@ -1674,7 +1691,7 @@ def _extract_thumbnails(
             jxl_args += ["-frames:v", str(cap)]
         jxl_args += ["-y", jxl_pattern]
         jxl_timeout = _bulk_encode_timeout(cap, per_frame=1.0, minimum=timeout) if cap else timeout
-        ok, err = _run_ffmpeg(jxl_args, timeout=jxl_timeout)
+        ok, err = _batch(jxl_args, jxl_timeout)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jxl"))
             frames.extend(gen)
@@ -1693,7 +1710,7 @@ def _extract_thumbnails(
         jpg_args = ["-i", str(video_path), "-fps_mode", "passthrough", "-vf", jpg_vf,
                     "-f", "image2", "-frames:v", str(FRAME_PREVIEW_LIMIT),
                     "-q:v", "2", "-y", jpg_pattern]
-        ok, err = _run_ffmpeg(jpg_args, timeout=180)
+        ok, err = _batch(jpg_args, 180)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
             frames.extend(gen)
@@ -1709,7 +1726,7 @@ def _extract_thumbnails(
         if cap:
             jpg_args += ["-frames:v", str(cap)]
         jpg_args += ["-y", jpg_pattern]
-        ok, err = _run_ffmpeg(jpg_args, timeout=timeout)
+        ok, err = _batch(jpg_args, timeout)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
             frames.extend(gen)
@@ -1723,7 +1740,7 @@ def _extract_thumbnails(
         if cap:
             jpg_args += ["-frames:v", str(cap)]
         jpg_args += ["-y", jpg_pattern]
-        ok, err = _run_ffmpeg(jpg_args, timeout=timeout)
+        ok, err = _batch(jpg_args, timeout)
         if ok:
             gen = sorted(output_dir.glob("frame_*.jpg"))
             frames.extend(gen)
@@ -2047,6 +2064,8 @@ def transcode(
     返回结果字典。
     """
     started = time.time()
+    # R-19：任务级墙钟预算，超时按 failed 收尾，避免无限占用 _TRANSCODE_SEM 名额。
+    deadline = started + float(settings.transcode_max_seconds)
 
     def report(pct: float, stage: str) -> None:
         if progress_cb:
@@ -2074,6 +2093,14 @@ def transcode(
         "frames_capped": False,
         "error": None,
     }
+
+    def _expired() -> bool:
+        return time.monotonic() > deadline
+
+    def _timeout(stage: str) -> dict[str, Any]:
+        result["status"] = "failed"
+        result["error"] = f"任务超过最长执行时间 {settings.transcode_max_seconds}s（{stage}）。"
+        return result
 
     pipeline = plan.get("pipeline", [])
     # 计划标题用于产物命名（中文名 + 时间戳），normalize_plan 后的计划里带 title
@@ -2377,6 +2404,8 @@ def transcode(
         frames_total = 0
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
         frame_urls: list[str] = []
+        if _expired():
+            return _timeout("媒体操作前")
         if gif_step or frames_step or resize_step or audio_step:
             # 红队 R-07：下面是 if/elif 链，同类多操作只会执行第一个。
             # 完整的多产物并行执行是另一次重构，这里先把"被跳过"说出来，不再静默丢失。
@@ -2467,7 +2496,7 @@ def transcode(
                     frames_out = _extract_thumbnails(
                         source_path, seq2, count=max(1, cnt), duration=duration,
                         is_hdr=is_hdr, want_hdr=True, max_length=1920, color_meta=meta,
-                        mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort)
+                        mode=frames_mode, max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort, deadline=deadline)
                     frame_files = frames_out if isinstance(frames_out, list) else []
                 else:
                     if frames_mode == "complete":
@@ -2477,7 +2506,7 @@ def transcode(
                         frames_out = _extract_thumbnails(
                             source_path, seq2, count=0, duration=duration,
                             is_hdr=is_hdr, want_hdr=want_hdr_frames, max_length=1920,
-                            color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort)
+                            color_meta=meta, mode="complete", max_frames=frame_cap, jxl_distance=_jxl_distance, jxl_effort=_jxl_effort, deadline=deadline)
                         frame_files = frames_out if isinstance(frames_out, list) else []
                     else:
                         ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
@@ -2560,7 +2589,7 @@ def transcode(
                     fr_result = _extract_thumbnails(
                         source_path, seq_r, count=1, duration=duration,
                         is_hdr=is_hdr, want_hdr=True, max_length=0, color_meta=meta,
-                        mode="count")
+                        mode="count", deadline=deadline)
                     if "error" in fr_result:
                         result["status"] = "failed"; result["error"] = fr_result["error"]; return result
                     # 找到产出的 HDR 文件作为缩放源
@@ -2775,7 +2804,9 @@ def transcode(
                 else:
                     _hdr_note = ""
                 _log.info(f"[Transcode] running ffmpeg (encode -> {video_container}){_hdr_note}...")
-                ok, msg = _run_ffmpeg_progress(args, 1800, encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
+                ok, msg = _run_ffmpeg_progress(
+                    args, min(1800, max(60, int(deadline - time.monotonic()))),
+                    encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
                 if not ok:
                     result["status"] = "failed"
                     result["error"] = f"FFmpeg 转码失败: {msg}"
@@ -2851,7 +2882,7 @@ def transcode(
             frames = _extract_thumbnails(
                 frames_source, frames_dir, shot_count, duration,
                 is_hdr=is_hdr, want_hdr=want_hdr, max_length=max_len, color_meta=meta,
-                mode=shot_mode, fps_value=shot_fps, max_frames=shot_cap,
+                mode=shot_mode, fps_value=shot_fps, max_frames=shot_cap, deadline=deadline,
             )
             # 帧数 = 去重后的帧号数量（同帧号可能多后缀：count 有 avif+jxl+jpg；
             # 批量 HDR 有 jxl+jpg；SDR 仅 jpg），按 stem 去重才是真实帧数
@@ -2931,6 +2962,8 @@ def transcode(
                             frame_urls.append(url)
                             result["frames"].append({"name": frame.name, "url": url})
 
+        if _expired():
+            return _timeout("上传前")
         # 5. 上传结果到 OBS（仅重编码时上传；仅截帧时复用源文件）
         if needs_video_encode:
             output_key = obs_key(upload_id, output_filename, out_ns)
