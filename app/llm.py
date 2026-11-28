@@ -34,8 +34,12 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
    media.clip：按时间裁剪片段，参数 start(秒)、end(秒)、precise(布尔，是否精确重编码)。用户说"裁剪第X到第Y秒"时用。
    media.highlight：智能识别高光并裁剪，参数 interval(抽帧间隔秒)、top_k(段数)、instruction。用户说"剪出精彩片段/高光"时用。
    片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
-2. mpc.transcode：转码。参数：max_size_mb(1-4096)、container 固定 mp4、codec 固定 h264、
-   resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。可压缩视频。
+2. mpc.transcode：转码 / 换格式。参数：max_size_mb(1-4096)、format(目标格式)、
+   container(mp4/mkv/mov，与 format 一致)、codec 固定 h264、
+   resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
+   format 取值：视频 mp4/mkv/mov；图片 png/jpg/webp。用户说"转成 MKV""换成 WebP"
+   "转成 png 格式"时用它，且只填 format、不要臆造目标体积——仅换容器时后端会走
+   流拷贝（不重编码），指定体积反而会强制重编码。用户没提格式时不要填 format。
 3. mpc.watermark：水印。参数：text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
    style(text 文字/image 图片/tiled 全屏斜纹/invisible 盲水印，默认 text)、
    图片水印需 image_upload_id(已上传图片素材的 upload_id)与 image_filename；
@@ -48,7 +52,9 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 
 业务约束：
 - 服务端 FFmpeg 通过 OBS 读取源对象并写回结果；未上传文件时，计划仍可生成，但必须提示源文件尚未进入 OBS。
-- 支持 MP4/H.264、文字/图片/全屏斜纹/隐形弱可见水印和 JPG/HDR 截图；不支持 WebM、GIF、视频指纹或删除文件。
+- 支持 MP4/MKV/MOV 容器（H.264 或 HDR 时的 HEVC 10bit）、文字/图片/全屏斜纹/隐形弱可见水印和 JPG/HDR 截图；不支持 WebM、GIF、视频指纹或删除文件。
+- 图片源可直接换格式（png/jpg/webp），此时 plan 里放一个 mpc.transcode 步骤并填 format 即可，
+  不要同时给 max_size_mb 或 resolution。
 - 不得编造已经完成的上传、转码、耗时或画质数据；你只在做计划。
 - 未指定目标体积但提到“发微信”时，默认 50 MB。
 - 未指定截图数量但明确要封面时，默认 3 帧。
@@ -99,8 +105,9 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
    media.clip：按时间裁剪片段，参数 start(秒)、end(秒)、precise(布尔)。用户说"裁剪第X到第Y秒"时用。
    media.highlight：智能识别高光并裁剪，参数 interval、top_k、instruction。用户说"剪出精彩片段/高光"时用。
    片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
-2. local.transcode：服务端转码，参数 max_size_mb(1-4096)、container 固定 mp4、（仅当用户明确提出体积/压缩要求时才设置 max_size_mb；用户未提体积则省略此参数表示不压缩）
+2. local.transcode：服务端转码 / 换格式，参数 max_size_mb(1-4096)、format(目标格式：视频 mp4/mkv/mov，图片 png/jpg/webp)、container(与 format 一致，默认 mp4)、（仅当用户明确提出体积/压缩要求时才设置 max_size_mb；用户未提体积则省略此参数表示不压缩）
    codec 固定 h264、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
+   用户只说"转成 MKV""换成 WebP"时只填 format，不要臆造体积——仅换容器走流拷贝，指定体积会强制重编码。
 3. local.watermark：水印，参数 text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
    style(text/image/tiled/invisible，默认 text)；图片水印需 image_upload_id 与 image_filename；
    tiled 可用 opacity、angle、spacing、color；invisible 为 DWT-DCT 盲水印，仅图片生效、视频跳过。

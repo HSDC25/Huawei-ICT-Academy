@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .models import (
+    IMAGE_OUTPUT_FORMATS,
+    VIDEO_OUTPUT_FORMATS,
+    normalize_target_format,
+)
 from .obs import (
     bucket_usage_bytes,
     download_from_obs,
@@ -367,6 +372,10 @@ FRAME_PREVIEW_LIMIT = 6
 WM_IMAGE_SHORT_SIDE_RATIO = 0.22
 WM_IMAGE_MIN_PX = 64      # 再小就成噪点，低于此值不缩
 WM_IMAGE_MAX_PX = 576     # 再大就盖住画面主体，高于此值不放大
+
+# 目标格式（2026-11-28「格式转换」）：白名单与归一化放在 models 里，
+# 因为 planner 做参数净化时要用同一份定义，而本模块已反向依赖 planner。
+# 这里保留同名别名，模块内直接可用，也方便测试从两个位置任一导入。
 
 # 隐形水印两档（2026-11-24 用户要求"给用户两个选择"）：
 #   invisible        护画质：只嵌亮度，色度回填原图 → 画面基本无损，抗压缩弱
@@ -907,17 +916,24 @@ def _build_transcode_args(
     wm_style: str = "text",
     wm_opacity: float = 1.0,
     wm_extra: dict | None = None,
+    container: str = "mp4",
 ) -> list[str]:
     """构建 ffmpeg 参数。
 
     preserve_hdr=True 且源是 HDR 时：不做任何 tonemap/scale/format 转换，
     用 libx265 + yuv420p10le + 源色彩标签，保 HDR 原样。否则走 SDR 路径。
+
+    container 决定输出容器（mp4/mkv/mov）。注意 mp4 专属的两个参数必须在
+    非 mp4 时摘掉，否则 ffmpeg 直接报错：
+      - `-tag:v hvc1`   只对 mp4 有意义（mkv 不认）
+      - `-movflags`     是 mov/mp4 复用器的私有选项（matroska 不认）
     """
     cm = color_meta or {}
     prim = cm.get("color_primaries") or "bt709"
     trc = cm.get("color_transfer") or "bt709"
     matrix = cm.get("color_space") or "bt709"
     preserve = bool(preserve_hdr and is_hdr)
+    _is_mp4 = str(container or "mp4").lower() == "mp4"
 
     # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
     scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
@@ -1031,10 +1047,14 @@ def _build_transcode_args(
             "-x265-params",
             f"colorprim={prim}:transfer={trc}:colormatrix={matrix}:range=limited",
             "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
-            "-color_range", "tv", "-tag:v", "hvc1",
+            "-color_range", "tv",
             "-c:a", "copy",
-            "-movflags", "+faststart", "-fps_mode", "passthrough",
+            "-fps_mode", "passthrough",
         ])
+        if _is_mp4:
+            # hvc1 让 QuickTime/Safari 认 HDR；faststart 让网页边下边播。
+            # 换到 mkv/mov 时这两项必须摘掉，否则复用器直接报未知选项。
+            args.extend(["-tag:v", "hvc1", "-movflags", "+faststart"])
         if not high_quality:
             target_kbps = (target_mb * 8 * 1024) / duration
             video_kbps = max(160, min(20000, target_kbps * 0.6))
@@ -1057,8 +1077,10 @@ def _build_transcode_args(
             "-color_primaries", "bt709", "-color_trc", "bt709",
             "-colorspace", "bt709", "-color_range", "tv",
             "-c:a", "copy",
-            "-movflags", "+faststart", "-fps_mode", "passthrough",
+            "-fps_mode", "passthrough",
         ])
+        if _is_mp4:
+            args.extend(["-movflags", "+faststart"])
         if not high_quality:
             source_kbps = (source_size_mb * 8 * 1024) / duration if duration > 0 else 0
             target_kbps = (target_mb * 8 * 1024) / duration
@@ -1948,6 +1970,55 @@ def _watermark_variant_label(style: str, position: str) -> str:
     return pos or "水印"
 
 
+def remux_to_container(src: Path, dst: Path, container: str) -> tuple[bool, str]:
+    """只换容器、不重编码（`-c copy` 直通）。
+
+    对齐 MyApplication2 主页 `shouldStreamCopy()` 的语义：用户说「转成 MKV」时，
+    真正需要的只是换个封装，重新编码既慢又损画质。流拷贝还能天然保住 HDR
+    色彩元数据——比"解码再编码一遍"更可靠。
+
+    刻意只映射 v/a/s 三类流：`-map 0` 会把相机写入的 mett 数据轨一起带上，
+    而 matroska 复用器认不出 codec=none 的轨，会直接把整单任务报错。
+    mp4 目标的数据轨由调用方用 mp4_tracks 补回。
+    """
+    args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c", "copy"]
+    if str(container).lower() == "mp4":
+        # mp4 目标补 faststart，让网页能边下边播
+        args += ["-movflags", "+faststart"]
+    args += ["-y", str(dst)]
+    return _run_ffmpeg(args, timeout=1800)
+
+
+def _can_remux_container(
+    *,
+    source_ext: str,
+    container: str,
+    transcode_params: dict,
+    has_watermark: bool,
+    has_media_op: bool,
+) -> bool:
+    """判断能否走「仅换容器」的流拷贝路径。
+
+    条件刻意收紧——remux 无法满足任何"改变画面"的诉求，只要有一项动到像素
+    就必须退回常规编码：
+      - 有水印 / 裁剪 / 高光 / GIF → 必须重编码；
+      - 指定了目标体积或分辨率 → 必须重编码；
+      - 目标容器与源扩展名相同 → 调用方应直接复用源文件，不必 remux。
+    """
+    if has_watermark or has_media_op:
+        return False
+    target = str(container or "").lower()
+    if target not in VIDEO_OUTPUT_FORMATS:
+        return False
+    if target == str(source_ext or "").lower():
+        return False
+    if transcode_params.get("max_size_mb"):
+        return False
+    if str(transcode_params.get("resolution", "source") or "source").lower() != "source":
+        return False
+    return True
+
+
 def transcode(
     upload_id: str,
     filename: str,
@@ -2013,6 +2084,11 @@ def transcode(
     frames_step = next((s for s in pipeline if s.get("tool", "") == "media.frames"), None)
     resize_step = next((s for s in pipeline if s.get("tool", "") == "media.resize"), None)
     audio_step = next((s for s in pipeline if s.get("tool", "") == "media.audio"), None)
+
+    # 目标格式（2026-11-28「格式转换」）：只认规范名，不认就留空 = 保持源格式。
+    # 放在这里统一取，图片分支和视频分支各按自己的白名单过滤一次，
+    # 避免"图片要 mkv"这种非法组合被硬塞进扩展名，产出一个打不开的文件。
+    _raw_target_format = str((transcode_step or {}).get("params", {}).get("format", "") or "")
 
     target_mb = float(transcode_step["params"]["max_size_mb"]) if (transcode_step and transcode_step.get("params", {}).get("max_size_mb")) else None
     duration = float(media.get("duration_seconds") or 0)
@@ -2517,7 +2593,18 @@ def transcode(
             # 多份水印 = **多个变体文件，不是多层叠加**（2026-11-23 用户明确口径）：
             # "隐形一个图，四个角每个角一个，斜纹也是" —— 6 份水印出 6 张图，
             # 每张只带一种水印；旧实现是把 6 层糊在同一张上，最终只剩四角文字看得见。
-            out_ext = src_ext if src_ext in STILL_IMAGE_EXTS else "png"
+            # 目标扩展名：显式指定优先（转 PNG/WebP），否则沿用源格式。
+            # 这里的 src_ext 就是「保持原格式」，所以纯格式转换只需把 format 传进来。
+            _img_target = normalize_target_format(_raw_target_format, IMAGE_OUTPUT_FORMATS)
+            out_ext = _img_target or (src_ext if src_ext in STILL_IMAGE_EXTS else "png")
+            if _img_target and _img_target != src_ext:
+                _log.info(f"[Transcode] image format convert: {src_ext} -> {_img_target}")
+                if _img_target == "jpg":
+                    # 对齐 App 的提示口径：JPEG 没有透明通道，带 alpha 的源会变黑底
+                    result["warnings"] = result.get("warnings", []) + [
+                        "JPEG 不支持透明通道，若源图含透明区域会变为不透明底色；"
+                        "需要保留透明请选 PNG 或 WebP。"
+                    ]
             output_path = tmp / "output" / f"{stem}.{out_ext}"
             output_path.parent.mkdir(parents=True, exist_ok=True)
             steps_to_apply = [s for s in (watermark_steps or [watermark_step]) if s]
@@ -2586,46 +2673,75 @@ def transcode(
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path
             result["output_kind"] = "image"
+            result["target_format"] = out_ext
         elif needs_video_encode:
-            output_filename = f"{stem}.mp4"
+            # 目标容器：显式指定优先（mp4/mkv/mov），否则维持 mp4 —— 既是历史行为，
+            # 也正是 MyApplication2 主页 getFormatsForMediaType(VIDEO)[0] 的默认值。
+            video_container = normalize_target_format(_raw_target_format, VIDEO_OUTPUT_FORMATS) or "mp4"
+            output_filename = f"{stem}.{video_container}"
             output_path = tmp / "output" / output_filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
             # 从计划参数提取目标分辨率，转为 target_height
             _res_map = {"2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480}
-            _resolution = transcode_step.get("params", {}).get("resolution", "source") if transcode_step else "source"
+            _tparams = (transcode_step or {}).get("params", {}) or {}
+            _resolution = _tparams.get("resolution", "source")
             target_height = _res_map.get(_resolution, 0)  # source → 0（不缩放）
             if target_height:
                 _log.info(f"[Transcode] target resolution: {_resolution} (scale to height {target_height})")
             _wm_pos = watermark_step.get("params", {}).get("position", "BottomRight") if watermark_step else "BottomRight"
             _wm_text = str(watermark_step.get("params", {}).get("text", "")) if watermark_step else ""
-            args = _build_transcode_args(
-                encode_source, output_path, target_mb, encode_duration, source_size_mb,
-                watermark_path,
-                _wm_pos,
-                _wm_text,
-                width,
-                height,
-                is_hdr=is_hdr,
-                color_meta=meta,
-                preserve_hdr=preserve_hdr,
-                target_height=target_height,
-                wm_style=wm_style,
-                wm_opacity=wm_opacity,
-                wm_extra=wm_extra,
-            )
-            # 日志措辞必须分清两条路：preserve_hdr 下是原样搬运色彩元数据（不 tonemap），
-            # 只有 preserve_hdr=False 才真做 HLG→SDR 转换。以前一律写 "tone mapping"，
-            # 排查时会把「HDR 原样保留」误判成「被转成 SDR 了」。
-            if is_hdr:
-                _hdr_note = " + HDR 原样保留" if preserve_hdr else " + HDR tone mapping"
-            else:
-                _hdr_note = ""
-            _log.info(f"[Transcode] running ffmpeg (encode){_hdr_note}...")
-            ok, msg = _run_ffmpeg_progress(args, 1800, encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
-            if not ok:
-                result["status"] = "failed"
-                result["error"] = f"FFmpeg 转码失败: {msg}"
-                return result
+
+            # 3a. 仅换容器 → 直接流拷贝（快且无损，还能原样保住 HDR 元数据）。
+            # 这是 App 主页 shouldStreamCopy() 的等价逻辑：只有"改封装"这一个诉求时
+            # 不该付出重编码的代价。remux 失败不致命，退回常规编码路径。
+            _remuxed = False
+            if _can_remux_container(
+                source_ext=src_ext,
+                container=video_container,
+                transcode_params=_tparams,
+                has_watermark=bool(watermark_step),
+                has_media_op=bool(media_op or clip_step or highlight_step or gif_step),
+            ):
+                _log.info(f"[Transcode] 仅换容器 {src_ext} -> {video_container}，走 -c copy")
+                _rok, _rmsg = remux_to_container(source_path, output_path, video_container)
+                if _rok and output_path.exists():
+                    _remuxed = True
+                    result["remuxed"] = True
+                    result["target_format"] = video_container
+                    report(60, "换容器完成")
+                else:
+                    _log.info(f"[Transcode] remux 失败，退回重编码：{str(_rmsg)[:150]}")
+
+            if not _remuxed:
+                args = _build_transcode_args(
+                    encode_source, output_path, target_mb, encode_duration, source_size_mb,
+                    watermark_path,
+                    _wm_pos,
+                    _wm_text,
+                    width,
+                    height,
+                    is_hdr=is_hdr,
+                    color_meta=meta,
+                    preserve_hdr=preserve_hdr,
+                    target_height=target_height,
+                    wm_style=wm_style,
+                    wm_opacity=wm_opacity,
+                    wm_extra=wm_extra,
+                    container=video_container,
+                )
+                # 日志措辞必须分清两条路：preserve_hdr 下是原样搬运色彩元数据（不 tonemap），
+                # 只有 preserve_hdr=False 才真做 HLG→SDR 转换。以前一律写 "tone mapping"，
+                # 排查时会把「HDR 原样保留」误判成「被转成 SDR 了」。
+                if is_hdr:
+                    _hdr_note = " + HDR 原样保留" if preserve_hdr else " + HDR tone mapping"
+                else:
+                    _hdr_note = ""
+                _log.info(f"[Transcode] running ffmpeg (encode -> {video_container}){_hdr_note}...")
+                ok, msg = _run_ffmpeg_progress(args, 1800, encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
+                if not ok:
+                    result["status"] = "failed"
+                    result["error"] = f"FFmpeg 转码失败: {msg}"
+                    return result
             out_meta = probe_metadata(output_path)
             if preserve_hdr and is_hdr and (
                 out_meta.get("color_primaries") != meta.get("color_primaries")

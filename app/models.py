@@ -24,6 +24,35 @@ ToolName = Literal[
     "local.bundle",
 ]
 
+# 目标格式白名单（2026-11-28「格式转换」）。
+# 取值对齐 MyApplication2 主页的格式表（ConverterModels.ets 的 IMAGE_FORMATS /
+# VIDEO_FORMATS）：图片 JPG/PNG/WebP，视频 MP4/MKV/MOV。AVIF 不做输出——
+# 无 GPU 机器上 libaom 编一张 1080p 要十几秒，放进交互链路不划算。
+#
+# 放在 models 里而不是 transcode_service：planner 要用它做参数净化，
+# 而 transcode_service 已经反过来 import planner，写在任一侧都会成环。
+IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
+VIDEO_OUTPUT_FORMATS = ("mp4", "mkv", "mov")
+
+_TARGET_FORMAT_ALIASES = {
+    "jpeg": "jpg",
+    "pjpeg": "jpg",
+    "matroska": "mkv",
+    "m4v": "mp4",
+    "quicktime": "mov",
+}
+
+
+def normalize_target_format(raw: Any, allowed: tuple[str, ...]) -> str:
+    """把用户/模型给的目标格式归一化，非法值返回空串（= 保持源格式）。
+
+    只判断"认不认得"，不做猜测：给图片指定 mkv 时返回空串，让调用方走默认
+    路径，而不是硬塞一个扩展名把产物写成打不开的文件。
+    """
+    token = str(raw or "").strip().lower().lstrip(".")
+    token = _TARGET_FORMAT_ALIASES.get(token, token)
+    return token if token in allowed else ""
+
 
 class MediaInfo(BaseModel):
     # kind / probe_status 都要容纳 "image"：上传单张图片时服务端就是这么标的，

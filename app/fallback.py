@@ -1,7 +1,14 @@
 import re
 from typing import Any
 
-from .models import ActionStep, AgentPlan, MediaInfo
+from .models import (
+    IMAGE_OUTPUT_FORMATS,
+    VIDEO_OUTPUT_FORMATS,
+    ActionStep,
+    AgentPlan,
+    MediaInfo,
+    normalize_target_format,
+)
 
 
 def _extract_target_mb(prompt: str) -> float | None:
@@ -369,6 +376,35 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
     return specs, warnings
 
 
+def _extract_target_format(prompt: str, allowed: tuple[str, ...]) -> str:
+    """从自然语言里认出"目标格式"（2026-11-28 格式转换入口）。
+
+    只匹配**动词 + 格式名**的搭配，不做裸格式名扫描：
+    "把 png 压到 50MB" 里的 png 是源格式描述，不是目标格式；一旦当成目标格式，
+    用户会拿到一张名字没变、内容被重编码的图，比不识别更糟。
+    allowed 决定"图片只认 png/jpg/webp、视频只认 mp4/mkv/mov"。
+    """
+    text = re.sub(r"\s+", " ", prompt).lower()
+    names = "|".join(re.escape(x) for x in allowed) + "|jpeg"
+    # 动词表要覆盖口语里的各种说法：转成/转为/转换成/换成/改为/导出为/保存成…
+    # 漏一个就会表现为"用户明明说了要 MKV，计划里却没有格式参数"。
+    verbs = (
+        r"(?:转换(?:到|成|为)?|转(?:成|为|到)?|换成|换为|改成|改为|"
+        r"导出(?:成|为)?|输出(?:成|为)?|保存(?:成|为)|另存(?:为)?|存成|存为|变成)"
+    )
+    patterns = (
+        rf"{verbs}\s*(?:格式\s*)?(?:为|成)?\s*({names})\b",
+        rf"({names})\s*格式",
+        rf"\b(?:to|into)\s+({names})\b",
+    )
+    for pat in patterns:
+        m = re.search(pat, text)
+        if m:
+            token = m.group(1).lower()
+            return normalize_target_format(token, allowed)
+    return ""
+
+
 def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
     local_mode = mode == "local"
     tool_prefix = "local" if local_mode else "mpc"
@@ -437,6 +473,21 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                             "percent": 0, "fmt": ""},
                 )
             )
+        # 图片格式转换（2026-11-28）：只换编码格式，不动尺寸、不叠水印。
+        # 目标格式与源格式相同时不建步骤 —— 否则会白白重编码一遍（有损）。
+        _img_target = _extract_target_format(compact, IMAGE_OUTPUT_FORMATS)
+        _src_img_ext = media.filename.rsplit(".", 1)[-1].lower() if "." in media.filename else ""
+        _img_convert = bool(_img_target) and _img_target != _src_img_ext
+        if _img_convert:
+            img_steps.append(
+                ActionStep(
+                    id="convert",
+                    tool=f"{tool_prefix}.transcode",  # type: ignore[arg-type]
+                    title=f"转换为 {_img_target.upper()}",
+                    description=f"把图片重新编码为 {_img_target.upper()}，保持原分辨率与画面内容。",
+                    params={"max_size_mb": None, "format": _img_target},
+                )
+            )
         if _wants_bundle(compact):
             img_steps.append(
                 ActionStep(
@@ -456,20 +507,32 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 params={"include": ["size"]},
             )
         )
-        if not (img_specs or _img_resize):
-            warnings.append("只识别到一张图片，没有明确的水印或缩放需求；图片将原样回传，不重编码。")
+        if not (img_specs or _img_resize or _img_target):
+            warnings.append("只识别到一张图片，没有明确的水印、格式或缩放需求；图片将原样回传，不重编码。")
+        if _img_target and not _img_convert and not (img_specs or _img_resize):
+            # 用户确实提了格式，只是"源已经是这个格式"——这不算没识别到需求，
+            # 直接重编码一遍纯属浪费且有损，如实说明即可。
+            warnings.append(f"源图片已经是 {_img_target.upper()}，无需转换，将原样回传。")
         _img_title = (
             "图片多重水印" if len(img_specs) > 1
-            else ("图片水印" if img_specs else ("图片缩放" if _img_resize else "图片素材"))
+            else ("图片水印" if img_specs
+                  else ("图片格式转换" if _img_convert
+                        else ("图片缩放" if _img_resize else "图片素材")))
         )
         return AgentPlan(
             title=_img_title,
-            summary="识别到单张图片：服务端 FFmpeg 直接在图片上处理，输出同格式图片，不上视频转码链。",
+            summary=("识别到单张图片：服务端 FFmpeg 直接在图片上处理，"
+                     + (f"输出 {_img_target.upper()}。" if _img_convert else "输出同格式图片。")
+                     + "不上视频转码链。"),
             preset="image",
-            confidence=0.86 if (img_specs or _img_resize) else 0.55,
+            confidence=0.86 if (img_specs or _img_resize or _img_convert) else 0.55,
             pipeline=img_steps,
             warnings=warnings,
-            assumptions=["图片按原格式输出：PNG 无损、JPEG q2、WebP 质量 92；不产生视频文件。"],
+            assumptions=[
+                f"图片输出为 {_img_target.upper()}：{'JPEG q2，不支持透明通道' if _img_target == 'jpg' else ('WebP 质量 92，可选保留透明' if _img_target == 'webp' else 'PNG 无损，保留透明')}；不产生视频文件。"
+                if _img_convert
+                else "图片按原格式输出：PNG 无损、JPEG q2、WebP 质量 92；不产生视频文件。"
+            ],
         )
 
     # ── 视频片段操作（裁剪 / 高光）：作为独立主任务，优先于常规转码链 ──
@@ -631,10 +694,19 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             "隐形水印仅支持图片：本次视频不会叠加隐形水印，可改用文字水印或全屏斜纹。"
         )
 
+    # 目标容器（2026-11-28）先于意图判定算出：既是转码意图的来源，也要进标题。
+    # 用户说"转成 MKV/MOV"时完全可以没有体积/分辨率关键词，漏这一条会让计划
+    # 落到"默认压缩"分支，悄悄改掉用户没要求的画质。
+    _video_target = _extract_target_format(compact, VIDEO_OUTPUT_FORMATS)
+    _src_video_ext = media.filename.rsplit(".", 1)[-1].lower() if "." in media.filename else ""
+    if _video_target and _video_target == _src_video_ext:
+        _video_target = ""  # 目标与源同格式：不折腾，既不重编码也不换容器
     wants_transcode = any(
         word in compact
         for word in ("压缩", "微信", "码率", "转码", "体积", "大小", "分辨率", "mp4", "4k", "高清", "超清")
     )
+    if _video_target:
+        wants_transcode = True
     if target_mb is not None:
         wants_transcode = True
     if target_mb is not None and target_mb < 5:
@@ -683,22 +755,39 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     ]
 
     if wants_transcode:
+        # 目标容器上面已算好（_video_target），这里只决定体积与标题措辞。
+        # 只说格式、没提体积时 max_size_mb 留空 —— 让后端走流拷贝（不重编码），
+        # 一旦填了体积就必须重编码，用户拿到的就不是"原画质换个封装"了。
+        _container = _video_target or "mp4"
         params: dict[str, Any] = {
             "max_size_mb": target_mb if target_mb else None,
-            "container": "mp4",
+            "format": _video_target or "",
+            "container": _container,
             "codec": "h264",
             "resolution": resolution or "source",
             "preset": "wechat" if target_mb == 50.0 or "微信" in compact else "balanced",
         }
         res_label = resolution or "源分辨率"
+        if _video_target:
+            _fmt_note = (
+                f"仅换容器为 {_container.upper()}（流拷贝，不重编码、画质不变）；"
+                if not target_mb and not resolution
+                else f"转码为 {_container.upper()} 容器；"
+            )
+            _trans_title = f"转换为 {_container.upper()}"
+        else:
+            _fmt_note = (
+                f"按 H.264 / MP4 转码，{f'控制在 {target_mb:g} MB 以内' if target_mb else '保持原体积'}；"
+            )
+            _trans_title = f"服务端转码 {res_label}"
         actions.append(
             ActionStep(
                 id="transcode",
                 tool=f"{tool_prefix}.transcode",  # type: ignore[arg-type]
-                title=f"服务端转码 {res_label}",
+                title=_trans_title,
                 description=(
-                    f"按 H.264 / MP4 转码，{f'控制在 {target_mb:g} MB 以内' if target_mb else '保持原体积'}；"
-                    "服务端 FFmpeg 从 OBS 拉取源文件，转码后传回 OBS。"
+                    _fmt_note
+                    + "服务端 FFmpeg 从 OBS 拉取源文件，处理后传回 OBS。"
                 ),
                 params=params,
             )
@@ -776,7 +865,10 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
 
     title_parts = []
     if wants_transcode:
-        title_parts.append("微信适配" if "微信" in compact else "视频转码")
+        if _video_target:
+            title_parts.append(f"转换为 {_video_target.upper()}")
+        else:
+            title_parts.append("微信适配" if "微信" in compact else "视频转码")
     if watermark_text:
         title_parts.append("文字水印")
     if shot_count:
@@ -784,7 +876,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     title = " · ".join(title_parts) or "智能媒体处理"
 
     preset = "wechat" if "微信" in compact or target_mb == 50.0 else "cover" if shot_count else "custom"
-    confidence = 0.84 if any((target_mb, shot_count, watermark_text, resolution)) else 0.63
+    confidence = 0.84 if any((target_mb, shot_count, watermark_text, resolution, _video_target)) else 0.63
     summary = (
         f"从一句自然语言中识别出 {len(actions) - 2} 个媒体动作，"
         "校验后合并为一条服务端 FFmpeg 任务链，结果传回 OBS 并生成可追溯的执行报告。"

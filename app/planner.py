@@ -7,7 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from .fallback import _extract_watermark, build_fallback_plan
-from .models import ActionStep, AgentPlan, MediaInfo
+from .models import (
+    IMAGE_OUTPUT_FORMATS,
+    VIDEO_OUTPUT_FORMATS,
+    ActionStep,
+    AgentPlan,
+    MediaInfo,
+    normalize_target_format,
+)
 
 
 def plan_fingerprint(upload_id: str, plan: dict[str, Any]) -> str:
@@ -337,9 +344,17 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         if raw_size in (None, "", 0):
             raw_size = defaults.get("max_size_mb")
         max_size = _number(raw_size, 0, 1, 4096) if raw_size not in (None, "", 0) else None
+        # 目标格式必须穿过净化层：以前这里把 container 写死成 "mp4"，
+        # 模型/规则层给的 format 会被整条丢掉，导致"转成 WebP/MKV"永远不生效。
+        # 白名单用 models 里的共用定义（图片与视频并列，具体分支由下游按类型过滤）。
+        _fmt = normalize_target_format(
+            source.get("format", defaults.get("format", "")),
+            IMAGE_OUTPUT_FORMATS + VIDEO_OUTPUT_FORMATS,
+        )
         return {
             "max_size_mb": max_size,
-            "container": "mp4",
+            "format": _fmt,
+            "container": _fmt if _fmt in VIDEO_OUTPUT_FORMATS else "mp4",
             "codec": "h264",
             "resolution": resolution if resolution in RESOLUTIONS else "source",
             "preset": _safe_text(source.get("preset"), str(defaults.get("preset", "balanced")), 24),

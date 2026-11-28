@@ -1002,3 +1002,68 @@ FFmpeg 的 mp4 复用器**写不出** codec 为 none 的轨：
 - 小素材不放大；竖版保比例；探不到尺寸回退表达式。
 
 全量：`290 passed, 5 skipped`。
+
+## 30. 图片/视频格式转换：补齐独立入口（2026-11-28）
+
+### 30.1 原来缺什么
+
+两项能力都"底层有、没入口"：
+
+| 能力 | 卡在哪 |
+| --- | --- |
+| 图片 png/jpg/webp | `/api/image/resize` 明确拒绝纯格式转换（`main.py`：无尺寸参数直接 400）；计划链路里 `out_ext` 恒等于源格式 |
+| 视频换容器 | 产物扩展名写死 `output_filename = f"{stem}.mp4"`，`-movflags +faststart` / `-tag:v hvc1` 无条件加 |
+
+### 30.2 做法：一个 `format` 参数贯穿到底
+
+不新造工具，复用已有的转码步骤，只加一个目标格式参数：
+
+- `models.py` 提供共用白名单与归一化：
+  `IMAGE_OUTPUT_FORMATS = (png, jpg, webp)`、`VIDEO_OUTPUT_FORMATS = (mp4, mkv, mov)`，
+  别名收敛 `jpeg→jpg`、`matroska→mkv`、`quicktime→mov`、`m4v→mp4`；
+  非法值返回空串（= 保持源格式），绝不硬塞扩展名产出坏文件。
+- 放在 `models.py` 而不是 `transcode_service.py`：`planner` 做参数净化时要用同一份定义，
+  而 `transcode_service` 已经反向 import `planner`，写在任一侧都会成环。
+- 图片分支：`out_ext` 取目标格式，走既有编码器映射（`.png→png`、`.jpg→mjpeg q2`、
+  `.webp→libwebp q92`）；转 JPG 时提示"不支持透明通道，需要透明请选 PNG/WebP"。
+- 视频分支：扩展名取目标容器；`-movflags` 与 `-tag:v hvc1` 只在 mp4 下加。
+
+### 30.3 只换容器不重编码（对齐客户端 `shouldStreamCopy()`）
+
+`remux_to_container()` 用 `-c copy` 直通，条件从严：
+
+- 必须有目标容器且与源扩展名不同；
+- 不得有水印、裁剪、高光、GIF；
+- 不得指定 `max_size_mb` 或非 source 分辨率。
+
+任何一条不满足就退回常规编码（remux 失败也自动回落，不会让整单失败）。
+刻意只 `-map 0:v:0 -map 0:a? -map 0:s?`：`-map 0` 会把相机写的 mett 数据轨带到
+matroska 复用器里，而它认不出 `codec=none`，直接报错；mp4 目标的数据轨仍由
+`mp4_tracks` 在编码/remux 后补回。
+
+流拷贝的附带好处：HDR 色彩元数据原样保留，比"解码再编码"更可靠。
+
+### 30.4 入口与提示词
+
+- 首页加「格式转换」折叠组（6 个快捷项：图片 PNG/JPG/WebP、视频 MKV/MOV/MP4），
+  复用 `.starter` 的 `data-prompt` 机制，点击只填输入框、不自动提交；折叠是为守住
+  P2-04 的手机端信息密度。
+- 规则引擎 `_extract_target_format()` 只认"动词 + 格式名"（转成/换成/导出为/保存为…），
+  不做裸格式名扫描 —— "把 png 压到 2MB" 里的 png 是源格式，当目标格式会白白重编码。
+- 目标格式同时计入转码意图：用户只说"转成 MOV"时没有任何体积关键词，
+  漏这条会落进"默认压缩"分支，偷偷改掉用户没要求的画质。
+- 两侧 LLM 提示词同步：`format` 可选值、以及"只填 format 别填体积"的约束。
+
+### 30.5 按用户口径砍掉的一条
+
+客户端主页"选文件后自动选中该媒体类型第一个格式"这条**不移植**：
+本项目没有格式选择器，格式由大模型从自然语言里解析，默认仍是"保持源格式 / MP4"。
+
+### 30.6 测试
+
+新增 `tests/test_target_format.py`（45 条）：格式归一化、别名、非法值、
+参数净化三层不丢 `format`、容器专属参数收口、HDR 下换容器仍保 10bit HEVC、
+remux 四种阻断条件、意图识别与"裸格式名不误判"。
+
+全量：`341 passed, 5 skipped`（5 条 skip 是需要真 ffmpeg 的用例，
+本机 FFMPEG_PATH 指向 Linux 的 `/usr/local/bin/ffmpeg`，需在 129 上跑）。

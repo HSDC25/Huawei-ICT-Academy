@@ -123,6 +123,22 @@
             </details>
           </div>
 
+          <!-- 格式转换（2026-11-28）：这里是「独立入口」——点一下把需求写进输入框，
+               具体目标格式由计划层解析，界面不再重复做一套格式选择器。
+               图片走 png/jpg/webp，视频走 mp4/mkv/mov，取值与客户端版一致。
+               折叠起来是为了守住 P2-04：手机端首屏信息密度不能再加一排。 -->
+          <div class="starter-row" aria-label="格式转换">
+            <details class="starter-more">
+              <summary>格式转换</summary>
+              <button class="starter" type="button" data-prompt="转成 PNG 格式">图片 → PNG</button>
+              <button class="starter" type="button" data-prompt="转成 JPG 格式">图片 → JPG</button>
+              <button class="starter" type="button" data-prompt="转成 WebP">图片 → WebP</button>
+              <button class="starter" type="button" data-prompt="转成 MKV">视频 → MKV</button>
+              <button class="starter" type="button" data-prompt="转成 MOV 格式">视频 → MOV</button>
+              <button class="starter" type="button" data-prompt="转成 MP4 格式">视频 → MP4</button>
+            </details>
+          </div>
+
           <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-controls="fileInput">
             <input id="fileInput" type="file" multiple accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v,image/png,image/jpeg,image/webp" hidden>
             <span class="drop-icon" aria-hidden="true">
