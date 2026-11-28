@@ -169,9 +169,17 @@ def _write_obs_config(ak: str, sk: str, token: str) -> None:
 
 
 def obs_key(upload_id: str, filename: str, prefix: str = "input") -> str:
-    """生成 OBS 对象 key：{prefix}/{upload_id}/{filename}"""
+    """生成 OBS 对象 key：{prefix}/{upload_id}/{filename}
+
+    红队 R-11：upload_id 也必须净化。之前只取 filename 的 basename，
+    `image_upload_id="../../done"` 会拼出 `input/../../done/x.png`。
+    这里剥掉路径分隔符与点号，只留字母数字/下划线/短横。
+    """
     safe_name = Path(filename).name
-    return f"{prefix}/{upload_id}/{safe_name}"
+    safe_id = re.sub(r"[^0-9A-Za-z_\-]", "", str(upload_id or ""))[:64]
+    if not safe_id:
+        raise ValueError("非法的 upload_id")
+    return f"{prefix}/{safe_id}/{safe_name}"
 
 
 def _resolve_bucket(bucket: str | None, default: str) -> str:

@@ -1914,6 +1914,12 @@ def _artifact_stem(pipeline: list[dict[str, Any]], plan_title: str, filename: st
     时间戳精确到秒，同一计划重复提交也各出一份，不会互相覆盖。
     """
     title = re.sub(r"[\r\n\t]+", " ", str(plan_title or "")).strip()
+    # 红队 R-10：剥零宽与双向控制符，避免文件名反向显示、伪装扩展名
+    title = re.sub(
+        r"[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]",
+        "",
+        title,
+    )
     # Windows 文件名非法字符 + 首尾点号，一并清掉；中文、数字、短横线保留
     title = re.sub(r'[\\/:*?"<>|]+', "", title).strip(" .")
     # 空白（含全角空格）收成短横线，避免文件名里出现空格
@@ -2123,10 +2129,18 @@ def transcode(
         report(13, "读取源视频元数据")
         # 用 ffprobe 获取完整元数据（包括 HDR 检测）
         meta = probe_metadata(source_path)
-        if duration <= 0:
-            duration = meta.get("duration_seconds") or 0
-            width = meta.get("width") or width
-            height = meta.get("height") or height
+        # 红队 R-18/R-21：尺寸与时长一律以 ffprobe 为准。
+        # 旧实现只在 duration<=0 时覆盖，客户端传 width=1 就能把
+        # _plan_frame_cap 的每帧字节估算放大 3-10 倍（4K 源被当成 1×1）。
+        if meta.get("duration_seconds"):
+            duration = float(meta["duration_seconds"])
+        if meta.get("width"):
+            width = int(meta["width"])
+        if meta.get("height"):
+            height = int(meta["height"])
+        duration = max(0.1, min(86400, duration)) if duration > 0 else duration
+        width = max(1, min(8192, width))
+        height = max(1, min(8192, height))
 
         # HDR 检测
         is_hdr = meta.get("is_hdr", False)
@@ -2364,6 +2378,17 @@ def transcode(
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
         frame_urls: list[str] = []
         if gif_step or frames_step or resize_step or audio_step:
+            # 红队 R-07：下面是 if/elif 链，同类多操作只会执行第一个。
+            # 完整的多产物并行执行是另一次重构，这里先把"被跳过"说出来，不再静默丢失。
+            _ops = [(name, st) for name, st in (
+                ("gif", gif_step), ("frames", frames_step),
+                ("resize", resize_step), ("audio", audio_step)) if st]
+            if len(_ops) > 1:
+                result["warnings"] = result.get("warnings", []) + [
+                    "计划包含多个媒体操作（"
+                    + "/".join(name for name, _ in _ops)
+                    + f"），当前版本只执行第一个（{_ops[0][0]}），其余已跳过。"
+                ]
             out_dir = tmp / "output"; out_dir.mkdir(parents=True, exist_ok=True)
             if gif_step:
                 gp = gif_step.get("params", {})
@@ -2375,11 +2400,20 @@ def transcode(
                 # 出来是幻灯片不是动图。
                 gif_vf = _shot_vf(meta, is_hdr, ml)
                 seq = out_dir / "gifseq"; seq.mkdir(parents=True, exist_ok=True)
+                # 红队 R-20：单帧 60s × 60 帧最坏 1 小时占用并发名额，给整段抽帧加 600s 总预算
+                gif_deadline = time.monotonic() + 600
                 for i in range(n):
+                    remaining = gif_deadline - time.monotonic()
+                    if remaining <= 1:
+                        result["warnings"] = result.get("warnings", []) + [
+                            f"GIF 抽帧超过 600 秒总预算，已截断到 {i} 帧。"
+                        ]
+                        break
                     t = min(max(0.0, duration - 0.05), gif_start + i / max(0.1, fps))
                     subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.3f}", "-i", str(source_path),
                                     "-frames:v", "1", "-vf", gif_vf,
-                                    str(seq / f"{i:05d}.png")], capture_output=True, timeout=60)
+                                    str(seq / f"{i:05d}.png")], capture_output=True,
+                                   timeout=min(60, max(1, int(remaining))))
                 imgs = sorted(seq.glob("*.png"))
                 output_filename = f"{stem}.gif"
                 output_path = out_dir / output_filename

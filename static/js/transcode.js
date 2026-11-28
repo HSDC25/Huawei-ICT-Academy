@@ -246,6 +246,8 @@ export async function runTranscode() {
     const transcodePayload = {
       upload_id: uploadId,
       filename: media.filename || "upload.mp4",
+      // 红队 R-03：服务端复校验要用原始 prompt 判断"是否要求水印"
+      prompt: (dom.prompt?.value || "").trim(),
       plan: plan,
       media: {
         duration_seconds: media.duration_seconds,

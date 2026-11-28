@@ -244,7 +244,14 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
 def _safe_text(value: Any, default: str, limit: int) -> str:
     if not isinstance(value, str):
         return default
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", value).strip()
+    # 红队 R-10：除 C0 控制符外，还要剥零宽与 Unicode 双向控制符
+    # （U+200B-200F / U+202A-202E / U+2060-206F / U+FEFF），
+    # 否则 \u202e 能让水印文案与产物文件名在文件管理器里反向显示、伪装扩展名。
+    text = re.sub(
+        r"[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]",
+        "",
+        value,
+    ).strip()
     return text[:limit] or default
 
 
@@ -325,7 +332,11 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         _fmt = str(source.get("format", defaults.get("format", "mp3")) or "mp3").strip().lower()
         if _fmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
             _fmt = "mp3"
-        _br = str(source.get("bitrate", defaults.get("bitrate", "192k")) or "192k")
+        # 红队 R-08：bitrate 只接受 `NNN k` 形式并 clamp 32k-512k，
+        # 超长串会变成单个超长 argv，导致 ffmpeg 启动失败（Argument list too long）。
+        _br_raw = str(source.get("bitrate", defaults.get("bitrate", "192k")) or "192k").strip().lower()
+        _br_match = re.fullmatch(r"(\d{1,4})k", _br_raw)
+        _br = f"{max(32, min(512, int(_br_match.group(1))))}k" if _br_match else "192k"
         return {"format": _fmt, "bitrate": _br}
     if base_tool == "clip":
         start = _number(source.get("start", defaults.get("start", 0)), 0, 0, 100000)
@@ -372,8 +383,12 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
             "text_context_base64": None,
         }
         # 图片素材 upload_id / filename
+        # 红队 R-14/R-11：upload_id 只允许字母数字与下划线短横（与服务端生成的 16 位 hex 一致），
+        # 之前只做 [:64] 截断，`../../done` 会一路拼进 OBS 对象键。
         if source.get("image_upload_id") or defaults.get("image_upload_id"):
-            result["image_upload_id"] = str(source.get("image_upload_id") or defaults.get("image_upload_id"))[:64]
+            _img_id = str(source.get("image_upload_id") or defaults.get("image_upload_id") or "").strip()
+            if re.fullmatch(r"[0-9A-Za-z_\-]{1,64}", _img_id):
+                result["image_upload_id"] = _img_id
         if source.get("image_filename") or defaults.get("image_filename"):
             result["image_filename"] = Path(str(source.get("image_filename") or defaults.get("image_filename"))).name[:128]
         # 视觉参数（clamp 到合理范围）

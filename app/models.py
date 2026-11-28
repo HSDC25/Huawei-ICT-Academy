@@ -64,9 +64,11 @@ class MediaInfo(BaseModel):
     content_type: str = "video/mp4"
     size_bytes: int = 0
     size_mb: float = 0.0
-    duration_seconds: float | None = None
-    width: int | None = None
-    height: int | None = None
+    # 红队 R-18/R-21：客户端尺寸/时长只作为展示值，但仍要有物理上界，
+    # 避免 1×1 或 86400s 这类值把预算估算带偏（真正以 ffprobe 结果为准）。
+    duration_seconds: float | None = Field(default=None, ge=0, le=86400)
+    width: int | None = Field(default=None, ge=1, le=8192)
+    height: int | None = Field(default=None, ge=1, le=8192)
     codec: str | None = None
     preview_url: str | None = None
     probe_status: Literal["ok", "unknown", "image"] = "unknown"

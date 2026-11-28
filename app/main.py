@@ -210,6 +210,15 @@ def _authorize_upload(request: Request, upload_id: str, *, what: str = "素材")
     return record
 
 
+# 上传状态接口可回传的展示字段（不含 obs_key / owner 等内部信息）
+_MEDIA_PUBLIC_FIELDS = frozenset({
+    "upload_id", "filename", "content_type", "size_bytes", "size_mb",
+    "duration_seconds", "width", "height", "codec", "fps",
+    "is_image", "is_hdr", "hdr_type", "color_primaries", "color_transfer",
+    "probe_status",
+})
+
+
 def _idempotency_fingerprint(request: Request, upload_id: str, plan: dict) -> str:
     """幂等指纹。
 
@@ -1071,10 +1080,17 @@ async def chunked_upload_status(upload_id: str, request: Request) -> JSONRespons
     record = _recall(upload_records, upload_id)
     if session is None and record is None:
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
+    # 红队 R-15：旧实现只验口令不验归属，任何合法会话拿到 upload_id 就能读他人素材元数据。
+    _owner = (record or {}).get("owner") or (session or {}).get("owner")
+    _authorize_subject(request, _owner, what="上传记录")
     state = session.get("state") if session else "ready"
     payload: dict = {"upload_id": upload_id, "state": state}
     if state == "ready":
-        payload["media"] = record or (session or {}).get("media")
+        # 只回传展示必需字段，obs_key / owner 属于内部信息
+        _media = record or (session or {}).get("media") or {}
+        if isinstance(_media, dict):
+            _media = {k: v for k, v in _media.items() if k in _MEDIA_PUBLIC_FIELDS}
+        payload["media"] = _media
     elif state == "failed" and session:
         payload["error"] = session.get("error", "上传失败。")
     return JSONResponse(content=payload)
@@ -1652,8 +1668,14 @@ async def estimate_transcode(payload: dict, request: Request) -> JSONResponse:
     _require_access(request)
     plan = payload.get("plan") or {}
     media = dict(payload.get("media") or {})
+    if not isinstance(plan, dict) or not isinstance(media, dict):
+        raise HTTPException(status_code=400, detail="plan 与 media 必须是 JSON 对象。")
     from .transcode_service import estimate_plan_time
-    return JSONResponse(content=estimate_plan_time(plan, media))
+    # 红队 R-09：旧实现直接 float("abc") / int(inf*fps) 抛未捕获异常 → 500。
+    try:
+        return JSONResponse(content=estimate_plan_time(plan, media))
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError) as _e:
+        raise HTTPException(status_code=400, detail="media 参数格式不正确。") from _e
 
 
 @app.post("/api/transcode")
@@ -1675,9 +1697,16 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     filename = payload.get("filename") or record.get("filename") or "upload.mp4"
     raw_plan = payload.get("plan") or {}
     media = dict(payload.get("media") or {})
+    # 红队 R-18/R-21：上传记录里的尺寸/时长来自服务端 ffprobe，是权威值。
+    # 旧实现只在客户端没传时补齐，客户端传 width=1 即可绕过帧预算。
     for key in ("duration_seconds", "width", "height", "size_mb"):
-        if not media.get(key):
+        if record.get(key):
             media[key] = record.get(key)
+
+    # 红队 R-03/R-06：空计划不再静默回落成一次默认转码；拒绝比"以为没操作却真转码"安全。
+    if not isinstance(raw_plan, dict) or not isinstance(raw_plan.get("pipeline"), list) \
+            or not raw_plan.get("pipeline"):
+        raise HTTPException(status_code=400, detail="计划为空或格式不正确，请先生成计划再提交。")
 
     # H-1 安全修复：/api/transcode 也必须过 normalize_plan 白名单校验
     # 防止客户端直连绕过工具白名单、数值上限和枚举校验
@@ -1687,10 +1716,23 @@ async def start_transcode(payload: dict, request: Request) -> Response:
         media_obj = MediaInfo(**{k: v for k, v in media.items()
                                  if k in ("duration_seconds", "width", "height", "size_mb",
                                           "filename", "upload_id", "codec")})
-        normalized = normalize_plan(raw_plan, "", media_obj, mode="local")
+        # 红队 R-03：复校验必须带原始 prompt，否则"没要求水印"的过滤条件永远不成立
+        normalized = normalize_plan(raw_plan, str(payload.get("prompt") or ""), media_obj, mode="local")
         plan = normalized.model_dump()
     except Exception as _e:
         raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}") from _e
+
+    # 红队 R-14：水印素材的 image_upload_id 不在顶层 upload_id 的鉴权范围内，
+    # 必须逐个做归属校验，否则可把他人上传的图片下载并叠进自己的成品。
+    for _step in plan.get("pipeline") or []:
+        if not isinstance(_step, dict) or not str(_step.get("tool", "")).endswith(".watermark"):
+            continue
+        _img_id = (_step.get("params") or {}).get("image_upload_id")
+        if not _img_id:
+            continue
+        _img_record = _authorize_upload(request, str(_img_id), what="图片水印素材")
+        if _img_record and not _img_record.get("is_image"):
+            raise HTTPException(status_code=400, detail="图片水印素材必须是图片文件。")
 
     # 存储桶配额闸（桶容量 20 GB / 拦截阈值 10 GB）：超阈值直接 507，不排队白跑
     quota_err = obs_quota_error(int(float(record.get("size_mb") or 0) * 1024 * 1024))
