@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261129d";
-import { fetchJson } from "./api.js?v=20261129d";
-import { paintPreview } from "./media.js?v=20261129d";
+import { dom, formatSize, state, toast } from "./core.js?v=20261129e";
+import { fetchJson } from "./api.js?v=20261129e";
+import { paintPreview } from "./media.js?v=20261129e";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -163,7 +163,7 @@ function showLossyWarningDialog(warnings, suggestedFormat) {
       <form method="dialog" class="access-dialog-form">
         <h2>⚠ 会丢失透明背景</h2>
         <ul data-role="tips" style="margin:0;padding-left:18px;line-height:1.7;"></ul>
-        <p style="opacity:.85;">JPG 不支持透明通道。推荐自动改用无损格式（系统按源图选 PNG/WebP），透明背景完整保留。</p>
+        <p style="opacity:.85;">JPG / AVIF 输出不保留透明通道。推荐自动改用无损格式（系统按源图选 PNG/WebP），透明背景完整保留。</p>
         <div class="access-actions">
           <button type="button" data-act="lossless" class="download-button">改用无损格式（自动 ${(suggestedFormat || "png").toUpperCase()}）</button>
           <button type="button" data-act="ok" class="download-button">仍然转 JPG（合成白底）</button>
@@ -463,7 +463,7 @@ export async function runTranscode() {
     const isClip = planSteps.includes("media.clip");
     const isHighlight = planSteps.includes("media.highlight");
     // 单图源产物是图片：不能沿用默认分支的"下载 MP4"文案
-    const isImageOutput = /\.(png|jpe?g|webp)$/i.test(outputFilename || "");
+    const isImageOutput = /\.(png|jpe?g|webp|avif)$/i.test(outputFilename || "");
     const isAudio = artifact === "audio" || planSteps.includes("media.audio");
 
     // 操作类型元数据：标签、按钮文案、overlay 文本

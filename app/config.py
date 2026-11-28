@@ -325,7 +325,7 @@ class Settings:
             m.strip() for m in os.getenv(
                 "ALLOWED_UPLOAD_MIME",
                 "video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-m4v,"
-                "image/png,image/jpeg,image/webp",
+                "image/png,image/jpeg,image/webp,image/avif",
             ).split(",") if m.strip()
         )
     )

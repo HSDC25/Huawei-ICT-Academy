@@ -361,13 +361,14 @@ def _alpha_to_jpeg_warning(record: dict, plan: dict) -> list[dict]:
         if isinstance(step, dict) and str(step.get("tool", "")).endswith(".transcode"):
             target = str((step.get("params") or {}).get("format") or "").lower()
             break
-    if target not in ("jpg", "jpeg"):
+    if target not in ("jpg", "jpeg", "avif"):
         return []
+    label = "AVIF" if target == "avif" else "JPG"
     return [{
-        "code": "alpha_to_jpeg",
+        "code": "alpha_lossy",
         "message": (
-            "源图含透明背景，转成 JPG 会把透明区域合成白底且不可恢复。"
-            "需要保留透明请改用 PNG 或 WebP；确认继续将输出白底 JPG。"
+            f"源图含透明背景，转成 {label} 会把透明区域合成白底且不可恢复。"
+            "需要保留透明请改用 PNG 或 WebP；确认继续将输出白底 " + label + "。"
         ),
     }]
 
@@ -820,7 +821,7 @@ _upload_sessions: dict[str, dict] = {}
 
 # 图片水印素材：MIME + 扩展名白名单（水印支持 PNG/JPG/WEBP）
 IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
-IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
+IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "avif"}
 
 
 # 图片/视频扩展名分类：MIME 与扩展名必须属于同一类别，防止 video/mp4 + .html
@@ -853,7 +854,7 @@ def _validate_upload_type(content_type: str | None, filename: str) -> None:
             return
     raise HTTPException(
         status_code=415,
-        detail=f"不支持的文件类型（{ct or ext or '未知'}）；仅支持 MP4/MOV/M4V/WebM/MKV 视频与 PNG/JPG/WEBP 图片。",
+        detail=f"不支持的文件类型（{ct or ext or '未知'}）；仅支持 MP4/MOV/M4V/WebM/MKV 视频与 PNG/JPG/WEBP/AVIF 图片。",
     )
 
 

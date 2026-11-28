@@ -8,14 +8,14 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261129d";
-import { bindAccessTrigger } from "./access.js?v=20261129d";
-import { fetchJson } from "./api.js?v=20261129d";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261129d";
-import { setupVideoPlayers } from "./player.js?v=20261129d";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261129d";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261129d";
-import { installTicketDownloads } from "./download.js?v=20261129d";
+} from "./core.js?v=20261129e";
+import { bindAccessTrigger } from "./access.js?v=20261129e";
+import { fetchJson } from "./api.js?v=20261129e";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261129e";
+import { setupVideoPlayers } from "./player.js?v=20261129e";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261129e";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261129e";
+import { installTicketDownloads } from "./download.js?v=20261129e";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -187,10 +187,10 @@ async function selectWatermarkAsset(file) {
     toast("水印素材正在上传，请稍候。");
     return;
   }
-  const isImage = ["png", "jpg", "jpeg", "webp"].includes((file.name.split(".").pop() || "").toLowerCase())
+  const isImage = ["png", "jpg", "jpeg", "webp", "avif"].includes((file.name.split(".").pop() || "").toLowerCase())
     || file.type.startsWith("image/");
   if (!isImage) {
-    toast("水印素材请选择 PNG、JPG 或 WEBP 图片。");
+    toast("水印素材请选择 PNG、JPG、WEBP 或 AVIF 图片。");
     return;
   }
   if (file.size > 32 * 1024 * 1024) {
@@ -243,7 +243,7 @@ function promptWithWatermarkAsset(prompt) {
 const COMPOSER_STATES = {
   idle: {
     title: "拖入视频或图片，或点击选择",
-    hint: "视频最大 2 GB · 图片（PNG/JPG/WEBP）最大 32 MB · 多选 2 张以上图片可直接合成 GIF",
+    hint: "视频最大 2 GB · 图片（PNG/JPG/WEBP/AVIF）最大 32 MB · 多选 2 张以上图片可直接合成 GIF",
     label: "生成执行计划",
     disabled: false,
     retry: false,
@@ -307,11 +307,11 @@ async function selectFile(file) {
     return;
   }
   const allowed = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-m4v",
-    "image/png", "image/jpeg", "image/webp"];
+    "image/png", "image/jpeg", "image/webp", "image/avif"];
   const extension = (file.name.split(".").pop() || "").toLowerCase();
-  const isImage = ["png", "jpg", "jpeg", "webp"].includes(extension) || file.type.startsWith("image/");
-  if (!allowed.includes(file.type) && !["mp4", "mov", "m4v", "webm", "mkv", "png", "jpg", "jpeg", "webp"].includes(extension)) {
-    toast("请选择 MP4/MOV/M4V/WebM/MKV 视频，或 PNG/JPG/WEBP 图片水印素材。");
+  const isImage = ["png", "jpg", "jpeg", "webp", "avif"].includes(extension) || file.type.startsWith("image/");
+  if (!allowed.includes(file.type) && !["mp4", "mov", "m4v", "webm", "mkv", "png", "jpg", "jpeg", "webp", "avif"].includes(extension)) {
+    toast("请选择 MP4/MOV/M4V/WebM/MKV 视频，或 PNG/JPG/WEBP/AVIF 图片水印素材。");
     return;
   }
   const sizeLimit = isImage ? 32 * 1024 * 1024 : 2 * 1024 * 1024 * 1024;
@@ -855,7 +855,7 @@ function handleFiles(fileList) {
 // 单图上传时服务端标的是 "image"，早期 MediaInfo 只认 ok/unknown，
 // 原样回传会让 /api/plans 直接 422（前端只看到"请求失败（HTTP 422）"）。
 const PROBE_STATUSES = new Set(["ok", "unknown", "image"]);
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "avif"]);
 function safeProbeStatus(value, fallback = "unknown") {
   const text = String(value || "").trim();
   return PROBE_STATUSES.has(text) ? text : fallback;
@@ -966,7 +966,7 @@ async function handleSubmit(event) {
   // 首页示例按钮点一下就填了这句话，素材却是可选项，所以这里必须拦一次。
   const wantsImageWm = /图片\s*水印|logo\s*水印|图片\s*logo|image\s*watermark/i.test(prompt);
   if (wantsImageWm && !state.watermarkAsset) {
-    toast("需求里要图片水印，但还没上传水印素材。请点左侧「图片水印素材」选一张 PNG/JPG/WEBP。");
+    toast("需求里要图片水印，但还没上传水印素材。请点左侧「图片水印素材」选一张 PNG/JPG/WEBP/AVIF。");
     dom.wmAssetTrigger?.focus();
     return;
   }

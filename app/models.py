@@ -31,7 +31,7 @@ ToolName = Literal[
 #
 # 放在 models 里而不是 transcode_service：planner 要用它做参数净化，
 # 而 transcode_service 已经反过来 import planner，写在任一侧都会成环。
-IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
+IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp", "avif")
 VIDEO_OUTPUT_FORMATS = ("mp4", "mkv", "mov")
 
 _TARGET_FORMAT_ALIASES = {

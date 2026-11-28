@@ -39,7 +39,7 @@ from .logging_utils import get_logger
 _log = get_logger(__name__)
 
 # 单张图片源支持的扩展名（上传白名单只放行这三类）
-STILL_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp"}
+STILL_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "avif"}
 
 
 def _is_deep_pix_fmt(pix_fmt: str) -> bool:
@@ -203,16 +203,21 @@ def resize_image(
     if fmt:
         ext = "." + fmt.lstrip(".")
     warnings: list[str] = []
-    if ext in (".jpg", ".jpeg"):
+    if ext in (".jpg", ".jpeg", ".avif"):
         vf = f"{vf},{_FLATTEN_ON_WHITE}"
         if _image_has_alpha(src):
-            warnings.append("JPEG 不支持透明通道：透明区域已合成到白色背景；需要保留透明请选 PNG 或 WebP。")
+            warnings.append(
+                f"{ext.lstrip('.').upper()} 输出不保留透明通道：透明区域已合成到白色背景；"
+                "需要保留透明请选 PNG 或 WebP。"
+            )
     args = ["-i", str(src), "-vf", vf]
     codec_args = {
         ".png": ["-c:v", "png"],
         ".jpg": ["-c:v", "mjpeg", "-q:v", "2"],
         ".jpeg": ["-c:v", "mjpeg", "-q:v", "2"],
         ".webp": ["-c:v", "libwebp", "-quality", "90"],
+        ".avif": ["-c:v", "libaom-av1", "-crf", "30", "-cpu-used", "4",
+                  "-still-picture", "1", "-pix_fmt", "yuv420p"],
     }.get(ext, [])
     args += codec_args + ["-frames:v", "1", "-y", str(out)]
     ok, msg = _run_ffmpeg(args, timeout=60)
@@ -1466,9 +1471,12 @@ def watermark_image(
     vf = ""
     graph = ""
     warnings: list[str] = []
-    is_jpeg = ext in (".jpg", ".jpeg")
-    if is_jpeg and _image_has_alpha(src):
-        warnings.append("JPEG 不支持透明通道：透明区域已合成到白色背景；需要保留透明请选 PNG 或 WebP。")
+    is_lossy_alpha = ext in (".jpg", ".jpeg", ".avif")
+    if is_lossy_alpha and _image_has_alpha(src):
+        warnings.append(
+            f"{ext.lstrip('.').upper()} 输出不保留透明通道：透明区域已合成到白色背景；"
+            "需要保留透明请选 PNG 或 WebP。"
+        )
     if watermark_path is not None and watermark_path.exists():
         if wm_style == "tiled":
             # 同上：tile 是不透明遮罩，强度只在这里乘一次。
@@ -1515,8 +1523,11 @@ def watermark_image(
         ".jpg": ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p"],
         ".jpeg": ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p"],
         ".webp": ["-c:v", "libwebp", "-quality", "92", "-pix_fmt", "yuva420p"],
+        # 本机 ffmpeg 的 AVIF 输出不保留 alpha（解码后全 255），因此与 JPG 同路：先合成白底
+        ".avif": ["-c:v", "libaom-av1", "-crf", "30", "-cpu-used", "4",
+                  "-still-picture", "1", "-pix_fmt", "yuv420p"],
     }.get(ext, ["-c:v", "png", "-pix_fmt", "rgba64be" if deep else "rgba"])
-    if is_jpeg:
+    if is_lossy_alpha:
         # 透明像素合成到白底；没有水印/文字时也要走这条链
         if graph:
             graph = f"{graph};[v]{_FLATTEN_ON_WHITE}[vflat]"
@@ -1525,7 +1536,7 @@ def watermark_image(
         else:
             vf = _FLATTEN_ON_WHITE
     if graph:
-        args += ["-filter_complex", graph, "-map", "[vflat]" if is_jpeg else "[v]"]
+        args += ["-filter_complex", graph, "-map", "[vflat]" if is_lossy_alpha else "[v]"]
     elif vf:
         args += ["-vf", vf]
     args += ["-frames:v", "1", *codec_args, "-y", str(out)]

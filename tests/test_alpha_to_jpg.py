@@ -31,14 +31,15 @@ def _transparent_png(path: Path) -> None:
 
 
 def _corner_rgb(path: Path, tmp: Path) -> bytes:
+    """解出首帧首个像素（AVIF 的 crop 滤镜在当前 ffmpeg 上取不到尺寸，故整帧解码）。"""
     raw = tmp / "corner.rgb"
     subprocess.run(
         [_ffmpeg(), "-y", "-v", "error", "-i", str(path),
-         "-vf", "crop=1:1:0:0,format=rgb24", "-frames:v", "1",
+         "-frames:v", "1", "-pix_fmt", "rgb24",
          "-f", "rawvideo", str(raw)],
         check=True,
     )
-    return raw.read_bytes()
+    return raw.read_bytes()[:3]
 
 
 def test_transparent_png_watermark_to_jpg_flattens_white(tmp_path: Path) -> None:
@@ -62,4 +63,33 @@ def test_transparent_png_resize_to_jpg_flattens_white(tmp_path: Path) -> None:
     res = ts.resize_image(src, out, width=32, fmt="jpg")
     assert "error" not in res, res
     assert any("透明" in w for w in res.get("warnings", [])), res
+    assert min(_corner_rgb(out, tmp_path)) >= 240
+
+
+def _opaque_png(path: Path) -> None:
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
+         "-i", "color=c=red:s=32x32,format=rgb24",
+         "-frames:v", "1", str(path)],
+        check=True,
+    )
+
+
+def test_opaque_png_to_avif(tmp_path: Path) -> None:
+    src = tmp_path / "opaque.png"
+    out = tmp_path / "out.avif"
+    _opaque_png(src)
+    res = ts.watermark_image(src, out, width=32, height=32, text="")
+    assert "error" not in res, res
+    assert out.exists() and out.stat().st_size > 0
+    assert not res.get("warnings")
+
+
+def test_transparent_png_to_avif_flattens_and_warns(tmp_path: Path) -> None:
+    src = tmp_path / "src.png"
+    out = tmp_path / "out.avif"
+    _transparent_png(src)
+    res = ts.watermark_image(src, out, width=64, height=64, text="")
+    assert "error" not in res, res
+    assert any("AVIF" in w and "透明" in w for w in res.get("warnings", [])), res
     assert min(_corner_rgb(out, tmp_path)) >= 240

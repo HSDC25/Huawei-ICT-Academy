@@ -67,7 +67,7 @@ def test_preflight_flags_alpha_to_jpeg(api, register_plan) -> None:
     body = client.post("/api/transcode/preflight",
                        json={"upload_id": "img-alpha", "plan_id": pid}).json()
     assert body["requires_confirmation"] is True
-    assert body["warnings"][0]["code"] == "alpha_to_jpeg"
+    assert body["warnings"][0]["code"] == "alpha_lossy"
 
 
 @pytest.mark.parametrize("pix_fmt,format_", [("rgb24", "jpg"), ("rgba", "png")])
@@ -90,7 +90,7 @@ def test_transcode_blocks_unconfirmed_alpha_to_jpeg(api, monkeypatch, register_p
     assert resp.status_code == 409, resp.text
     body = resp.json()
     assert body["requires_confirmation"] is True
-    assert body["warnings"][0]["code"] == "alpha_to_jpeg"
+    assert body["warnings"][0]["code"] == "alpha_lossy"
 
 
 def test_transcode_runs_after_confirmation(api, monkeypatch, register_plan) -> None:
@@ -141,3 +141,42 @@ def test_prefer_lossless_switches_plan_to_png(api, monkeypatch, register_plan) -
             if str(s.get("tool", "")).endswith(".transcode")]
     assert "png" in fmts, fmts
     assert any("PNG" in w for w in captured["plan"].get("warnings") or [])
+
+
+def test_preflight_flags_alpha_to_avif(api, register_plan) -> None:
+    _seed("img-avif")
+    pid = register_plan(_plan("avif"), upload_id="img-avif")
+    client = TestClient(m.app)
+    body = client.post("/api/transcode/preflight",
+                       json={"upload_id": "img-avif", "plan_id": pid}).json()
+    assert body["requires_confirmation"] is True
+    assert body["warnings"][0]["code"] == "alpha_lossy"
+    assert "AVIF" in body["warnings"][0]["message"]
+    assert body["suggested_format"] == "png"
+
+
+def test_prefer_lossless_switches_avif_plan_to_png(api, monkeypatch, register_plan) -> None:
+    _seed("img-avif-auto")
+    pid = register_plan(_plan("avif"), upload_id="img-avif-auto")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "")
+    captured: dict = {}
+
+    def _fake_job(job_id, upload_id, filename, plan, media, fingerprint):
+        captured["plan"] = plan
+        m._TRANSCODE_SEM.release()
+
+    monkeypatch.setattr(m, "_run_transcode_job", _fake_job)
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={
+        "upload_id": "img-avif-auto", "plan_id": pid, "prefer_lossless": True,
+    })
+    assert resp.status_code == 202, resp.text
+    import time as _t
+    for _ in range(50):
+        if captured:
+            break
+        _t.sleep(0.02)
+    fmts = [str((s.get("params") or {}).get("format") or "")
+            for s in captured["plan"].get("pipeline") or []
+            if str(s.get("tool", "")).endswith(".transcode")]
+    assert "png" in fmts, fmts
