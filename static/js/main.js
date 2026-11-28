@@ -8,14 +8,14 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261129c";
-import { bindAccessTrigger } from "./access.js?v=20261129c";
-import { fetchJson } from "./api.js?v=20261129c";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261129c";
-import { setupVideoPlayers } from "./player.js?v=20261129c";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261129c";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261129c";
-import { installTicketDownloads } from "./download.js?v=20261129c";
+} from "./core.js?v=20261129d";
+import { bindAccessTrigger } from "./access.js?v=20261129d";
+import { fetchJson } from "./api.js?v=20261129d";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261129d";
+import { setupVideoPlayers } from "./player.js?v=20261129d";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261129d";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261129d";
+import { installTicketDownloads } from "./download.js?v=20261129d";
 
 function setButtonLoading(loading) {
   state.busy = loading;

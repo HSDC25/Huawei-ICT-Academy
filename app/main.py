@@ -372,6 +372,21 @@ def _alpha_to_jpeg_warning(record: dict, plan: dict) -> list[dict]:
     }]
 
 
+def _lossless_target(record: dict) -> str:
+    """透明源图的自动无损目标：WebP 源保持 WebP，其余用 PNG（都能保留 alpha）。"""
+    suffix = str(record.get("filename") or "").lower().rsplit(".", 1)[-1]
+    return "webp" if suffix in ("webp", "avif") else "png"
+
+
+def _override_image_format(plan: dict, fmt: str) -> None:
+    """把计划里的图片目标格式改成 fmt（用于自动改用无损格式）。"""
+    for step in plan.get("pipeline") or []:
+        if isinstance(step, dict) and str(step.get("tool", "")).endswith(".transcode"):
+            params = step.get("params")
+            if isinstance(params, dict):
+                params["format"] = fmt
+
+
 def _attach_download_tickets(result: dict) -> dict:
     """给转码结果补同源下载地址（主产物、各产物、逐帧 ZIP）。
 
@@ -1668,6 +1683,10 @@ def _run_transcode_job(
     result_id: str | None = None
     try:
         result = transcode(upload_id, filename, plan, media, progress_cb=_on_progress)
+        # 计划级提示（例如"已自动改用 PNG"）也要出现在结果里，前端才能展示
+        _plan_warnings = [str(w) for w in (plan.get("warnings") or [])]
+        if _plan_warnings and result.get("status") != "failed":
+            result["warnings"] = _plan_warnings + list(result.get("warnings") or [])
         if result.get("status") == "failed":
             entry = _transcode_jobs.get(job_id)
             if entry is not None:
@@ -1747,6 +1766,7 @@ async def transcode_preflight(payload: dict, request: Request) -> JSONResponse:
     return JSONResponse(content={
         "requires_confirmation": bool(warnings),
         "warnings": warnings,
+        "suggested_format": _lossless_target(record) if warnings else "",
     })
 
 
@@ -1807,17 +1827,26 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     except Exception as _e:
         raise HTTPException(status_code=400, detail=f"计划参数校验失败：{_e}") from _e
 
-    # 透明图转 JPG：必须显式确认，避免"转完才发现透明被合成白底"。
+    # 透明图转 JPG：二选一 —— 自动改用无损格式，或显式确认合成白底。
     _pre_warnings = _alpha_to_jpeg_warning(record, plan)
-    if _pre_warnings and payload.get("confirm_warnings") is not True:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "该操作会丢失透明背景，请确认后重试。",
-                "requires_confirmation": True,
-                "warnings": _pre_warnings,
-            },
-        )
+    if _pre_warnings:
+        if payload.get("prefer_lossless") is True:
+            _lossless = _lossless_target(record)
+            _override_image_format(plan, _lossless)
+            plan["warnings"] = list(plan.get("warnings") or []) + [
+                f"已自动改用 {_lossless.upper()} 输出，保留透明背景（原目标 JPG 不支持 alpha）。"
+            ]
+            _pre_warnings = []
+        elif payload.get("confirm_warnings") is not True:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "该操作会丢失透明背景，请确认后重试。",
+                    "requires_confirmation": True,
+                    "warnings": _pre_warnings,
+                    "suggested_format": _lossless_target(record),
+                },
+            )
 
     # 红队 R-14：水印素材的 image_upload_id 不在顶层 upload_id 的鉴权范围内，
     # 必须逐个做归属校验，否则可把他人上传的图片下载并叠进自己的成品。

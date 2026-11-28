@@ -103,3 +103,41 @@ def test_transcode_runs_after_confirmation(api, monkeypatch, register_plan) -> N
         "upload_id": "img-ok", "plan_id": pid, "confirm_warnings": True,
     })
     assert resp.status_code == 202, resp.text
+
+
+def test_preflight_suggests_webp_for_webp_source(api, register_plan) -> None:
+    _seed("img-webp", name="a.webp")
+    pid = register_plan(_plan("jpg"), upload_id="img-webp")
+    client = TestClient(m.app)
+    body = client.post("/api/transcode/preflight",
+                       json={"upload_id": "img-webp", "plan_id": pid}).json()
+    assert body["requires_confirmation"] is True
+    assert body["suggested_format"] == "webp"
+
+
+def test_prefer_lossless_switches_plan_to_png(api, monkeypatch, register_plan) -> None:
+    _seed("img-auto")
+    pid = register_plan(_plan("jpg"), upload_id="img-auto")
+    monkeypatch.setattr(m, "_request_subject", lambda request: "")
+    captured: dict = {}
+
+    def _fake_job(job_id, upload_id, filename, plan, media, fingerprint):
+        captured["plan"] = plan
+        m._TRANSCODE_SEM.release()
+
+    monkeypatch.setattr(m, "_run_transcode_job", _fake_job)
+    client = TestClient(m.app)
+    resp = client.post("/api/transcode", json={
+        "upload_id": "img-auto", "plan_id": pid, "prefer_lossless": True,
+    })
+    assert resp.status_code == 202, resp.text
+    for _ in range(50):
+        if captured:
+            break
+        import time as _t
+        _t.sleep(0.02)
+    fmts = [str((s.get("params") or {}).get("format") or "")
+            for s in captured["plan"].get("pipeline") or []
+            if str(s.get("tool", "")).endswith(".transcode")]
+    assert "png" in fmts, fmts
+    assert any("PNG" in w for w in captured["plan"].get("warnings") or [])

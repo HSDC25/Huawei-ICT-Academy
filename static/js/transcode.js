@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261129c";
-import { fetchJson } from "./api.js?v=20261129c";
-import { paintPreview } from "./media.js?v=20261129c";
+import { dom, formatSize, state, toast } from "./core.js?v=20261129d";
+import { fetchJson } from "./api.js?v=20261129d";
+import { paintPreview } from "./media.js?v=20261129d";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -153,8 +153,9 @@ function _fmtDuration(sec) {
   return `约 ${h} 小时${mm ? ` ${mm} 分` : ""}`;
 }
 
-// 需要用户确认的破坏性提示（当前用于透明图转 JPG）：返回 true 表示继续。
-function showLossyWarningDialog(warnings) {
+// 需要用户确认的破坏性提示（当前用于透明图转 JPG）。
+// 返回 "lossless"（自动改用 PNG/WebP）或 "jpg"（确认合成白底）。
+function showLossyWarningDialog(warnings, suggestedFormat) {
   return new Promise((resolve) => {
     const dlg = document.createElement("dialog");
     dlg.className = "access-dialog";
@@ -162,10 +163,10 @@ function showLossyWarningDialog(warnings) {
       <form method="dialog" class="access-dialog-form">
         <h2>⚠ 会丢失透明背景</h2>
         <ul data-role="tips" style="margin:0;padding-left:18px;line-height:1.7;"></ul>
-        <p style="opacity:.85;">JPG 不支持透明通道，本操作会先把透明区域合成白底，且不可恢复。</p>
+        <p style="opacity:.85;">JPG 不支持透明通道。推荐自动改用无损格式（系统按源图选 PNG/WebP），透明背景完整保留。</p>
         <div class="access-actions">
-          <button type="button" data-act="cancel" class="download-button">取消，改用 PNG/WebP</button>
-          <button type="button" data-act="ok" class="download-button">继续，合成白底</button>
+          <button type="button" data-act="lossless" class="download-button">改用无损格式（自动 ${(suggestedFormat || "png").toUpperCase()}）</button>
+          <button type="button" data-act="ok" class="download-button">仍然转 JPG（合成白底）</button>
         </div>
       </form>`;
     const list = dlg.querySelector('[data-role="tips"]');
@@ -176,9 +177,10 @@ function showLossyWarningDialog(warnings) {
     }
     document.body.append(dlg);
     const done = (val) => { try { dlg.close(); } catch (_) {} dlg.remove(); resolve(val); };
-    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => done(false));
-    dlg.querySelector('[data-act="ok"]').addEventListener("click", () => done(true));
-    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
+    dlg.querySelector('[data-act="lossless"]').addEventListener("click", () => done("lossless"));
+    dlg.querySelector('[data-act="ok"]').addEventListener("click", () => done("jpg"));
+    // Esc 等同"改用无损"，不再静默中止
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done("lossless"); });
     dlg.showModal();
   });
 }
@@ -306,16 +308,15 @@ export async function runTranscode() {
       body: JSON.stringify({ upload_id: uploadId, plan_id: transcodePayload.plan_id }),
     });
     if (preflight && preflight.requires_confirmation) {
-      const goOn = await showLossyWarningDialog(preflight.warnings);
-      if (!goOn) {
-        dom.transcodePanel.classList.remove("is-running");
-        dom.transcodePanel.classList.add("is-error");
-        dom.transcodeButton.textContent = "已取消，可改选 PNG/WebP";
-        setTranscodeProgress(0, "CANCELLED / 未执行，未产生任何文件");
-        toast("已取消：未执行转换。需要保留透明请改用 PNG 或 WebP。");
-        return;
+      const choice = await showLossyWarningDialog(
+        preflight.warnings, preflight.suggested_format);
+      if (choice === "lossless") {
+        // 系统自动选 PNG/WebP，继续执行且保留透明背景
+        transcodePayload.prefer_lossless = true;
+        toast(`已自动改用 ${(preflight.suggested_format || "png").toUpperCase()} 输出，透明背景保留。`);
+      } else {
+        transcodePayload.confirm_warnings = true;
       }
-      transcodePayload.confirm_warnings = true;
     }
 
     // 提交异步转码任务，然后轮询状态（间隔/超时均取服务端实际返回值）
