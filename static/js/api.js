@@ -1,5 +1,5 @@
-import { ACCESS_KEY } from "./core.js?v=20261129g";
-import { requestAccessToken } from "./access.js?v=20261129g";
+import { ACCESS_KEY } from "./core.js?v=20261129h";
+import { requestAccessToken } from "./access.js?v=20261129h";
 
 async function requestJson(url, options = {}) {
   const headers = new Headers(options.headers || {});

@@ -1796,6 +1796,9 @@ main {
 
 .panel-foot-mark {
   color: var(--acid);
+  /* 团队英文名比旧的 Y/L 长，保证不被挤压换行 */
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Inspector */
