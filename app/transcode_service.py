@@ -2866,6 +2866,7 @@ def transcode(
                                  "precise": bool(cp.get("precise", False))})
             result["clip_range"] = {"start": s, "end": e}
         elif highlight_step:
+            result["highlight_generated"] = False
             hp = highlight_step.get("params", {})
             interval = float(hp.get("interval", 10) or 10)
             # top_k 之前只读不用、后面硬编码 hls[:3]，用户要 5 段也只给 3 段（审计 CODE-07）。
@@ -2908,6 +2909,7 @@ def transcode(
                         result["highlight"] = segs[0]
                         result["clip_range"] = {"start": segs[0]["start"], "end": segs[0]["end"]}
                         result["highlight_segments"] = segs
+                        result["highlight_generated"] = True
                         for idx, seg in enumerate(segs[1:], start=2):
                             seg_path = tmp / "output" / f"{stem}_highlight_{idx}.mp4"
                             seg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2916,11 +2918,14 @@ def transcode(
                             if "error" not in ci and seg_path.exists():
                                 highlight_files.append((seg_path, seg))
                     else:
-                        result["warnings"] = result.get("warnings", []) + [f"高光时间窗无效: {herr}"]
+                        result["warnings"] = result.get("warnings", []) + [
+                            f"本次未生成高光片段（视觉模型返回的时间窗无效）：{herr}"]
                 else:
-                    result["warnings"] = result.get("warnings", []) + [f"高光识别失败: {herr}"]
+                    result["warnings"] = result.get("warnings", []) + [
+                        f"本次未生成高光片段（视觉模型识别失败）：{herr}"]
             else:
-                result["warnings"] = result.get("warnings", []) + ["高光抽帧失败。"]
+                result["warnings"] = result.get("warnings", []) + [
+                    "本次未生成高光片段（抽帧失败，源文件可能损坏或没有可解码画面）。"]
 
         # 3. 仅在有转码或水印需求时才重编码；仅截帧/报告则直接复用源文件，绝不压缩
         needs_video_encode = bool(watermark_step) or bool(transcode_step)

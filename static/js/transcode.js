@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261129f";
-import { fetchJson } from "./api.js?v=20261129f";
-import { paintPreview } from "./media.js?v=20261129f";
+import { dom, formatSize, state, toast } from "./core.js?v=20261129g";
+import { fetchJson } from "./api.js?v=20261129g";
+import { paintPreview } from "./media.js?v=20261129g";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -614,8 +614,10 @@ export async function runTranscode() {
         icon.src = "/static/icons/download.svg?v=20261118f";
         icon.alt = "";
         link.append(icon);
+        const hlReason = a.kind === "highlight" && a.reason
+          ? ` · ${String(a.reason).slice(0, 40)}` : "";
         const text = a.kind === "highlight" && typeof a.start === "number"
-          ? `下载高光 ${a.start.toFixed(1)}–${(a.end || 0).toFixed(1)}s`
+          ? `下载高光 ${a.start.toFixed(1)}–${(a.end || 0).toFixed(1)}s${hlReason}`
           : (labelMap[a.kind] || `下载 ${a.filename || "产物"}`);
         link.append(document.createTextNode(" " + text));
         artifactBox.append(link);
@@ -669,6 +671,25 @@ export async function runTranscode() {
     dom.transcodePanel.classList.add("is-done");
     dom.transcodeButton.textContent = opMeta.button;
     dom.transcodeNote.textContent = `已${opMeta.verb} ${outputFilename}；结果已存入 OBS，下载链接 1 小时内有效。`;
+    // 高光：展示推荐理由 + 固定免责声明（模型判断，不保证符合预期）
+    if (isHighlight) {
+      const hl = result.highlight
+        || (Array.isArray(result.highlight_segments) ? result.highlight_segments[0] : null);
+      const reason = hl && hl.reason ? String(hl.reason).trim() : "";
+      if (reason) dom.transcodeNote.textContent += ` 推荐理由：${reason}`;
+
+      const stale = dom.transcodePanel.querySelector(".transcode-disclaimer");
+      if (stale) stale.remove();
+      const tip = document.createElement("p");
+      tip.className = "transcode-disclaimer";
+      const failed = result.highlight_generated === false;
+      tip.textContent = failed
+        ? "免责声明：本次未生成高光片段（视觉模型未识别出有效片段），可调整描述或改用「裁剪片段」。"
+        : "免责声明：高光片段由视觉模型按抽样帧自动挑选，仅代表模型判断，不保证符合您的预期；"
+          + "请在发布前自行复核。识别过程会上传抽样画面帧至模型服务。";
+      dom.transcodeNote.after(tip);
+      if (failed) dom.transcodeStatus.textContent = "WARN / 未生成高光片段";
+    }
     setTranscodeProgress(100, `DONE / ${elapsedSec}s · ${formatSize(outputMb)} MB`);
     dom.localEngineCopy.textContent = `服务端 FFmpeg · DONE · ${formatSize(outputMb)} MB`;
     dom.localEngineMeter.style.width = "100%";

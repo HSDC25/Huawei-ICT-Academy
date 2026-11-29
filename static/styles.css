@@ -3831,3 +3831,13 @@ input::placeholder {
     line-height: 1.7;
   }
 }
+
+/* 高光结果免责声明：与结果说明同区，小字弱化，避免和下载按钮抢视觉 */
+.transcode-disclaimer {
+  grid-column: 1 / -1;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
