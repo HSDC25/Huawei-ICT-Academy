@@ -3210,7 +3210,9 @@ def transcode(
             # mp4 复用器对 codec=none 的轨直接报 "Could not find tag for codec none"，
             # -tag:d / -strict -2 / +use_metadata_tags 全部救不回来，只能字节级搬 trak。
             # 失败绝不能动成品：mp4_tracks 内部先写临时文件再 os.replace。
-            if output_path != source_path and output_path.exists():
+            # 仅 MP4/MOV 目标需要字节级搬数据轨；MKV 是 EBML，走这套解析只会报假错
+            if output_path != source_path and output_path.exists() \
+                    and video_container in ("mp4", "mov", "m4v"):
                 try:
                     from .mp4_tracks import preserve_data_tracks
 

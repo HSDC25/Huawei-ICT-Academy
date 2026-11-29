@@ -71,7 +71,8 @@ def _boxes(buf: bytes, start: int, end: int) -> list[dict]:
         elif size == 0:
             size = end - pos  # 延伸到末尾，合法写法
         if size < hdr or pos + size > end:
-            raise _BoxError(f"{typ!r} size 异常：{size} @ {pos}")
+            name = typ.decode("latin1") if all(32 <= c < 127 for c in typ) else f"0x{typ.hex()}"
+            raise _BoxError(f"{name} 盒长度异常（{size} 字节，偏移 {pos}）")
         out.append({"type": typ, "start": pos, "hdr": hdr,
                     "payload": pos + hdr, "end": pos + size})
         pos += size
@@ -290,6 +291,10 @@ def preserve_data_tracks(src: Path, dst: Path) -> dict:
     返回 {"tracks": 搬运条数, "reason": 失败原因或 None}。
     失败时 dst 保持原样（先写临时文件，成功才替换）。
     """
+    # 只处理 MP4/MOV：MKV/WebM 是 EBML，按 MP4 盒解析必然报"size 异常"。
+    # 之前把 MKV 输出也送进来，才出现了 `b'\xaf@71' size 异常` 这种二进制乱码提示。
+    if Path(dst).suffix.lower() not in (".mp4", ".mov", ".m4v"):
+        return {"tracks": 0, "reason": None}
     try:
         if max(Path(src).stat().st_size, Path(dst).stat().st_size) > _MAX_COPY_BYTES:
             return {"tracks": 0,
