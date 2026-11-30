@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,50 @@ def test_highlight_keeps_reason(local_obs, monkeypatch) -> None:
     seg_artifacts = [a for a in result["artifacts"] if a["kind"] == "highlight"]
     assert seg_artifacts, result["artifacts"]
     assert seg_artifacts[0]["reason"] == "画面最有冲击力"
+
+
+@pytest.mark.skipif(not DEMO.exists(), reason="缺少示例视频")
+def test_highlight_bundle_zip_has_all_segments_and_note(local_obs, monkeypatch) -> None:
+    """高光多段必须打包成一个 zip 主产物，包内含全部片段与时间段/理由说明。"""
+    import app.llm as llm
+
+    monkeypatch.setattr(llm, "request_vision_highlights", lambda *a, **k: ([
+        {"start": 0.5, "end": 2.0, "reason": "动作最密集"},
+        {"start": 2.5, "end": 4.0, "reason": "画面最有冲击力"},
+    ], ""))
+
+    # 临时目录在 transcode() 返回后会被清理，必须在上传回调里趁文件还在读包内容。
+    captured: dict[str, tuple[list[str], str]] = {}
+    _orig = ts.upload_to_obs
+
+    def _capture(path, *a, **k):
+        p = Path(path)
+        if p.suffix == ".zip" and p.name.startswith("高光"):
+            with zipfile.ZipFile(p) as zf:
+                names = zf.namelist()
+                txts = [n for n in names if n.endswith(".txt")]
+                text = zf.read(txts[0]).decode("utf-8") if txts else ""
+                captured[p.name] = (names, text)
+        return _orig(path, *a, **k)
+
+    monkeypatch.setattr(ts, "upload_to_obs", _capture)
+
+    result = ts.transcode("hl-zip", "demo.mp4", _plan(), dict(MEDIA))
+    assert result["status"] == "succeeded", result.get("error")
+    assert result["output_filename"].endswith(".zip"), result["output_filename"]
+    bundle = result["highlight_bundle"]
+    assert bundle["segment_count"] == 2
+
+    # 主产物 zip 确实被上传，且包内 = 2 段 mp4 + 1 份说明
+    assert result["output_filename"] in captured, captured
+    names, text = captured[result["output_filename"]]
+    mp4s = [n for n in names if n.endswith(".mp4")]
+    notes = [n for n in names if n.endswith(".txt")]
+    assert len(mp4s) == 2, names
+    assert len(notes) == 1, names
+    assert "共裁剪 2 段" in text, text
+    assert "0.5-2.0 秒" in text and "动作最密集" in text, text
+    assert "2.5-4.0 秒" in text and "画面最有冲击力" in text, text
 
 
 @pytest.mark.skipif(not DEMO.exists(), reason="缺少示例视频")

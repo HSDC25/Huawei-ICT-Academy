@@ -3023,6 +3023,47 @@ def transcode(
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = output_path  # 从裁剪结果截帧
             report(70, "片段裁剪完成")
+            # 高光任务：把全部片段 + 一份「时间段 / 推荐理由」说明打包成 zip，
+            # 并让这个 zip 成为主产物——前端只需一个下载入口，不再逐段列按钮。
+            # 说明文件也给前端文案提供同一份口径（段数 + 理由来自 result）。
+            hl_segments = result.get("highlight_segments") or []
+            if result.get("highlight_generated") and hl_segments and output_path.exists():
+                try:
+                    highlight_zip_name = f"{stem}.zip"
+                    highlight_zip_path = tmp / "output" / highlight_zip_name
+                    with zipfile.ZipFile(highlight_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                        zf.write(output_path, output_filename)
+                        for seg_path, _seg in highlight_files:
+                            if seg_path.exists():
+                                zf.write(seg_path, seg_path.name)
+                        note_lines = [
+                            "高光片段裁剪说明",
+                            f"本次共裁剪 {len(hl_segments)} 段：",
+                        ]
+                        for _idx, _seg in enumerate(hl_segments, 1):
+                            note_lines.append(
+                                f"{_idx}. {float(_seg['start']):.1f}-{float(_seg['end']):.1f} 秒"
+                                f"　理由：{str(_seg.get('reason') or '').strip() or '（未提供）'}"
+                            )
+                        note_lines += [
+                            "",
+                            "说明：高光片段由视觉模型按抽样帧自动挑选，仅代表模型判断，",
+                            "不保证符合您的预期；识别过程会上传抽样画面帧至模型服务。",
+                        ]
+                        zf.writestr(f"{stem}_裁剪说明.txt", "\n".join(note_lines))
+                    output_path = highlight_zip_path
+                    output_filename = highlight_zip_name
+                    output_size_mb = round(highlight_zip_path.stat().st_size / 1024 / 1024, 2)
+                    result["highlight_bundle"] = {
+                        "filename": highlight_zip_name,
+                        "note_filename": f"{stem}_裁剪说明.txt",
+                        "segment_count": len(hl_segments),
+                    }
+                    # 已经自己打包过：避免通用 bundle 逻辑把 zip 再套一层 zip。
+                    bundle_step = None
+                except Exception as _ze:  # noqa: BLE001
+                    result["warnings"] = result.get("warnings", []) + [
+                        f"高光片段打包失败，仍可单独下载各片段：{_ze}"]
         elif needs_video_encode and is_still_source:
             # 单图源：叠水印后仍输出图片，绝不产出 0.04 秒的假视频。
             # 文件名不再拼 _watermarked/_output：stem 已经带了中文标题，

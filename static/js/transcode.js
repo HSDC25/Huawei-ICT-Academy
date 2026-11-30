@@ -515,7 +515,7 @@ export async function runTranscode() {
         label: "高光片段", verb: "生成", button: "重新提取高光",
         overlay: "HIGHLIGHT OUTPUT", chip: "服务端高光提取",
         compressionLabel: "高光输出", sizesLabel: "源视频 → 高光",
-        shotsLabel: "截帧预览", dlText: "下载高光片段",
+        shotsLabel: "截帧预览", dlText: "下载高光片段包",
     } : {
         label: "转码", verb: "转码", button: "重新转码",
         overlay: "SERVER OUTPUT", chip: "服务端真实转码",
@@ -608,6 +608,9 @@ export async function runTranscode() {
         report: "下载处理报告",
       };
       artifacts.forEach((a) => {
+        // 高光片段已全部打进主产物 zip：清单里不再逐段列按钮，
+        // 否则一段一个按钮，结果区被撑得很长（2026-11-30 用户要求简化）。
+        if (isHighlight && a && a.kind === "highlight") return;
         // 判据必须同时看 file_url：同源票据成功时后端只补 file_url，
         // 某些环境里 download_url（OBS 签名）可能是空串 —— 旧判据只看
         // download_url 会把这些产物整条过滤掉，按钮凭空消失，用户以为"没权限下载"。
@@ -684,14 +687,26 @@ export async function runTranscode() {
     dom.transcodePanel.classList.remove("is-running");
     dom.transcodePanel.classList.add("is-done");
     dom.transcodeButton.textContent = opMeta.button;
-    dom.transcodeNote.textContent = `已${opMeta.verb} ${outputFilename}；结果已存入 OBS，下载链接 1 小时内有效。`;
-    // 高光：展示推荐理由 + 固定免责声明（模型判断，不保证符合预期）
+    // 高光：一段话说清「裁了几段 / 理由 / 已打包」，不再逐段铺按钮。
+    // 非高光维持原有文案。
     if (isHighlight) {
-      const hl = result.highlight
-        || (Array.isArray(result.highlight_segments) ? result.highlight_segments[0] : null);
-      const reason = hl && hl.reason ? String(hl.reason).trim() : "";
-      if (reason) dom.transcodeNote.textContent += ` 推荐理由：${reason}`;
-
+      const bundle = result.highlight_bundle || {};
+      const segs = Array.isArray(result.highlight_segments) ? result.highlight_segments : [];
+      const count = Number(bundle.segment_count || segs.length || 1);
+      const reasons = segs
+        .map((s) => (s && s.reason ? String(s.reason).trim() : ""))
+        .filter(Boolean);
+      const reasonText = reasons.length
+        ? `理由：${reasons.map((r) => `「${r}」`).join("；")}；`
+        : "理由由视觉模型按抽样帧判断；";
+      dom.transcodeNote.textContent =
+        `本次裁剪共 ${count} 段，${reasonText}已打包为压缩包 ${outputFilename}；`
+        + "结果已存入 OBS，下载链接 1 小时内有效。";
+    } else {
+      dom.transcodeNote.textContent = `已${opMeta.verb} ${outputFilename}；结果已存入 OBS，下载链接 1 小时内有效。`;
+    }
+    // 高光：固定免责声明（模型判断，不保证符合预期）
+    if (isHighlight) {
       const stale = dom.transcodePanel.querySelector(".transcode-disclaimer");
       if (stale) stale.remove();
       const tip = document.createElement("p");
