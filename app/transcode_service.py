@@ -2211,6 +2211,13 @@ def remux_to_container(src: Path, dst: Path, container: str) -> tuple[bool, str]
     return _run_ffmpeg(args, timeout=1800)
 
 
+def _norm_codec(name) -> str:
+    """归一化编码器名，便于比较源/目标是否为同一编码。"""
+    c = str(name or "").strip().lower()
+    return {"h265": "hevc", "x265": "hevc", "x264": "h264", "avc": "h264",
+            "hevc(h265)": "hevc"}.get(c, c)
+
+
 def _can_remux_container(
     *,
     source_ext: str,
@@ -2218,6 +2225,7 @@ def _can_remux_container(
     transcode_params: dict,
     has_watermark: bool,
     has_media_op: bool,
+    codec_change: bool = False,
 ) -> bool:
     """判断能否走「仅换容器」的流拷贝路径。
 
@@ -2229,6 +2237,8 @@ def _can_remux_container(
     """
     if has_watermark or has_media_op:
         return False
+    if codec_change:
+        return False  # 换编码器无法靠 -c copy 实现，必须重编码
     target = str(container or "").lower()
     if target not in VIDEO_OUTPUT_FORMATS:
         return False
@@ -2745,10 +2755,14 @@ def transcode(
 
         # 单张图片源：没有帧/时长概念，水印要叠在图上，不能走视频编码。
         # 判定用 media.is_image（上传时已标）或扩展名 + 无时长双保险。
-        src_ext = source_path.suffix.lower().lstrip(".")
+        # 源扩展名：优先取下载文件后缀；兼容下载产物无后缀（如临时名）时回退用上传文件名后缀。
+        src_ext = (source_path.suffix or Path(filename).suffix).lower().lstrip(".")
         is_still_source = bool(media.get("is_image")) or (
             src_ext in STILL_IMAGE_EXTS and not meta.get("duration_seconds")
         )
+        # 源编码取自 ffprobe。"是否换编码器"只由用户明确诉求（transcode params.codec）决定，
+        # 默认 codec 为空 = 保持源编码、不重新编码（用户口径：只有要换编码器才转）。
+        _src_codec = _norm_codec(meta.get("codec"))
         if is_still_source:
             _log.info(f"[Transcode] still image source detected (ext={src_ext})")
         elif len(watermark_steps) > 1:
@@ -2927,10 +2941,34 @@ def transcode(
                 result["warnings"] = result.get("warnings", []) + [
                     "本次未生成高光片段（抽帧失败，源文件可能损坏或没有可解码画面）。"]
 
-        # 3. 仅在有转码或水印需求时才重编码；仅截帧/报告则直接复用源文件，绝不压缩
-        needs_video_encode = bool(watermark_step) or bool(transcode_step)
-        if media_op:
-            needs_video_encode = True  # 让输出走编码/上传分支，但下方用 clip 替代常规 ffmpeg
+        # 3. 编码诉求收口（用户口径：只有要换编码器/改分辨率/压体积/加水印等改动才重编码，
+        #    否则一律不重编码——同容器直接原样输出，换容器走流拷贝 -c copy）。
+        _tp_early = (transcode_step.get("params", {}) if transcode_step else {}) or {}
+        _has_size = bool(_tp_early.get("max_size_mb"))
+        _res_changed = str(_tp_early.get("resolution", "source") or "source").lower() != "source"
+        # 用户是否明确要求换编码器：params.codec 非空且与源编码不同
+        _req_codec = _norm_codec(_tp_early.get("codec"))
+        codec_change = bool(_req_codec) and (not _src_codec or _req_codec != _src_codec)
+        if is_still_source:
+            _tgt_ext = normalize_target_format(_raw_target_format, IMAGE_OUTPUT_FORMATS) or src_ext
+            _container_changed = _tgt_ext != src_ext
+        else:
+            _tgt_container = normalize_target_format(_raw_target_format, VIDEO_OUTPUT_FORMATS) or src_ext
+            _container_changed = _tgt_container != src_ext
+        _pixels_change = (bool(watermark_step) or bool(media_op) or _has_size
+                          or _res_changed or codec_change)
+        if _pixels_change:
+            needs_video_encode = True
+        elif _container_changed:
+            needs_video_encode = True  # 仅换容器：进入下方 remux(-c copy) 分支，不重编码
+        else:
+            needs_video_encode = False  # 同容器、同编码、无其它诉求 → 直接原样输出
+            result["target_format"] = src_ext
+            result["same_format_direct"] = True
+            result["warnings"] = result.get("warnings", []) + [
+                f"源文件已是目标格式（{src_ext.upper()}，编码 {meta.get('codec') or '源'}），"
+                "直接原样输出，不重新编码。"
+            ]
 
         # 审计 M5：裁剪 + 水印/转码同在一份计划时，旧代码只走"常规编码"分支，
         # media_op 被静默忽略——用户拿到的是整片加水印，不是裁剪片段加水印。
@@ -3174,6 +3212,7 @@ def transcode(
                 transcode_params=_tparams,
                 has_watermark=bool(watermark_step),
                 has_media_op=bool(media_op or clip_step or highlight_step or gif_step),
+                codec_change=codec_change,
             ):
                 _log.info(f"[Transcode] 仅换容器 {src_ext} -> {video_container}，走 -c copy")
                 _rok, _rmsg = remux_to_container(source_path, output_path, video_container)

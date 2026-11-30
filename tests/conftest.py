@@ -44,6 +44,19 @@ import pytest  # noqa: E402  （必须在上面那批 os.environ 之后 import�
 
 
 @pytest.fixture(autouse=True)
+def _stub_obs_usage_network(monkeypatch):
+    """测试不真实调用 obsutil 探测桶用量：ST​S 过期时 obsutil 会长时间重试卡死用例。
+    返回 None 表示"用量未知"，配额闸按'开发环境无 obsutil'放行（代码本身允许）。
+    需要真实用量语义的用例会自行 monkeypatch ts.bucket_usage_bytes 覆盖本桩。"""
+    try:
+        import app.transcode_service as ts
+        monkeypatch.setattr(ts, "bucket_usage_bytes", lambda *a, **k: None)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_isolation():
     """每个测试前后清理全局单例、清空鉴权，防止测试间状态泄漏。"""
     try:

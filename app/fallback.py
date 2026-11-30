@@ -376,6 +376,29 @@ def _extract_watermarks(prompt: str) -> tuple[list[dict], list[str]]:
     return specs, warnings
 
 
+_CODEC_RE_ALIASES = {
+    "h264": "h264", "h.264": "h264", "avc": "h264", "x264": "h264",
+    "h265": "hevc", "h.265": "hevc", "hevc": "hevc", "x265": "hevc",
+    "av1": "av1",
+}
+
+
+def _detect_requested_codec(text: str) -> str:
+    """识别"明确要求换编码器"的目标编码（如 AV1转h264 / 转成H.265 / 改成AV1）。
+    必须同时出现转换意图 + 目标编码名才认，避免素材描述里的编码名被误伤。
+    没有明确诉求返回空串 = 保持源编码、不重新编码。"""
+    t = str(text or "").lower()
+    if not re.search(r"(转|换|改|转换|编码器|编码格式|输出|→|->|to)", t):
+        return ""
+    m = re.search(
+        r"(?:转(?:成|为|码|换)?|换成|改(?:为|成)|转换为|变成|"
+        r"编码(?:器|格式)?(?:为|成)?|输出(?:为|成)?|to)\s*[:：]?\s*"
+        r"(h\.?264|avc|x264|h\.?265|hevc|x265|av1)", t)
+    if m:
+        return _CODEC_RE_ALIASES.get(m.group(1), "")
+    return ""
+
+
 def _extract_target_format(prompt: str, allowed: tuple[str, ...]) -> str:
     """从自然语言里认出"目标格式"（2026-11-28 格式转换入口）。
 
@@ -763,7 +786,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             "max_size_mb": target_mb if target_mb else None,
             "format": _video_target or "",
             "container": _container,
-            "codec": "h264",
+            "codec": _detect_requested_codec(compact),
             "resolution": resolution or "source",
             "preset": "wechat" if target_mb == 50.0 or "微信" in compact else "balanced",
         }

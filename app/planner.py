@@ -13,6 +13,7 @@ from .models import (
     ActionStep,
     AgentPlan,
     MediaInfo,
+    normalize_target_codec,
     normalize_target_format,
 )
 
@@ -397,7 +398,7 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
             "max_size_mb": max_size,
             "format": _fmt,
             "container": _fmt if _fmt in VIDEO_OUTPUT_FORMATS else "mp4",
-            "codec": "h264",
+            "codec": normalize_target_codec(defaults.get("codec") or source.get("codec") or ""),
             "resolution": resolution if resolution in RESOLUTIONS else "source",
             "preset": _safe_text(source.get("preset"), str(defaults.get("preset", "balanced")), 24),
         }

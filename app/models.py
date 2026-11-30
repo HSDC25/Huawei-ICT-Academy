@@ -43,6 +43,21 @@ _TARGET_FORMAT_ALIASES = {
 }
 
 
+_CODEC_ALIASES = {
+    "h264": "h264", "h.264": "h264", "avc": "h264", "x264": "h264",
+    "h265": "hevc", "h.265": "hevc", "hevc": "hevc", "x265": "hevc",
+    "av1": "av1",
+}
+TARGET_CODECS = ("h264", "hevc", "av1")
+
+
+def normalize_target_codec(raw: Any) -> str:
+    """归一化目标编码器；空串/未识别返回空串（= 保持源编码，不重新编码）。"""
+    token = str(raw or "").strip().lower().lstrip(".")
+    token = _CODEC_ALIASES.get(token, token)
+    return token if token in TARGET_CODECS else ""
+
+
 def normalize_target_format(raw: Any, allowed: tuple[str, ...]) -> str:
     """把用户/模型给的目标格式归一化，非法值返回空串（= 保持源格式）。
 

@@ -255,3 +255,49 @@ def test_fallback_image_same_format_warns_instead_of_reencoding() -> None:
     )
     assert not any(s.tool.endswith(".transcode") for s in plan.pipeline)
     assert any("已经是 PNG" in w for w in plan.warnings)
+
+
+def test_remux_blocked_when_codec_changes() -> None:
+    """换编码器（如 av1→h264）无法用 -c copy 实现，必须重编码。"""
+    from app.transcode_service import _can_remux_container
+
+    assert not _can_remux_container(
+        source_ext="mp4", container="mkv", transcode_params={},
+        has_watermark=False, has_media_op=False, codec_change=True,
+    )
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("h265", "hevc"), ("x265", "hevc"), ("x264", "h264"),
+    ("AVC", "h264"), ("AV1", "av1"), ("hevc", "hevc"), ("", ""),
+])
+def test_norm_codec_aliases(raw: str, expected: str) -> None:
+    from app.transcode_service import _norm_codec
+    assert _norm_codec(raw) == expected
+
+
+# ── 显式换编码器模型（2026-12）：codec 默认空=保持源编码 ──────────────────
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("把MOV的AV1视频转成h264", "h264"),
+    ("转成H.265", "hevc"),
+    ("改成AV1编码", "av1"),
+    ("换编码器为h264", "h264"),
+    ("输出为h264", "h264"),
+    ("转成mkv格式", ""),
+    ("压缩到50MB", ""),
+    ("裁剪第3到第5秒", ""),
+])
+def test_detect_requested_codec(text, expected):
+    from app.fallback import _detect_requested_codec
+    assert _detect_requested_codec(text) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("H.265", "hevc"), ("h264", "h264"), ("avc", "h264"),
+    ("AV1", "av1"), ("", ""), ("mp4", ""),
+])
+def test_normalize_target_codec(raw, expected):
+    from app.models import normalize_target_codec
+    assert normalize_target_codec(raw) == expected

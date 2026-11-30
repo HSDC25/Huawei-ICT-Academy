@@ -35,8 +35,9 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
    media.highlight：智能识别高光并裁剪，参数 interval(抽帧间隔秒)、top_k(段数)、instruction。用户说"剪出精彩片段/高光"时用。
    片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
 2. mpc.transcode：转码 / 换格式。参数：max_size_mb(1-4096)、format(目标格式)、
-   container(mp4/mkv/mov，与 format 一致)、codec 固定 h264、
-   resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
+   container(mp4/mkv/mov，与 format 一致)、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
+   codec：默认留空 ""（= 保持源编码、不重新编码）。仅当用户【明确要求更换视频编码器】时
+   （如"AV1转h264""转成H.265""改成AV1""换编码器为h264"）才填目标编码 h264/hevc/av1。
    format 取值：视频 mp4/mkv/mov；图片 png/jpg/webp。用户说"转成 MKV""换成 WebP"
    "转成 png 格式"时用它，且只填 format、不要臆造目标体积——仅换容器时后端会走
    流拷贝（不重编码），指定体积反而会强制重编码。用户没提格式时不要填 format。
@@ -77,7 +78,7 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
   "confidence": 0.0,
   "pipeline": [
     {"tool": "video.inspect", "title": "...", "description": "...", "params": {}},
-    {"tool": "mpc.transcode", "title": "...", "description": "...", "params": {"max_size_mb": 50, "container": "mp4", "codec": "h264", "resolution": "source", "preset": "wechat"}},
+    {"tool": "mpc.transcode", "title": "...", "description": "...", "params": {"max_size_mb": 50, "container": "mp4", "codec": "", "resolution": "source", "preset": "wechat"}},
     {"tool": "mpc.watermark", "title": "...", "description": "...", "params": {"text": "靠谱的不靠谱工坊", "position": "BottomRight", "text_context_base64": null}},
     {"tool": "mpc.thumbnail", "title": "...", "description": "...", "params": {"count": 3, "format": "jpg", "max_length": 960}},
     {"tool": "mpc.bundle", "title": "...", "description": "...", "params": {"include": ["output", "report"]}},
@@ -106,7 +107,9 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
    media.highlight：智能识别高光并裁剪，参数 interval、top_k、instruction。用户说"剪出精彩片段/高光"时用。
    片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
 2. local.transcode：服务端转码 / 换格式，参数 max_size_mb(1-4096)、format(目标格式：视频 mp4/mkv/mov，图片 png/jpg/webp)、container(与 format 一致，默认 mp4)、（仅当用户明确提出体积/压缩要求时才设置 max_size_mb；用户未提体积则省略此参数表示不压缩）
-   codec 固定 h264、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
+   resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
+   codec：默认留空 ""（= 保持源编码、不重新编码）。仅当用户【明确要求更换视频编码器】时
+   （如"AV1转h264""转成H.265""改成AV1"）才填目标编码 h264/hevc/av1。
    用户只说"转成 MKV""换成 WebP"时只填 format，不要臆造体积——仅换容器走流拷贝，指定体积会强制重编码。
 3. local.watermark：水印，参数 text(最多48字)、position(BottomRight/TopRight/BottomLeft/TopLeft/Center/Scroll)、
    style(text/image/tiled/invisible，默认 text)；图片水印需 image_upload_id 与 image_filename；
@@ -133,7 +136,7 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 严格输出同一结构：
 {"title":"...","summary":"...","preset":"wechat|cover|custom","confidence":0.0,
  "pipeline":[{"tool":"video.inspect","title":"...","description":"...","params":{}},
- {"tool":"local.transcode","title":"...","description":"...","params":{"max_size_mb":50,"container":"mp4","codec":"h264","resolution":"source","preset":"wechat"}},
+ {"tool":"local.transcode","title":"...","description":"...","params":{"max_size_mb":50,"container":"mp4","codec":"","resolution":"source","preset":"wechat"}},
  {"tool":"local.watermark","title":"...","description":"...","params":{"text":"靠谱的不靠谱工坊","position":"BottomRight","text_context_base64":null}},
  {"tool":"local.thumbnail","title":"...","description":"...","params":{"count":3,"format":"jpg","max_length":960}},
  {"tool":"local.bundle","title":"...","description":"...","params":{"include":["output","report"]}},
