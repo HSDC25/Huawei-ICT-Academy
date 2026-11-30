@@ -1689,8 +1689,13 @@ def _run_transcode_job(
     result_id: str | None = None
     try:
         result = transcode(upload_id, filename, plan, media, progress_cb=_on_progress)
-        # 计划级提示（例如"已自动改用 PNG"）也要出现在结果里，前端才能展示
+        # 计划级提示（例如"已自动改用 PNG"）也要出现在结果里，前端才能展示。
+        # 但"未上传源视频"类提示是计划生成于上传之前时的历史状态：既然本任务
+        # 已经带着鉴权通过的 upload_id 执行完成，这条提示就是事实性错误，必须剔除。
         _plan_warnings = [str(w) for w in (plan.get("warnings") or [])]
+        if upload_id:
+            from .planner import _is_stale_upload_warning
+            _plan_warnings = [w for w in _plan_warnings if not _is_stale_upload_warning(w)]
         if _plan_warnings and result.get("status") != "failed":
             result["warnings"] = _plan_warnings + list(result.get("warnings") or [])
         if result.get("status") == "failed":
@@ -1799,6 +1804,12 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     for key in ("duration_seconds", "width", "height", "size_mb"):
         if record.get(key):
             media[key] = record.get(key)
+
+    # 计划阶段的 media 可能来自示例素材（kind=sample、无 upload_id），规则引擎据此
+    # 写入"未上传源视频"提示。执行阶段素材已鉴权入库：把权威字段覆盖回 media 再
+    # 归一化，避免 fallback 重算时又把过期提示生成出来。
+    media["kind"] = record.get("kind") or "upload"
+    media["upload_id"] = upload_id
 
     # 红队 R-01/R-02：只接受服务端签发并保存的 plan_id。
     # 客户端不再能直接塞一份任意 plan（少步骤/多步骤/伪造意图都从这里断掉）。

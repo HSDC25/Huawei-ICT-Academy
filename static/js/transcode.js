@@ -36,6 +36,14 @@ function setTranscodeProgress(percent, message) {
   if (message) dom.transcodeStatus.textContent = message;
 }
 
+// 高光免责声明是动态插入到结果面板里的 <p>，不属于 index.html 的固定结构。
+// resetTranscode() 和每次任务完成都必须清掉它，否则「先做高光、再做普通转码」
+// 时上一条免责声明会残留在结果页，看起来像转码任务也走了视觉模型。
+function clearHighlightDisclaimer() {
+  const stale = dom.transcodePanel?.querySelector(".transcode-disclaimer");
+  if (stale) stale.remove();
+}
+
 export function resetTranscode() {
   if (state.outputUrl) {
     URL.revokeObjectURL(state.outputUrl);
@@ -78,6 +86,8 @@ export function resetTranscode() {
     dom.downloadFrames.classList.add("is-hidden");
     dom.downloadFrames.removeAttribute("href");
   }
+  // 清理上一次高光任务留下的免责声明（见 clearHighlightDisclaimer 注释）
+  clearHighlightDisclaimer();
 }
 
 export function configureTranscode(plan, media) {
@@ -237,6 +247,10 @@ export async function runTranscode() {
   const media = state.transcodeMedia || state.job?.media || {};
   const startedAt = performance.now();
   let completed = false;
+
+  // 每次提交都先清掉上一条任务（可能是高光）插入的免责声明。
+  // 直接点「重新转码」不会走 resetTranscode()，这里兜底。
+  clearHighlightDisclaimer();
 
   // 重量级任务预估：逐帧导出等耗时长的操作，先弹窗让用户选画质档位（含预估时间）
   try {

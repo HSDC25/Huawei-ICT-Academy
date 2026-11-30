@@ -16,6 +16,15 @@ from .models import (
     normalize_target_format,
 )
 
+# 计划生成于"上传之前"时写入的素材状态提示。执行阶段素材已鉴权入库，
+# 这些提示已成事实性错误，必须在计划归一化时剔除（否则剪成功了还提示未上传）。
+_STALE_UPLOAD_MARKERS = ("当前未上传源视频", "需要先上传", "使用示例素材元数据")
+
+
+def _is_stale_upload_warning(warning: str) -> bool:
+    """判断是否为"当时未上传、现已上传"的过期提示。"""
+    return any(marker in str(warning) for marker in _STALE_UPLOAD_MARKERS)
+
 
 def plan_fingerprint(upload_id: str, plan: dict[str, Any]) -> str:
     """请求幂等指纹：同一 upload_id + 同一份规范化计划 => 同一指纹。
@@ -609,6 +618,11 @@ def normalize_plan(
     for warning in fallback.warnings:
         if warning not in warnings:
             warnings.append(warning)
+    # 素材已真实上传时，计划阶段因"当时还没上传"写入的提示已经过期：
+    # 若带到结果里，就会出现"剪成功了却仍提示未上传源视频"的矛盾文案。
+    # 判据与 fallback 一致：有 upload_id 且不是示例素材即为已上传。
+    if media.upload_id and media.kind != "sample":
+        warnings = [w for w in warnings if not _is_stale_upload_warning(w)]
     assumptions = _safe_string_list(candidate.get("assumptions"))
     for assumption in fallback.assumptions:
         if assumption not in assumptions:
