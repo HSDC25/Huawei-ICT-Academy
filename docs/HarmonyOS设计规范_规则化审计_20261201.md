@@ -497,11 +497,28 @@
 | 项 | 原因 |
 |---|---|
 | ~~D-07 全角/半角括号体例~~ | **已完成（v3）**：UI 文案统一半角+空格；协议/许可正文按国标保留全角。详见 2.7 勘误与 4.1 R-08 |
-| D-08 中的焦点顺序、200% 缩放 | 需浏览器运行时验证，本轮为静态审计 + 代码整改，未启动服务实测 |
+| ~~D-08 焦点顺序 / 200% 缩放~~ | **已完成浏览器实测（v3）**：详见 4.6，结论为符合 |
 | R4 圆角、R5 间隔、R2 字号/字重 | 维持原判：体量大（近 190 处间隔声明）、风险分散，应随设计系统重构一次做完，不宜零散提交 |
 | 英文状态词中文化、i18n/RTL、跟随系统深浅色 | 此前已明确取舍为不做 |
 | `--ink`/`--paper` 全站改名 | R-01 已通过加注释消除误用风险；全站改名收益低风险高，不做 |
 | `app/main.py` `_sweep_transcode_jobs()` 无调用点 | 属后端内存治理，不在本次设计规范审计范围，仍待处理 |
+
+### 4.6 D-02 / D-03 / D-08 浏览器实测（v3 补充）
+
+本地以 `RELOAD=0 PORT=8011 uv run python run.py` 启动，Playwright 实测，逐项结果：
+
+| 检查项 | 实测结果 | 对应缺陷/规则 |
+|---|---|---|
+| 主题脚本加载方式 | `<script src="/static/theme.js">` 在 `<head>` 内、`defer=false`、`async=false`、classic（同步阻塞）→ 必然在首帧绘制前执行 | D-02 / R10.3 |
+| 旧键迁移 | 预置 `yanlink-theme=teal`、清空新键 → 加载后 `dataset.theme=teal`、`localStorage` 仅剩 `bukaopu-theme=teal`、旧键已删除、meta=#071417 | R-05 |
+| 三主题切换 | lime→porcelain→teal 均正确更新 `dataset.theme`、`meta[theme-color]`、`--ink/--paper`、背景渐变；`body` 背景因 220ms 过渡有短暂中间值，过渡后为 `rgb(244,241,234)`（porcelain） | R10.1/R10.2 |
+| D-01 hover 规则 | CSSOM 中 `.frame-strip-clear:hover` 与 `.frame-action:hover:not(:disabled)` 的 `color` 均为 `var(--paper)` | D-01 |
+| D-03 命中区 | `.theme-swatch` 视觉 24×24，`::after` 为 `content:"" / position:absolute / inset:-10px` → 实际命中 44×44 | D-03 |
+| 键盘焦点环 | `.theme-swatch` 聚焦时 `outline: solid 2px rgb(87,216,196)`、`border-radius:50%`，不再是 `none` | D-04 |
+| 焦点顺序 | Tab 首站：品牌首页 → 酸性青柠 → 云雾瓷白 → 深海青 → 工作台 → 工作方式，与视觉顺序一致 | R9.3 |
+| 200% 缩放等效（390px 布局宽） | `scrollWidth === clientWidth === 390`，**无横向溢出**；窄屏折叠菜单 `.mobile-nav` 显示为 `block` | R9.8 |
+
+> 说明：200% 缩放用"视口宽度减半到 390px"等效模拟（浏览器缩放本质上就是把布局视口按比例缩小）；真实设备上的 200% 缩放因字体度量差异仍建议在目标浏览器复核一次。D-08 已从"待验证"转为"实测符合"。截图工具受沙箱写入限制未能留档，上述数据均为页面内 `getComputedStyle` / `localStorage` 直读。
 
 ---
 
