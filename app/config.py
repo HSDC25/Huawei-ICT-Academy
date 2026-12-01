@@ -374,7 +374,7 @@ class Settings:
     @property
     def llm_key_error(self) -> str:
         if self.llm_api_key and not self.llm_key_valid:
-            return "API Key 含非法字符（可能复制时带入零宽字符），请重新复制。"
+            return "API Key 含非法字符 (可能复制时带入零宽字符)，请重新复制。"
         return ""
 
     @property

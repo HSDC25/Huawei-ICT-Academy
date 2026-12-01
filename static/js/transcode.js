@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261201a";
-import { fetchJson } from "./api.js?v=20261201a";
-import { paintPreview } from "./media.js?v=20261201a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261201b";
+import { fetchJson } from "./api.js?v=20261201b";
+import { paintPreview } from "./media.js?v=20261201b";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -173,10 +173,10 @@ function showLossyWarningDialog(warnings, suggestedFormat) {
       <form method="dialog" class="access-dialog-form">
         <h2>⚠ 会丢失透明背景</h2>
         <ul data-role="tips" style="margin:0;padding-left:18px;line-height:1.7;"></ul>
-        <p style="opacity:.85;">JPG 输出不保留透明通道（缺少 avifenc 时 AVIF 亦然）。推荐自动改用无损格式（系统按源图选 PNG/WebP），透明背景完整保留。</p>
+        <p style="opacity:.85;">JPG 输出不保留透明通道 (缺少 avifenc 时 AVIF 亦然)。推荐自动改用无损格式 (系统按源图选 PNG/WebP)，透明背景完整保留。</p>
         <div class="access-actions">
-          <button type="button" data-act="lossless" class="download-button">改用无损格式（自动 ${(suggestedFormat || "png").toUpperCase()}）</button>
-          <button type="button" data-act="ok" class="download-button">仍然转 JPG（合成白底）</button>
+          <button type="button" data-act="lossless" class="download-button">改用无损格式 (自动 ${(suggestedFormat || "png").toUpperCase()})</button>
+          <button type="button" data-act="ok" class="download-button">仍然转 JPG (合成白底)</button>
         </div>
       </form>`;
     const list = dlg.querySelector('[data-role="tips"]');
@@ -563,8 +563,8 @@ export async function runTranscode() {
     // disclaimer
     const wmText = result.watermark_text;
     const wmStyle = String(result.watermark_style || "text").toLowerCase();
-    const wmLabel = wmStyle === "invisible" ? "隐形水印（护画质）"
-      : wmStyle === "invisible_robust" ? "隐形水印（抗压缩）"
+    const wmLabel = wmStyle === "invisible" ? "隐形水印 (护画质)"
+      : wmStyle === "invisible_robust" ? "隐形水印 (抗压缩)"
       : wmStyle === "tiled" ? "全屏斜纹水印"
       : wmStyle === "image" ? "图片水印" : "文字水印";
     // 视频选了隐形水印时服务端会跳过（只支持图片），别在这里谎称"已叠加"
@@ -642,11 +642,11 @@ export async function runTranscode() {
       if (result.frames_capped) {
         // 预算说明是"导出结果说明"，不是可下载产物：旧实现把它塞进按钮容器，
         // 长句和下载按钮挤在同一内联流里，才出现按钮区错行、文字压边的情况。
-        const budget = result.frame_budget ? `（${result.frame_budget}）` : "";
+        const budget = result.frame_budget ? ` (${result.frame_budget})` : "";
         const shown = frameItems.length;
         const total = result.screenshot_count || shown;
         dom.shotNote.textContent =
-          `共 ${total} 帧（完整逐帧受资源预算限制${budget}），此处展示前 ${shown} 张，完整集请下载 ZIP。`;
+          `共 ${total} 帧 (完整逐帧受资源预算限制${budget})，此处展示前 ${shown} 张，完整集请下载 ZIP。`;
       }
     }
 
@@ -713,7 +713,7 @@ export async function runTranscode() {
       tip.className = "transcode-disclaimer";
       const failed = result.highlight_generated === false;
       tip.textContent = failed
-        ? "免责声明：本次未生成高光片段（视觉模型未识别出有效片段），可调整描述或改用「裁剪片段」。"
+        ? "免责声明：本次未生成高光片段 (视觉模型未识别出有效片段)，可调整描述或改用「裁剪片段」。"
         : "免责声明：高光片段由视觉模型按抽样帧自动挑选，仅代表模型判断，不保证符合您的预期；"
           + "请在发布前自行复核。识别过程会上传抽样画面帧至模型服务。";
       dom.transcodeNote.after(tip);

@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261201a";
-import { applyMedia, captureFrames } from "./media.js?v=20261201a";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261201a";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261201b";
+import { applyMedia, captureFrames } from "./media.js?v=20261201b";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261201b";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -148,7 +148,7 @@ async function renderResult(job) {
     : resizeStep ? "待缩放输出图片"
     : clipStep ? "待裁剪输出片段"
     : highlightStep ? "待提取高光片段"
-    : "原视频（仅水印/截帧）";
+    : "原视频 (仅水印/截帧)";
 
   dom.resultSection.classList.remove("is-hidden");
 

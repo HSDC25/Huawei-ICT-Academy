@@ -747,12 +747,12 @@ def check_obs_access(ttl: float = 60.0) -> tuple[bool, str]:
                or "security token is invalid" in low or "accessdenied" in low
                or "status [403]" in low)
         if bad:
-            res = (False, "OBS 存储凭证已过期或无效，请刷新凭证后重试（管理员需更新 OBS_AK/SK/TOKEN）。")
+            res = (False, "OBS 存储凭证已过期或无效，请刷新凭证后重试 (管理员需更新 OBS_AK/SK/TOKEN)。")
         elif r.returncode == 127:
             # obsutil 不存在（如本地开发机）：跳过预检，不阻断上传入口
             res = (True, "")
         elif r.returncode != 0 and "nosuchbucket" not in low:
-            res = (False, f"OBS 连接异常（rc={r.returncode}），请稍后重试或联系管理员。")
+            res = (False, f"OBS 连接异常 (rc={r.returncode})，请稍后重试或联系管理员。")
         else:
             res = (True, "")
     except Exception as e:  # noqa: BLE001

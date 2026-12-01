@@ -859,7 +859,7 @@ def _validate_upload_type(content_type: str | None, filename: str) -> None:
             return
     raise HTTPException(
         status_code=415,
-        detail=f"不支持的文件类型（{ct or ext or '未知'}）；仅支持 MP4/MOV/M4V/WebM/MKV 视频与 PNG/JPG/WEBP/AVIF 图片。",
+        detail=f"不支持的文件类型 ({ct or ext or '未知'})；仅支持 MP4/MOV/M4V/WebM/MKV 视频与 PNG/JPG/WEBP/AVIF 图片。",
     )
 
 
@@ -947,7 +947,7 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
         obs_object_key = obs_key(upload_id, session["filename"], "input")
         if not upload_to_obs(local_path, obs_object_key, bucket=settings.obs_bucket_upload):
             session["state"] = "failed"
-            session["error"] = "上传到 OBS 失败（请检查 obsutil 凭证）。"
+            session["error"] = "上传到 OBS 失败 (请检查 obsutil 凭证)。"
             return
         media_info = {
             "upload_id": upload_id,
@@ -1246,7 +1246,7 @@ def image_resize(payload: ImageResizeRequest, request: Request) -> Response:
     """独立图片缩放：从 OBS 下载已上传图片，按尺寸缩放后写回 OBS，返回短时签名下载链接。"""
     _require_access(request)
     if not (payload.width or payload.height or payload.max_length or payload.percent):
-        raise HTTPException(status_code=400, detail="请指定缩放尺寸（width/height/max_length/percent）。")
+        raise HTTPException(status_code=400, detail="请指定缩放尺寸 (width/height/max_length/percent)。")
 
     _authorize_upload(request, payload.upload_id)
     src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
@@ -1851,7 +1851,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
             _lossless = _lossless_target(record)
             _override_image_format(plan, _lossless)
             plan["warnings"] = list(plan.get("warnings") or []) + [
-                f"已自动改用 {_lossless.upper()} 输出，保留透明背景（原目标 JPG 不支持 alpha）。"
+                f"已自动改用 {_lossless.upper()} 输出，保留透明背景 (原目标 JPG 不支持 alpha)。"
             ]
             _pre_warnings = []
         elif payload.get("confirm_warnings") is not True:
@@ -1918,7 +1918,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
                             "owner": subject,
                             "poll_interval_ms": _transcode_poll_interval_ms(),
                             "progress": 100,
-                            "stage": "完成（复用已有结果）",
+                            "stage": "完成 (复用已有结果)",
                             "result": cached,
                         },
                     )
@@ -1960,7 +1960,7 @@ async def start_transcode(payload: dict, request: Request) -> Response:
             status_code=429,
             detail=(
                 "服务器正在处理其他转码任务"
-                f"（并发上限 {settings.transcode_concurrency}），请稍后重试。"
+                f" (并发上限 {settings.transcode_concurrency})，请稍后重试。"
             ),
             headers={"Retry-After": "20"},
         )

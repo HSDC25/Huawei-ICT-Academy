@@ -206,13 +206,13 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
         if any(kw in prompt for kw in _INVISIBLE_ROBUST_MARKERS):
             style = "invisible_robust"
             warning = (
-                "隐形水印·抗压缩档（DWT-DCT 盲水印）：三通道全嵌，640×360 起可扛 JPEG 重压缩；"
-                "代价是纯色/渐变背景上会出现细碎色斑（画面有轻微损伤）。"
+                "隐形水印·抗压缩档 (DWT-DCT 盲水印)：三通道全嵌，640×360 起可扛 JPEG 重压缩；"
+                "代价是纯色/渐变背景上会出现细碎色斑 (画面有轻微损伤)。"
             )
         else:
             style = "invisible"
             warning = (
-                "隐形水印·护画质档（DWT-DCT 盲水印）：只嵌亮度通道，画面几乎无损；"
+                "隐形水印·护画质档 (DWT-DCT 盲水印)：只嵌亮度通道，画面几乎无损；"
                 "代价是抗压缩较弱，建议 ≥1600×900 再转社交平台。"
             )
         extra["opacity"] = 0.08
@@ -255,7 +255,7 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
 
 _WM_STYLE_LABEL = {
     "text": "文字", "image": "图片", "tiled": "全屏斜纹",
-    "invisible": "隐形（护画质）", "invisible_robust": "隐形（抗压缩）",
+    "invisible": "隐形 (护画质)", "invisible_robust": "隐形 (抗压缩)",
 }
 # 隐形水印两档的分档关键词。抗压缩档必须带"压缩/重压缩/强隐形"这类明确诉求，
 # 否则一律走护画质档 —— 用户只说了"隐形水印"时不该默认给他一张有色斑的图。
@@ -466,14 +466,14 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 ActionStep(
                     id=f"watermark-{_i}",
                     tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
-                    title=f"{_WM_STYLE_LABEL.get(_style, '文字')}水印图（{_spec.get('position')}）",
+                    title=f"{_WM_STYLE_LABEL.get(_style, '文字')}水印图 ({_spec.get('position')})",
                     description={
                         "text": f"单独输出一张只在 {_spec.get('position')} 带“{_spec.get('text', '')}”的图，不与其他水印叠加。",
-                        "image": f"单独输出一张只在 {_spec.get('position')} 叠图片素材的图（若未指定素材则跳过）。",
+                        "image": f"单独输出一张只在 {_spec.get('position')} 叠图片素材的图 (若未指定素材则跳过)。",
                         "tiled": "单独输出一张整幅平铺低对比斜纹的图。",
-                        "invisible": "单独输出一张嵌了 DWT-DCT 盲水印的图（护画质档）：只嵌亮度通道，画面几乎无损，可按口令提取。",
-                        "invisible_robust": "单独输出一张嵌了 DWT-DCT 盲水印的图（抗压缩档）：三通道全嵌，能扛 JPEG 重压缩；纯色背景上会有细碎色斑。",
-                    }.get(_style, f"单独输出一张带水印的图（{_spec.get('position')}）。"),
+                        "invisible": "单独输出一张嵌了 DWT-DCT 盲水印的图 (护画质档)：只嵌亮度通道，画面几乎无损，可按口令提取。",
+                        "invisible_robust": "单独输出一张嵌了 DWT-DCT 盲水印的图 (抗压缩档)：三通道全嵌，能扛 JPEG 重压缩；纯色背景上会有细碎色斑。",
+                    }.get(_style, f"单独输出一张带水印的图 ({_spec.get('position')})。"),
                     params={
                         **_spec,
                         "text_context_base64": None,
@@ -579,7 +579,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 id="clip",
                 tool="media.clip",
                 title=f"裁剪片段 {s:g}-{e:g} 秒",
-                description=f"按用户指定的时间窗裁剪视频（{'精确重编码' if precise else '快速无损'}模式）。",
+                description=f"按用户指定的时间窗裁剪视频 ({'精确重编码' if precise else '快速无损'}模式)。",
                 params={"start": s, "end": e, "precise": precise},
             )
             title = f"视频裁剪 {s:g}-{e:g} 秒"
@@ -640,7 +640,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             main_step = ActionStep(id="frames", tool="media.frames", title="视频逐帧导出图片",
                 description="将视频逐帧拆解为图片序列并打包。" + ("HDR 10-bit 输出。" if _frames_hdr else "") + ("完整模式：截取每一帧。" if _frames_complete else ""),
                 params={"count": _frames_count, "fmt": "hdr" if _frames_hdr else "png", "mode": "complete" if _frames_complete else "count"})
-            title = "视频逐帧图集" + ("（HDR）" if _frames_hdr else "") + ("（完整）" if _frames_complete else "")
+            title = "视频逐帧图集" + (" (HDR)" if _frames_hdr else "") + (" (完整)" if _frames_complete else "")
         elif _wants_resize:
             m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
             w = int(m.group(1)) if m else 640
@@ -651,7 +651,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             main_step = ActionStep(id="resize", tool="media.resize", title="提取并缩放图片",
                 description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
                 params={"width": w, "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"})
-            title = "图片缩放" + ("（HDR）" if _resize_hdr else "")
+            title = "图片缩放" + (" (HDR)" if _resize_hdr else "")
         elif _wants_audio:
             _afmt = "mp3"
             for _f in ("flac", "wav", "aac", "m4a", "mp3", "ogg"):
@@ -670,7 +670,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             _wm_steps.append(ActionStep(
                 id=f"watermark-{_i}",
                 tool=f"{tool_prefix}.watermark",
-                title=f"叠加{_label}水印（{_spec.get('position', 'BottomRight')}）",
+                title=f"叠加{_label}水印 ({_spec.get('position', 'BottomRight')})",
                 description=f'第 {_i} 层水印：{_label}，位置 {_spec.get("position", "BottomRight")}。',
                 params=_spec,
             ))
@@ -793,7 +793,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         res_label = resolution or "源分辨率"
         if _video_target:
             _fmt_note = (
-                f"仅换容器为 {_container.upper()}（流拷贝，不重编码、画质不变）；"
+                f"仅换容器为 {_container.upper()} (流拷贝，不重编码、画质不变)；"
                 if not target_mb and not resolution
                 else f"转码为 {_container.upper()} 容器；"
             )
@@ -821,16 +821,16 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         _label = _WM_STYLE_LABEL.get(_style, "文字")
         _desc = {
             "text": f"将“{_spec.get('text', '')}”放在画面 {_spec.get('position')}。",
-            "image": f"将上传的图片素材放在画面 {_spec.get('position')}（若未指定素材则跳过）。",
-            "tiled": "全屏平铺斜纹水印（低对比），铺满整幅画面。",
-            "invisible": "嵌入 DWT-DCT 盲水印（护画质档：只嵌亮度，画面几乎无损，可按口令提取）。",
-            "invisible_robust": "嵌入 DWT-DCT 盲水印（抗压缩档：三通道全嵌，能扛重压缩，纯色背景有细碎色斑）。",
-        }.get(_style, f"叠加水印（{_spec.get('position')}）。")
+            "image": f"将上传的图片素材放在画面 {_spec.get('position')} (若未指定素材则跳过)。",
+            "tiled": "全屏平铺斜纹水印 (低对比)，铺满整幅画面。",
+            "invisible": "嵌入 DWT-DCT 盲水印 (护画质档：只嵌亮度，画面几乎无损，可按口令提取)。",
+            "invisible_robust": "嵌入 DWT-DCT 盲水印 (抗压缩档：三通道全嵌，能扛重压缩，纯色背景有细碎色斑)。",
+        }.get(_style, f"叠加水印 ({_spec.get('position')})。")
         actions.append(
             ActionStep(
                 id=f"watermark-{_i}",
                 tool=f"{tool_prefix}.watermark",  # type: ignore[arg-type]
-                title=f"叠加{_label}水印（{_spec.get('position')}）",
+                title=f"叠加{_label}水印 ({_spec.get('position')})",
                 description=f"第 {_i} 层：{_desc}",
                 params={**_spec, "text_context_base64": None},
             )

@@ -122,4 +122,4 @@ def public_error(exc: BaseException, *, where: str = "处理") -> str:
     logging.getLogger("app.error").error(
         "%s", sanitize(f"[{where}] error_id={error_id}: {type(exc).__name__}: {exc}")
     )
-    return f"{where}失败（错误码 {error_id}）。如持续出现请提供该错误码给运维排查。"
+    return f"{where}失败 (错误码 {error_id})。如持续出现请提供该错误码给运维排查。"

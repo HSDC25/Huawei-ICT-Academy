@@ -279,10 +279,10 @@ def embed(src: Path, out: Path, payload: str = "", robust: bool = False) -> dict
     text = _fit_text(requested)
     bgr, alpha = _read_bgr(src)
     if bgr is None:
-        return {"error": "盲水印只支持 8-bit 图片（16-bit/HDR 源已跳过）"}
+        return {"error": "盲水印只支持 8-bit 图片 (16-bit/HDR 源已跳过)"}
     height, width = bgr.shape[:2]
     if width * height > MAX_PIXELS:
-        return {"error": f"图片过大（{width}×{height}），已跳过隐形水印"}
+        return {"error": f"图片过大 ({width}×{height})，已跳过隐形水印"}
 
     # 载体 PNG 交给库读，落盘自己来：库的 embed(filename) 用 cv2.imwrite 默认参数
     # （PNG level 1），中文路径还要另做兼容，体积也压不住。
@@ -306,7 +306,7 @@ def embed(src: Path, out: Path, payload: str = "", robust: bool = False) -> dict
         if text != requested:
             # 不静默改文案：告诉用户实际嵌进去的是什么
             warnings.append(
-                f"隐形水印载荷上限 {TEXT_MAX_BYTES} 字节（中文约 3 字），"
+                f"隐形水印载荷上限 {TEXT_MAX_BYTES} 字节 (中文约 3 字)，"
                 f"实际嵌入：{text}"
             )
         threshold = MIN_ROBUST_PIXELS_ALL_CHANNELS if robust else MIN_ROBUST_PIXELS
@@ -316,8 +316,8 @@ def embed(src: Path, out: Path, payload: str = "", robust: bool = False) -> dict
             hint = "640×360" if robust else "1600×900"
             flavor = "抗压缩档" if robust else "护画质档"
             warnings.append(
-                f"图片较小（{width}×{height}），{flavor}建议不小于 {hint}，"
-                "否则重压缩（社交平台转发等）后可能无法提取水印。"
+                f"图片较小 ({width}×{height})，{flavor}建议不小于 {hint}，"
+                "否则重压缩 (社交平台转发等) 后可能无法提取水印。"
             )
         return {
             "ok": True, "mode": "dwt-dct" + ("-robust" if robust else ""),

@@ -305,7 +305,7 @@ def resize_image(
     elif height > 0:
         vf = f"scale=-2:{height}:flags=lanczos"
     else:
-        return {"error": "未指定缩放尺寸（width/height/max_length/percent）。"}
+        return {"error": "未指定缩放尺寸 (width/height/max_length/percent)。"}
 
     ext = out.suffix.lower()
     if fmt:
@@ -415,9 +415,9 @@ def _bulk_encode_timeout(frames: int, per_frame: float = 1.2, minimum: int = 180
 #   d1.0/e7=414ms  d2/e7=435ms(无提速)  d2/e4=174ms(~2.4x)  d2/e2=156ms(~2.8x)
 _FRAME_ENCODE_BASE_SEC = 0.42
 _QUALITY_TIERS = {
-    "high":     {"label": "高画质（视觉无损）", "distance": 1.0, "effort": 7, "factor": 1.0},
-    "balanced": {"label": "标准画质（快约 2.4 倍）", "distance": 2.0, "effort": 4, "factor": 0.42},
-    "fast":     {"label": "快速（画质略降，快约 2.8 倍）", "distance": 4.0, "effort": 2, "factor": 0.36},
+    "high":     {"label": "高画质 (视觉无损)", "distance": 1.0, "effort": 7, "factor": 1.0},
+    "balanced": {"label": "标准画质 (快约 2.4 倍)", "distance": 2.0, "effort": 4, "factor": 0.42},
+    "fast":     {"label": "快速 (画质略降，快约 2.8 倍)", "distance": 4.0, "effort": 2, "factor": 0.36},
 }
 
 
@@ -479,7 +479,7 @@ def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
             timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired:
-        return False, f"ffmpeg 超时（{timeout}s）"
+        return False, f"ffmpeg 超时 ({timeout}s)"
     except OSError as exc:
         return False, f"ffmpeg 无法执行：{exc}"
     output = result.stderr[-500:] if result.stderr else ""
@@ -778,21 +778,21 @@ def obs_quota_status(projected_bytes: int = 0) -> dict[str, Any]:
     error: str | None = None
     if used >= block:
         error = (
-            f"存储桶已用 {used / gb:.2f} GB（{breakdown}），"
+            f"存储桶已用 {used / gb:.2f} GB ({breakdown})，"
             f"超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值，"
             "请先清理过期产物再提交。"
         )
     elif used + max(0, projected_bytes) > quota:
         error = (
-            f"存储桶容量不足：已用 {used / gb:.2f} GB（{breakdown}），本次预计新增 "
+            f"存储桶容量不足：已用 {used / gb:.2f} GB ({breakdown})，本次预计新增 "
             f"{projected_bytes / gb:.2f} GB，超过 {settings.obs_quota_mb / 1024:.0f} GB 总容量。"
         )
     elif used + max(0, projected_bytes) > block:
         error = (
             f"本次预计新增 {projected_bytes / 1024 / 1024:.0f} MB，"
-            f"存储桶合计将达 {(used + projected_bytes) / gb:.2f} GB（当前 {breakdown}），"
+            f"存储桶合计将达 {(used + projected_bytes) / gb:.2f} GB (当前 {breakdown})，"
             f"超过 {settings.obs_block_mb / 1024:.0f} GB 拦截阈值"
-            f"（桶容量 {settings.obs_quota_mb / 1024:.0f} GB）。"
+            f" (桶容量 {settings.obs_quota_mb / 1024:.0f} GB)。"
             "请降低分辨率 / 帧数，或先清理产物。"
         )
     return {
@@ -822,7 +822,7 @@ def _plan_frame_cap(
     if total_frames and cap >= total_frames:
         return total_frames, f"{reason}，预算足够覆盖全片 {total_frames} 帧"
     if not budget:
-        return cap, f"资源预算不可用（{reason}），按 1 帧兜底"
+        return cap, f"资源预算不可用 ({reason})，按 1 帧兜底"
     return cap, (
         f"{reason}，{fmt} 约 {frame_bytes / 1024 / 1024:.2f} MB/帧，"
         f"可容纳 {cap} 帧"
@@ -2060,11 +2060,11 @@ def _prepare_watermark_asset(
                     # 这里以前只有一行 print：解码失败时成品照常 succeeded，
                     # 报告里 style 还写着 image，用户只能看到"没有图片"却查不到原因。
                     warnings.append(
-                        f"图片水印素材（{img_key}）解码失败，已跳过水印；"
+                        f"图片水印素材 ({img_key}) 解码失败，已跳过水印；"
                         "请确认上传的是 PNG/JPG/WEBP 图片且未损坏。"
                     )
             else:
-                warnings.append(f"图片水印素材下载失败（{img_key}），已跳过水印。")
+                warnings.append(f"图片水印素材下载失败 ({img_key})，已跳过水印。")
         else:
             warnings.append("未指定图片水印素材 upload_id，已跳过。")
     elif style in INVISIBLE_STYLES:
@@ -2412,11 +2412,11 @@ def _run_media_ops(
                     and frames_total >= frame_cap:
                 result["frames_capped"] = True
                 result["warnings"] = result.get("warnings", []) + [
-                    f"完整逐帧受资源预算限制（{cap_reason}），本次导出 {frames_total} 帧。"
+                    f"完整逐帧受资源预算限制 ({cap_reason})，本次导出 {frames_total} 帧。"
                 ]
             # FFmpeg 抽帧失败时显式拦截，避免空 ZIP
             if not frame_files:
-                raise _MediaOpFailed("逐帧抽取没有产出任何图片（源文件损坏或色彩标记异常）")
+                raise _MediaOpFailed("逐帧抽取没有产出任何图片 (源文件损坏或色彩标记异常)")
             import zipfile as _zf
             output_filename = f"{stem}_frames.zip"
             output_path = out_dir / output_filename
@@ -2510,7 +2510,7 @@ def _run_media_ops(
             _aargs += ["-y", str(output_path)]
             _aok, _aerr = _run_ffmpeg(_aargs, timeout=600)
             if not _aok or not output_path.exists():
-                raise _MediaOpFailed(f"音频提取失败（源视频可能没有音轨）：{str(_aerr)[:150]}")
+                raise _MediaOpFailed(f"音频提取失败 (源视频可能没有音轨)：{str(_aerr)[:150]}")
             media_artifact = "audio"
             op_outputs.append(("audio", output_path, output_filename))
         if op_outputs:
@@ -2671,7 +2671,7 @@ def transcode(
 
     def _timeout(stage: str) -> dict[str, Any]:
         result["status"] = "failed"
-        result["error"] = f"任务超过最长执行时间 {settings.transcode_max_seconds}s（{stage}）。"
+        result["error"] = f"任务超过最长执行时间 {settings.transcode_max_seconds}s ({stage})。"
         return result
 
     pipeline = plan.get("pipeline", [])
@@ -2771,7 +2771,7 @@ def transcode(
             # 显示"6 层水印"而画面只有一层。
             result["warnings"] = result.get("warnings", []) + [
                 f"计划里有 {len(watermark_steps)} 层水印，视频源当前只叠加第 1 层"
-                f"（{watermark_steps[0].get('params', {}).get('style', 'text')}）；"
+                f" ({watermark_steps[0].get('params', {}).get('style', 'text')})；"
                 "多层叠加目前仅对单张图片生效。"
             ]
 
@@ -2933,13 +2933,13 @@ def transcode(
                                 highlight_files.append((seg_path, seg))
                     else:
                         result["warnings"] = result.get("warnings", []) + [
-                            f"本次未生成高光片段（视觉模型返回的时间窗无效）：{herr}"]
+                            f"本次未生成高光片段 (视觉模型返回的时间窗无效)：{herr}"]
                 else:
                     result["warnings"] = result.get("warnings", []) + [
-                        f"本次未生成高光片段（视觉模型识别失败）：{herr}"]
+                        f"本次未生成高光片段 (视觉模型识别失败)：{herr}"]
             else:
                 result["warnings"] = result.get("warnings", []) + [
-                    "本次未生成高光片段（抽帧失败，源文件可能损坏或没有可解码画面）。"]
+                    "本次未生成高光片段 (抽帧失败，源文件可能损坏或没有可解码画面)。"]
 
         # 3. 编码诉求收口（用户口径：只有要换编码器/改分辨率/压体积/加水印等改动才重编码，
         #    否则一律不重编码——同容器直接原样输出，换容器走流拷贝 -c copy）。
@@ -2966,7 +2966,7 @@ def transcode(
             result["target_format"] = src_ext
             result["same_format_direct"] = True
             result["warnings"] = result.get("warnings", []) + [
-                f"源文件已是目标格式（{src_ext.upper()}，编码 {meta.get('codec') or '源'}），"
+                f"源文件已是目标格式 ({src_ext.upper()}，编码 {meta.get('codec') or '源'})，"
                 "直接原样输出，不重新编码。"
             ]
 
@@ -2990,7 +2990,7 @@ def transcode(
                 )
                 if "error" in ci or not clipped.exists():
                     result["status"] = "failed"
-                    result["error"] = "裁剪失败（与水印/转码组合时）: " + str(
+                    result["error"] = "裁剪失败 (与水印/转码组合时): " + str(
                         ci.get("error") or "未生成片段文件"
                     )
                     return result
@@ -3081,7 +3081,7 @@ def transcode(
                         for _idx, _seg in enumerate(hl_segments, 1):
                             note_lines.append(
                                 f"{_idx}. {float(_seg['start']):.1f}-{float(_seg['end']):.1f} 秒"
-                                f"　理由：{str(_seg.get('reason') or '').strip() or '（未提供）'}"
+                                f"　理由：{str(_seg.get('reason') or '').strip() or '(未提供)'}"
                             )
                         note_lines += [
                             "",
@@ -3279,7 +3279,7 @@ def transcode(
                 result["dv_preserved"] = _dv_ok
                 if not _dv_ok:
                     result["warnings"] = result.get("warnings", []) + [
-                        "检测到杜比视界，但 DV 元数据（RPU/dvvC）未能保留；输出按 HLG HDR 播放。"
+                        "检测到杜比视界，但 DV 元数据 (RPU/dvvC) 未能保留；输出按 HLG HDR 播放。"
                     ]
 
             out_meta = probe_metadata(output_path)
@@ -3310,7 +3310,7 @@ def transcode(
                 except Exception as exc:  # 搬运是增值能力，不能拖垮整条转码
                     _log.info(f"[DataTrack] skipped: {exc!r}")
                     result["warnings"] = result.get("warnings", []) + [
-                        f"数据轨未保留（{exc}），成品可正常播放。"
+                        f"数据轨未保留 ({exc})，成品可正常播放。"
                     ]
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
@@ -3364,7 +3364,7 @@ def transcode(
                     and screenshot_count >= shot_cap:
                 result["frames_capped"] = True
                 result["warnings"] = result.get("warnings", []) + [
-                    f"完整逐帧受资源预算限制（{shot_cap_reason}），本次导出 {screenshot_count} 帧。"
+                    f"完整逐帧受资源预算限制 ({shot_cap_reason})，本次导出 {screenshot_count} 帧。"
                 ]
             _log.info(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             # 逐帧产物的实际分辨率与 CICP 写进报告，外部可直接用 ffprobe 对照核对

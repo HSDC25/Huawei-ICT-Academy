@@ -8,14 +8,14 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261201a";
-import { bindAccessTrigger } from "./access.js?v=20261201a";
-import { fetchJson } from "./api.js?v=20261201a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261201a";
-import { setupVideoPlayers } from "./player.js?v=20261201a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261201a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261201a";
-import { installTicketDownloads } from "./download.js?v=20261201a";
+} from "./core.js?v=20261201b";
+import { bindAccessTrigger } from "./access.js?v=20261201b";
+import { fetchJson } from "./api.js?v=20261201b";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261201b";
+import { setupVideoPlayers } from "./player.js?v=20261201b";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261201b";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261201b";
+import { installTicketDownloads } from "./download.js?v=20261201b";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -224,7 +224,7 @@ async function selectWatermarkAsset(file) {
 function clearWatermarkAsset() {
   state.watermarkAsset = null;
   if (dom.wmFileInput) dom.wmFileInput.value = "";
-  if (dom.wmAssetLabel) dom.wmAssetLabel.textContent = "图片水印素材（可选）";
+  if (dom.wmAssetLabel) dom.wmAssetLabel.textContent = "图片水印素材 (可选)";
   if (dom.wmAssetStatus) dom.wmAssetStatus.textContent = "";
   dom.wmAssetClear?.classList.add("is-hidden");
 }
@@ -243,7 +243,7 @@ function promptWithWatermarkAsset(prompt) {
 const COMPOSER_STATES = {
   idle: {
     title: "拖入视频或图片，或点击选择",
-    hint: "视频最大 2 GB · 图片（PNG/JPG/WEBP/AVIF）最大 32 MB · 多选 2 张以上图片可直接合成 GIF",
+    hint: "视频最大 2 GB · 图片 (PNG/JPG/WEBP/AVIF) 最大 32 MB · 多选 2 张以上图片可直接合成 GIF",
     label: "生成执行计划",
     disabled: false,
     retry: false,
@@ -727,7 +727,7 @@ function renderGifResult(result) {
   const mb = (Number(result.bytes) || 0) / 1024 / 1024;
   if (dom.gifPreview) {
     dom.gifPreview.src = result.download_url || "";
-    dom.gifPreview.alt = `GIF 预览（${result.frames || 0} 帧）`;
+    dom.gifPreview.alt = `GIF 预览 (${result.frames || 0} 帧)`;
   }
   if (dom.gifTitle) dom.gifTitle.textContent = `GIF 已生成 · ${result.frames || 0} 帧`;
   if (dom.gifMeta) {

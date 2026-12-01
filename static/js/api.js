@@ -1,5 +1,5 @@
-import { ACCESS_KEY } from "./core.js?v=20261201a";
-import { requestAccessToken } from "./access.js?v=20261201a";
+import { ACCESS_KEY } from "./core.js?v=20261201b";
+import { requestAccessToken } from "./access.js?v=20261201b";
 
 async function requestJson(url, options = {}) {
   const headers = new Headers(options.headers || {});
@@ -32,7 +32,7 @@ function describeDetail(detail) {
       const msg = item.msg || item.type || "校验失败";
       return loc ? `${loc}：${msg}` : msg;
     });
-    return `请求参数不被接受（${lines.join("；")}）`;
+    return `请求参数不被接受 (${lines.join("；")})`;
   }
   if (typeof detail === "object") return detail.msg || detail.message || JSON.stringify(detail);
   return String(detail);
@@ -54,7 +54,7 @@ export async function fetchJson(url, options = {}) {
   }
 
   if (!response.ok) {
-    let message = `请求失败（HTTP ${response.status}）`;
+    let message = `请求失败 (HTTP ${response.status})`;
     try {
       const body = await response.json();
       const described = describeDetail(body && body.detail);
@@ -69,6 +69,6 @@ export async function fetchJson(url, options = {}) {
 
 export async function fetchText(url) {
   const response = await requestJson(url);
-  if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）`);
+  if (!response.ok) throw new Error(`请求失败 (HTTP ${response.status})`);
   return response.text();
 }

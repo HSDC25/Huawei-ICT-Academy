@@ -302,7 +302,7 @@ def preserve_data_tracks(src: Path, dst: Path) -> dict:
         src_buf = Path(src).read_bytes()
         dst_buf = Path(dst).read_bytes()
     except OSError as exc:
-        return {"tracks": 0, "reason": f"数据轨未保留：读取文件失败（{exc}）"}
+        return {"tracks": 0, "reason": f"数据轨未保留：读取文件失败 ({exc})"}
 
     try:
         src_top = _boxes(src_buf, 0, len(src_buf))

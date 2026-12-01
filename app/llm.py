@@ -228,7 +228,7 @@ _FAILURE_TEXT = {
     "PAYLOAD_TOO_LARGE": "请求体超出模型限制，已回退规则引擎。",
     "CONTEXT_WINDOW_EXCEEDED": "输入超出模型上下文，请减少抽帧数或缩短描述。",
     "REFUSAL": "模型拒绝处理该请求，请调整描述或更换素材。",
-    "PROTOCOL": "返回了非 JSON 内容（可能被网关拦截），已回退规则引擎。",
+    "PROTOCOL": "返回了非 JSON 内容 (可能被网关拦截)，已回退规则引擎。",
     "RESPONSE_TOO_LARGE": "响应体过大，已回退规则引擎。",
     "CANCELLED": "客户端已取消，已回退规则引擎。",
     "FATAL": "暂时不可用，已回退规则引擎。",
@@ -599,7 +599,7 @@ async def request_llm_plan(
             if round_no == 0 and loop.time() < deadline:
                 payload = {**payload, "max_tokens": _TRUNCATED_RETRY_MAX_TOKENS}
                 continue
-            return None, f"{provider} 输出被截断（max_tokens 不足），已回退规则引擎。"
+            return None, f"{provider} 输出被截断 (max_tokens 不足)，已回退规则引擎。"
         raw = extract_json_object(content if isinstance(content, str) else "")
         if not raw:
             logger.info(
@@ -765,7 +765,7 @@ def request_vision_highlights(
             return request_vision_highlights(
                 frames, settings_obj, instruction, interval_seconds,
                 _max_tokens_override=8192)
-        return [], "视觉模型输出被截断（max_tokens 不足）。"
+        return [], "视觉模型输出被截断 (max_tokens 不足)。"
     content_text = msg.get("content") or ""
     raw = extract_json_object(content_text)
     if not raw:
