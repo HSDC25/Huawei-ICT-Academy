@@ -106,7 +106,7 @@ def test_retry_after_honoured_and_user_agent(scripted_server):
     assert plan is not None, reason
     assert len(_ScriptedHandler.requests) == 2
     ua = _ScriptedHandler.requests[0]["headers"].get("User-Agent", "")
-    assert ua.startswith("yanlian-media/")
+    assert ua.startswith("bukaopu-media/")
     assert "test-key" not in ua
 
 

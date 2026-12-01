@@ -9,6 +9,8 @@
 > **v2 复审结论速览**：v1 的 8 组判定与统计数据仍然成立（基准提交未变），但存在**覆盖盲区**——无障碍（焦点/热区/屏幕朗读）整组缺失，主题切换链路未审。本轮新发现 **1 个高优先级视觉缺陷**（hover 文字消隐，由变量命名反向直接引发）、**1 个主题闪烁缺陷**（主页无防 FOUC 内联脚本）、**1 组品牌命名遗留**（`yanlink`/`yanlian` 共 9 处，与项目命名约定冲突）。详见第二部分 2.10–2.13 与第三部分 3.2。
 >
 > **重要说明**：本项目是 **Web 前端**（原生 ES Modules，无 npm 构建），不是 HarmonyOS ArkTS 原生应用。规范仅作**参照系**用于对齐设计质量，不照抄、不强行引入 SymbolGlyph 等原生组件。凡原生专属条款（如 Symbol 组件、系统授权控件、`responseRegion` 热区接口）均标注"Web 适配边界"。
+>
+> **v3 更新（2026-12-01 当日）**：D-01~D-06 已完成整改并通过全量验证（pytest 423 passed / 6 skipped、ruff 全过、`uv sync --frozen` 通过），品牌统一为 **BUKAOPU / bukaopu**，deploy 模板已统一到 `/home/ubuntu/bukaopu` + `ubuntu` 账号。逐项回执见**第四部分**；其中 D-03 的原始判定有误判，已在 2.10 就地勘误。
 
 ---
 
@@ -294,6 +296,9 @@
 
 - ❌ **R9.2 触摸热区普遍不足**（本条为 v2 最主要的可用性发现）。实测可交互控件尺寸：
 
+  > **v3 勘误**：下表只量了 CSS 声明的**视觉尺寸**，漏掉了 `styles.css` 尾部已有的 **P2-02 命中区扩展**（`.theme-swatch / .lc-button / .wm-asset-clear / .file-retry / .file-remove / .starter` 均有 `::after { inset: -10px }`）。这 6 类的实际命中区约 40–46px，**并不不足**。
+  > 真正缺失扩展的是另外 5 类：`.frame-action`、`.gif-close`、`.frame-strip-clear`、`.copy-button`、`.download-button`。v3 已按此整改（见第四部分 R-03）。下表保留作为"视觉尺寸"的原始记录，判定列以本勘误为准。
+
   | 控件 | 选择器 | 实测尺寸 | 判定 |
   |---|---|---|---|
   | 主题色板 | `.theme-swatch` | **20×20px**（法务页窄屏 24×24） | ❌ 低于 WCAG 2.2 最低 24，远低于建议 44 |
@@ -425,6 +430,75 @@
 **建议执行顺序**：P0（2 行）→ P1 两项（同批，都涉及 `<head>` 与主题链路）→ P2 品牌命名（涉及协议，需先决策）→ 浏览器人工验证 D-08 → 设计系统重构时处理 R4/R5/R2。
 
 ---
+
+## 第四部分：整改回执（v3，2026-12-01）
+
+> 本节记录实际落地的改动。验证基线：`uv run pytest -q` **423 passed / 6 skipped**（与整改前一致）、`uvx ruff@0.14.4 check .` **All checks passed**、`uv sync --frozen` 通过、`node --check` 通过。
+
+### 4.1 逐项回执
+
+| 编号 | 缺陷 | 实际改动 | 状态 |
+|---|---|---|---|
+| R-01 | D-01 hover 文字消隐 | `styles.css`：`.frame-strip-clear:hover`、`.frame-action:hover:not(:disabled)` 的 `color: var(--ink)` → `var(--paper)`；`:root` 变量区新增醒目注释，写明 `--ink`=背景、`--paper`=前景，防止再次误用 | ✅ |
+| R-02 | D-02 主页主题闪烁 | `static/theme.js` 重写为主题**唯一权威实现**（键名、旧键迁移、旧主题名映射、色板选中态、跨标签 `storage` 跟随）；六个页面统一改为在 `<head>` 内 `theme-color` 之后、样式表之前**同步引入**（去掉 `defer`，不加 `type="module"`）。`core.js` 删除自带的 legacy 映射表，`theme-switch.js` 改为只绑定点击事件、复用 `window.BukaopuTheme` | ✅ |
+| R-03 | D-03 次级控件命中区 | 按 2.10 勘误后的真实缺口补齐 5 类：`.frame-action`、`.gif-close`、`.frame-strip-clear`、`.copy-button`、`.download-button` 增加 `::after { inset: -10px }`；其中 `.frame-action` 因相邻间距仅 4px，水平方向收窄为 `-2px`，避免相邻命中区互相抢点击 | ✅ |
+| R-04 | D-04 键盘焦点框 | `.theme-swatch:focus-visible` 不再 `outline: none`（该规则优先级高于全局 `:where(...):focus-visible`，会把焦点环整个抹掉），改为 `2px solid var(--acid)` + `outline-offset: 3px` + 圆形 `border-radius` | ✅ |
+| R-05 | D-05 品牌命名 | 统一为 **BUKAOPU / bukaopu**，范围为用户确认的 C 档（前端 + 后端 + 测试 + 包名 + 脚本 + deploy），详见 4.2 | ✅ |
+| R-06 | D-06 协议页 description | `privacy / terms / minors / licenses / fonts` 五页各补一条 `<meta name="description">`（主页原本已有） | ✅ |
+| R-07 | D-08 reduce-motion | **核查结论：已符合，无需改动**。`styles.css` 的 `@media (prefers-reduced-motion: reduce)` 使用 `*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important }`，覆盖全部 7 处 `animation:` 声明（pulse/spin/engine-scan/equalize/shimmer/dots 等），JS 侧另有 `core.js` 导出的 `reduceMotion` 供 `render.js` 使用 | ✅ 已核实 |
+
+### 4.2 R-05 品牌整改明细（BUKAOPU / bukaopu）
+
+**前端**：`static/theme.js`（`bukaopu-theme` + `yanlink-theme` 一次性迁移）、`core.js`（`THEME_KEY` / `ACCESS_KEY=bukaopu-access`）、`media.js`、`render.js`、`transcode.js` 的下载文件名与默认 stem、`index.html` 示例 prompt 改为 `BUKAOPU 文字水印`、`privacy.html` 键名声明同步并写明旧键会自动迁移删除。
+
+**后端**：`config.py`（logger 名 + User-Agent `bukaopu-media/{version}`）、`llm.py`（logger 名）、`main.py`（计划 `model` 字段 `bukaopu-local-rules-v1` / `bukaopu-rules-v1`）、`models.py` 与 `store.py`（默认演示文件名 `bukaopu-demo.mp4`）、`invisible_wm.py`（默认盲水印载荷）、`fallback.py`（注释示例）。
+
+**测试与工程**：`tests/` 中相关 prompt、水印载荷与断言同步为 `BUKAOPU` / `bukaopu`；`conftest.py` 临时目录前缀与 ARM64 xfail 原因描述更新；`test_llm_retry.py` 的 UA 断言同步；`pyproject.toml` 包名改 `bukaopu` 并重新生成 `uv.lock`（仅包名条目变化，依赖版本未升级）；`ci/teamcity_setup.ps1` 示例路径。
+
+**脚本与入口**：`start.ps1` 启动提示语、`Caddyfile` 默认静态目录、`scripts/test_chunk_upload.sh`、`scripts/verify_invisible_watermark.py` 默认载荷。
+
+**有意保留（不是遗漏）**：`static/theme.js` 与 `privacy.html` 中的旧键名 `yanlink-theme` 是迁移逻辑与迁移告知所必需；`app/executor.py`、`app/main.py`、`app/transcode_service.py`、`scripts/start_all.sh` 中各有一处"旧值/旧实现为 …"的历史注释，描述的是历史行为，保留才有意义；README 与技术报告各保留一处"旧 `deploy/yanlian.service` 已删除"的变更说明。
+
+### 4.3 deploy 模板整改（方案 A，用户确认）
+
+统一目标：**`/home/ubuntu/bukaopu` + `ubuntu` 账号**，与 129 中间机实际目录一致，无需迁移代码目录。
+
+| 项 | 改动 |
+|---|---|
+| `deploy/bukaopu.service` | 作为唯一权威模板保留；`User`/`Group` 由 `bukaopu` 改为 `ubuntu`；`ReadWritePaths` 删除多余的 `/home/bukaopu`（不存在也不需要新建的家目录） |
+| `deploy/yanlian.service` | 已删除（`git rm`，历史可追溯） |
+| `deploy/Caddyfile.129` | 静态根 `/opt/yanlian/static` → `/home/ubuntu/bukaopu/static`（3 处） |
+| `deploy/fail2ban-jail.local` | jail 名 `caddy-yanlink` → `caddy-bukaopu`，`filter`、`action name` 同步；`logpath` 改为 Caddy **实际写入**的 `/var/log/caddy/bukaopu-access.log` |
+| `deploy/fail2ban-filter-caddy.conf` | 改名 `fail2ban-filter-caddy-bukaopu.conf`，文件头注明安装为 `/etc/fail2ban/filter.d/caddy-bukaopu.conf`，与 jail 的 `filter` 名逐字对应 |
+| README / TECHNICAL_REPORT / SECURITY_FIXES | 部署口径同步更新为"已统一" |
+
+**本次顺带发现的两个真实失效**（v2 未覆盖 deploy，属新发现）：
+
+1. **fail2ban 读的是不存在的日志**：`Caddyfile.129` 早已把访问日志写到 `/var/log/caddy/bukaopu-access.log`，而 jail 仍指向 `yanlink-access.log` → jail 实际不生效。
+2. **filter 名与模板文件名对不上**：jail 写 `filter = caddy-yanlink`，模板文件却叫 `fail2ban-filter-caddy.conf`，安装时极易错位。
+
+> **边界声明**：以上均为**模板层修改，未改动任何服务器现网配置**。启用前需在目标机执行 `systemd-analyze verify`、`caddy validate`、`fail2ban-client -t` 并 reload；现网若仍存在 `/opt/yanlian` 或旧 fail2ban jail，需另行安排迁移窗口。
+
+### 4.4 顺手修复的门禁盲区
+
+`tests/test_static_modules.py` 的 `IMPORT_RE` 原先只有 `./` 前缀分支，匹配不到 `app.js` 里的 `import "./js/main.js?v=..."`，导致**入口 main.js 的版本号游离在一致性门禁之外**。已补 `./js/` 分支。修复后该测试立刻抓到入口 `20261129b` 与其余模块 `20261129h` 的真实不一致，证明盲区确实存在。
+
+同时把全站静态资源版本号统一递增为 **`20261201a`**（含六个 HTML 的 CSS/JS、`app.js` 入口、所有模块间 import），门禁恢复通过。
+
+### 4.5 仍未处理项与原因
+
+| 项 | 原因 |
+|---|---|
+| D-07 全角/半角括号体例 | 文档标注为可选，中文排版惯例下全角亦合理；需团队先定体例再批量处理，本轮未动 |
+| D-08 中的焦点顺序、200% 缩放 | 需浏览器运行时验证，本轮为静态审计 + 代码整改，未启动服务实测 |
+| R4 圆角、R5 间隔、R2 字号/字重 | 维持原判：体量大（近 190 处间隔声明）、风险分散，应随设计系统重构一次做完，不宜零散提交 |
+| 英文状态词中文化、i18n/RTL、跟随系统深浅色 | 此前已明确取舍为不做 |
+| `--ink`/`--paper` 全站改名 | R-01 已通过加注释消除误用风险；全站改名收益低风险高，不做 |
+| `app/main.py` `_sweep_transcode_jobs()` 无调用点 | 属后端内存治理，不在本次设计规范审计范围，仍待处理 |
+
+---
+
+
 
 ## 附录：原文来源
 

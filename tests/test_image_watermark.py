@@ -133,7 +133,7 @@ def test_still_image_watermark_outputs_image(tmp_path: Path, still_png: Path) ->
     out = tmp_path / "solo_watermarked.png"
     info = watermark_image(
         still_png, out,
-        text="yanlian", style="invisible",
+        text="bukaopu", style="invisible",
         width=320, height=180, pix_fmt="rgb24",
     )
     assert "error" not in info, info
@@ -159,7 +159,7 @@ def test_invisible_watermark_covers_full_frame_but_stays_invisible(
     同时每块的偏移只有几个灰阶（PSNR 很高）。
     """
     out = tmp_path / "solo_watermarked.png"
-    info = watermark_image(still_png, out, text="yanlian", style="invisible",
+    info = watermark_image(still_png, out, text="bukaopu", style="invisible",
                            width=320, height=180, pix_fmt="rgb24")
     assert "error" not in info, info
 
@@ -177,7 +177,7 @@ def test_invisible_watermark_survives_roundtrip(tmp_path: Path) -> None:
     过一遍 JPEG q70 就取不回来了（实测 640×360 / 1280×720 均失败，
     1600×900 起 q80/q70/q60 全部通过）。
     """
-    payload = "yanlian"
+    payload = "bukaopu"
     src = tmp_path / "src.png"
     subprocess.run(
         [_ffmpeg(), "-y", "-v", "error", "-f", "lavfi",
@@ -229,8 +229,8 @@ def test_invisible_two_tiers_trade_off_chroma_for_robustness(tmp_path: Path) -> 
 
     clean = tmp_path / "clean.png"
     robust = tmp_path / "robust.png"
-    info_clean = invisible_wm.embed(src, clean, payload="yanlian", robust=False)
-    info_robust = invisible_wm.embed(src, robust, payload="yanlian", robust=True)
+    info_clean = invisible_wm.embed(src, clean, payload="bukaopu", robust=False)
+    info_robust = invisible_wm.embed(src, robust, payload="bukaopu", robust=True)
     assert "error" not in info_clean, info_clean
     assert "error" not in info_robust, info_robust
     assert info_clean["mode"] == "dwt-dct"
@@ -301,7 +301,7 @@ def test_chinese_payload_roundtrip_keeps_utf8_intact(tmp_path: Path) -> None:
 def test_small_image_gets_robustness_warning(tmp_path: Path, still_png: Path) -> None:
     """小图不拦，但要老实提示"重压缩后可能取不回"。"""
     out = tmp_path / "solo_wm.png"
-    info = watermark_image(still_png, out, text="yanlian", style="invisible",
+    info = watermark_image(still_png, out, text="bukaopu", style="invisible",
                            width=320, height=180, pix_fmt="rgb24")
     assert "error" not in info, info
     warnings = info.get("warnings") or []
@@ -350,7 +350,7 @@ def test_pipeline_embeds_extractable_blind_watermark(tmp_path: Path, obs_stub) -
         width=1280, height=720, codec="png", probe_status="image", is_image=True,
     )
     plan = build_fallback_plan("给这张图片加隐形水印", media, mode="local")
-    next(s for s in plan.pipeline if s.tool.endswith(".watermark")).params["text"] = "yanlian"
+    next(s for s in plan.pipeline if s.tool.endswith(".watermark")).params["text"] = "bukaopu"
 
     result = ts.transcode(media.upload_id, media.filename, plan.model_dump(),
                           media.model_dump(), progress_cb=None)
@@ -360,7 +360,7 @@ def test_pipeline_embeds_extractable_blind_watermark(tmp_path: Path, obs_stub) -
 
     outputs = [p for p in obs_stub["uploaded"].values() if p.suffix == ".png"]
     assert outputs, obs_stub["uploaded"]
-    assert invisible_wm.looks_like_text(outputs[0])["payload"] == "yanlian"
+    assert invisible_wm.looks_like_text(outputs[0])["payload"] == "bukaopu"
 
 
 def test_pipeline_skips_invisible_watermark_for_video(tmp_path: Path, obs_stub) -> None:
@@ -462,7 +462,7 @@ def test_invisible_watermark_rejects_16bit_source(tmp_path: Path) -> None:
         check=True,
     )
     out = tmp_path / "deep_wm.png"
-    info = watermark_image(src, out, text="yanlian", style="invisible",
+    info = watermark_image(src, out, text="bukaopu", style="invisible",
                            width=160, height=120, pix_fmt="rgb48be")
     assert "error" in info, info
     assert "8-bit" in info["error"], info

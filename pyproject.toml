@@ -1,5 +1,5 @@
 [project]
-name = "yanlian"
+name = "bukaopu"
 version = "0.1.0"
 description = "靠谱的不靠谱的不靠谱工坊：基于华为云 MaaS + 服务端 FFmpeg + OBS 的智能视频工坊"
 requires-python = ">=3.14,<3.15"

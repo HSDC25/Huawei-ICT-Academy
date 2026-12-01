@@ -38,7 +38,7 @@ def test_local_plan_accepts_metadata_and_builds_server_pipeline() -> None:
     response = client.post(
         "/api/plans",
         json={
-            "prompt": "压到 50MB 发微信，右下角加 YANLINK 水印，截 3 帧封面",
+            "prompt": "压到 50MB 发微信，右下角加 BUKAOPU 水印，截 3 帧封面",
             "media": LOCAL_MEDIA,
         },
     )

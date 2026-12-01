@@ -32,7 +32,7 @@
 
 		# 静态资源
 		handle_path /static/* {
-			root * {$APP_STATIC_DIR:/workspace/yanlian/static}
+			root * {$APP_STATIC_DIR:/workspace/bukaopu/static}
 
 			@noCache path *.js *.html
 			header @noCache Cache-Control "no-cache, must-revalidate"
@@ -68,13 +68,13 @@
 		}
 
 		handle /robots.txt {
-			root * {$APP_STATIC_DIR:/workspace/yanlian/static}
+			root * {$APP_STATIC_DIR:/workspace/bukaopu/static}
 			file_server
 		}
 
 		# SPA 回退
 		handle {
-			root * {$APP_STATIC_DIR:/workspace/yanlian/static}
+			root * {$APP_STATIC_DIR:/workspace/bukaopu/static}
 
 			header Cache-Control "no-cache, must-revalidate"
 

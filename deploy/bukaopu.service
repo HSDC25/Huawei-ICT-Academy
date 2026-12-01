@@ -4,8 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User=bukaopu
-Group=bukaopu
+# 运行账号沿用系统已有的 ubuntu，不为项目新建 bukaopu 用户（bukaopu 是项目名/队伍名）
+User=ubuntu
+Group=ubuntu
 WorkingDirectory=/home/ubuntu/bukaopu
 EnvironmentFile=/home/ubuntu/bukaopu/.env
 Environment=HOST=127.0.0.1
@@ -36,7 +37,7 @@ LockPersonality=true
 ProcSubset=pid
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-ReadWritePaths=/home/ubuntu/bukaopu/data /home/bukaopu
+ReadWritePaths=/home/ubuntu/bukaopu/data
 UMask=0077
 
 [Install]

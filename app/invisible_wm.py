@@ -21,7 +21,7 @@ U/V 的随机响应被平均掉，Y 的信号留下）。
 
 载荷与口令
 ----------
-- 载荷：≤10 字节的 UTF-8 文案（中文约 3 个字；默认取水印文案，没有则用 "yanlian"）
+- 载荷：≤10 字节的 UTF-8 文案（中文约 3 个字；默认取水印文案，没有则用 "bukaopu"）
   + CRC8 校验位，定长 12 字节。校验位用来区分"真有水印"和"噪声碰巧像文本"。
   超长会按字节安全截断并在结果 warnings 里说清实际嵌了什么，不静默改文案。
 - 口令：固定常量（解码方必须一致）。注意这不是加密，只是避免随手能读。
@@ -275,7 +275,7 @@ def embed(src: Path, out: Path, payload: str = "", robust: bool = False) -> dict
         640×360 过 JPEG q70 仍可提取；代价是色度被改，纯色/渐变背景上能看到
         细碎的彩色斑块（这就是用户说的"隐形水印影响画面"）。
     """
-    requested = (payload or "").strip() or "yanlian"
+    requested = (payload or "").strip() or "bukaopu"
     text = _fit_text(requested)
     bgr, alpha = _read_bgr(src)
     if bgr is None:

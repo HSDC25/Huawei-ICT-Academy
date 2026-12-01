@@ -28,7 +28,7 @@
    `format filter` 需要 Caddy >= 2.5。低于该版本请先升级，否则配置无法加载。升级后轮转并清理历史日志：旧日志可能已经记录了 `X-Access-Token`，应视为已泄露凭据。
 
 4. **OBS 凭据目录**
-   默认写入 `data/obs-home/.obsutilconfig`（0700/0600），可通过 `OBS_HOME` 覆盖。`deploy/yanlian.service` 的 `ReadWritePaths=/opt/yanlian/data` 已覆盖默认路径；`ProtectHome=read-only` 不再影响 obsutil。若使用自定义 `OBS_HOME`，需同步加入 `ReadWritePaths`。
+   默认写入 `data/obs-home/.obsutilconfig`（0700/0600），可通过 `OBS_HOME` 覆盖。`deploy/bukaopu.service` 的 `ReadWritePaths=/home/ubuntu/bukaopu/data` 已覆盖默认路径；`ProtectHome=read-only` 不再影响 obsutil。若使用自定义 `OBS_HOME`，需同步加入 `ReadWritePaths`。
 
 5. **分块上传行为变化**
    - 初始化时声明的大小是硬上限，累计分片超过即 413 并清理会话；

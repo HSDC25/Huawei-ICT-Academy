@@ -75,7 +75,7 @@ class MediaInfo(BaseModel):
     # 一提交计划就被 pydantic 拦成 422（2026-11-21 定位）。
     kind: Literal["upload", "sample", "local", "image"] = "sample"
     upload_id: str | None = None
-    filename: str = "yanlian-demo.mp4"
+    filename: str = "bukaopu-demo.mp4"
     content_type: str = "video/mp4"
     size_bytes: int = 0
     size_mb: float = 0.0

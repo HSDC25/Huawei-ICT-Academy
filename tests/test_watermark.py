@@ -30,11 +30,11 @@ def _wm_step(prompt: str, mode: str = "mpc", raw: dict | None = None):
 
 
 def test_text_watermark_default_style() -> None:
-    step = _wm_step("右下角加 YANLINK 文字水印")
+    step = _wm_step("右下角加 BUKAOPU 文字水印")
     assert step is not None
     assert step.params["style"] == "text"
     assert step.params["position"] == "BottomRight"
-    assert step.params["text"] == "YANLINK"
+    assert step.params["text"] == "BUKAOPU"
 
 
 def test_image_watermark_extracts_upload_id() -> None:

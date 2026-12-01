@@ -84,20 +84,20 @@ https://129.204.17.193 {
 			respond "Not Found" 404
 		}
 		handle_path /static/* {
-			root * /opt/yanlian/static
+			root * /home/ubuntu/bukaopu/static
 			file_server {
 				hide .*
 			}
 		}
 
 		handle /robots.txt {
-			root * /opt/yanlian/static
+			root * /home/ubuntu/bukaopu/static
 			file_server
 		}
 
 		# 单页应用回退
 		handle {
-			root * /opt/yanlian/static
+			root * /home/ubuntu/bukaopu/static
 			try_files {path} /index.html
 			file_server {
 				hide .*

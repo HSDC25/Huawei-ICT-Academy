@@ -1,6 +1,6 @@
 #!/bin/bash
 set -u
-. /workspace/yanlian/.env
+. /workspace/bukaopu/.env
 U=https://dge2urnm-8080.devbridge-s2.hwtunnel.com
 F=/tmp/t_80.mp4
 SIZE=$(stat -c%s "$F")

@@ -24,7 +24,7 @@ os.environ["LLM_API_KEY"] = ""
 os.environ["LLM_PROVIDER"] = ""
 
 # 上传目录指到临时目录，避免测试往 data/uploads 里堆垃圾
-TEST_UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="yanlian-test-uploads-"))
+TEST_UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="bukaopu-test-uploads-"))
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
 # 本机磁盘水位不参与断言，避免不同机器偶发 507
 os.environ["UPLOAD_MIN_FREE_MB"] = "0"
@@ -51,7 +51,7 @@ def _stub_obs_usage_network(monkeypatch):
     try:
         import app.transcode_service as ts
         monkeypatch.setattr(ts, "bucket_usage_bytes", lambda *a, **k: None)
-    except Exception:
+    except Exception:  # noqa: S110 - 模块不可用时跳过打桩，用例自行覆盖
         pass
     yield
 
@@ -116,7 +116,7 @@ def pytest_collection_modifyitems(config, items):
             if "test_invisible_watermark_survives_roundtrip" in item.nodeid:
                 item.add_marker(
                     pytest.mark.xfail(
-                        reason="ARM64 blind_watermark 兼容问题：提取结果 'yan,ian' != 'yanlian'",
+                        reason="ARM64 blind_watermark 兼容问题：提取结果出现错位乱码，与嵌入载荷不一致",
                         strict=False,
                     )
                 )

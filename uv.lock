@@ -48,6 +48,39 @@ wheels = [
 ]
 
 [[package]]
+name = "bukaopu"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "blind-watermark" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "numpy" },
+    { name = "python-multipart" },
+    { name = "pywavelets" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "blind-watermark", specifier = ">=0.4.4,<1.0" },
+    { name = "fastapi", specifier = ">=0.163.2" },
+    { name = "httpx", specifier = ">=0.28,<1.0" },
+    { name = "numpy", specifier = ">=2,<3" },
+    { name = "python-multipart", specifier = ">=0.0.20,<1.0" },
+    { name = "pywavelets", specifier = ">=1.6,<2" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.35,<1.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8,<10" }]
+
+[[package]]
 name = "certifi"
 version = "2026.10.23"
 source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }
@@ -578,36 +611,3 @@ wheels = [
     { url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/19/a6/a63113909ea602d3d22b0f32a7a9950d8d18b725cfdce735eab9b5f5d198/websockets-17.4-cp314-cp314t-win_arm64.whl", hash = "sha256:c00f0c45851a2c61efffd03dde8fb4d594026b5cc18196c94e15460f1225f2ed", size = 219176, upload-time = "2026-10-30T15:09:12.444Z" },
     { url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/eb/27/9db924cb0dbf22eade78d98fbae77790f9bf6bc729e6ab29aef9d68e4156/websockets-17.4-py3-none-any.whl", hash = "sha256:c6bd2c9781915592b209160d0f017d4c7c82ad53075e6b0c24d2a89299e7f9e9", size = 212900, upload-time = "2026-10-30T15:10:34.482Z" },
 ]
-
-[[package]]
-name = "yanlian"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "blind-watermark" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "numpy" },
-    { name = "python-multipart" },
-    { name = "pywavelets" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "blind-watermark", specifier = ">=0.4.4,<1.0" },
-    { name = "fastapi", specifier = ">=0.163.2" },
-    { name = "httpx", specifier = ">=0.28,<1.0" },
-    { name = "numpy", specifier = ">=2,<3" },
-    { name = "python-multipart", specifier = ">=0.0.20,<1.0" },
-    { name = "pywavelets", specifier = ">=1.6,<2" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.35,<1.0" },
-]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8,<10" }]

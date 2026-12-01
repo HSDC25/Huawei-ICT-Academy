@@ -76,7 +76,7 @@ def _sample_media(config: Settings) -> MediaInfo:
     return MediaInfo(
         kind="sample",
         upload_id=None,
-        filename="yanlian-demo.mp4",
+        filename="bukaopu-demo.mp4",
         content_type="video/mp4",
         size_bytes=size,
         size_mb=round(size / 1024 / 1024, 2) if size else 7.4,

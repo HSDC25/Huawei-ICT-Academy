@@ -150,7 +150,7 @@ def show_pattern(path: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="检测图片是否带本项目的隐形水印（DWT-DCT 盲水印）")
     ap.add_argument("image", type=Path)
-    ap.add_argument("--payload", default="yanlian", help="--control 时嵌入的载荷（≤12 字节）")
+    ap.add_argument("--payload", default="bukaopu", help="--control 时嵌入的载荷（≤12 字节）")
     ap.add_argument("--control", action="store_true", help="现场嵌一次盲水印作阳性对照")
     ap.add_argument("--pattern", action="store_true", help="额外扫一遍 45° 斜纹（tiled 可见水印）")
     args = ap.parse_args()

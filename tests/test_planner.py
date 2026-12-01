@@ -29,7 +29,7 @@ def media(size_mb: float = 86.0) -> MediaInfo:
 
 
 def test_chinese_wechat_request_builds_expected_pipeline() -> None:
-    plan = build_fallback_plan("压到 50MB 发微信，右下角加 YANLINK 水印，截 3 帧封面", media())
+    plan = build_fallback_plan("压到 50MB 发微信，右下角加 BUKAOPU 水印，截 3 帧封面", media())
     assert [step.tool for step in plan.pipeline] == [
         "video.inspect",
         "mpc.transcode",
@@ -38,7 +38,7 @@ def test_chinese_wechat_request_builds_expected_pipeline() -> None:
         "mpc.report",
     ]
     assert plan.pipeline[1].params["max_size_mb"] == 50
-    assert plan.pipeline[2].params["text"] == "YANLINK"
+    assert plan.pipeline[2].params["text"] == "BUKAOPU"
     assert plan.pipeline[2].params["position"] == "BottomRight"
     assert plan.pipeline[3].params["count"] == 3
     assert plan.confidence >= 0.8
@@ -54,7 +54,7 @@ def test_watermark_only_still_requires_transcode() -> None:
 
 def test_local_fallback_uses_local_tools_and_documents_server_architecture() -> None:
     """local 模式使用 local.* 工具，并说明服务端 FFmpeg + OBS 架构。"""
-    plan = build_fallback_plan("压到 50MB，右下角加 YANLINK 水印，截 3 帧封面", media(), mode="local")
+    plan = build_fallback_plan("压到 50MB，右下角加 BUKAOPU 水印，截 3 帧封面", media(), mode="local")
     tools = [step.tool for step in plan.pipeline]
     assert tools == [
         "video.inspect",
@@ -127,14 +127,14 @@ def test_normalize_rejects_unknown_tool_and_clamps_values() -> None:
 
 
 def test_mpc_preview_has_transcode_watermark_and_thumbnails() -> None:
-    plan = build_fallback_plan("压到 50MB，右下角加 YANLINK 水印，截 3 帧封面", media())
+    plan = build_fallback_plan("压到 50MB，右下角加 BUKAOPU 水印，截 3 帧封面", media())
     requests = build_mpc_requests(plan, media(), settings)
     assert len(requests) == 2
     transcode = requests[0]
     assert "/transcodings" in transcode["url"]
     assert transcode["headers"]["X-Auth-Token"] == "<IAM_TOKEN>"
     text = transcode["body"]["watermarks"][0]["text_context"]
-    assert base64.b64decode(text).decode("utf-8") == "YANLINK"
+    assert base64.b64decode(text).decode("utf-8") == "BUKAOPU"
     thumbnail = requests[1]
     assert "/thumbnails" in thumbnail["url"]
     assert thumbnail["body"]["thumbnail_para"]["type"] == "DOTS"

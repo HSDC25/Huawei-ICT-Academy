@@ -33,8 +33,10 @@ export const state = {
 export const $ = (selector) => document.querySelector(selector);
 export const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export const THEME_KEY = "yanlink-theme";
-export const ACCESS_KEY = "yanlink-access";
+// 主题键名与 legacy 迁移由 theme.js 统一负责（首页在 <head> 同步引入，首帧前完成）。
+// 这里只保留 applyTheme 的 persist 语义与色板事件绑定，不再重复维护旧主题名映射表。
+export const THEME_KEY = "bukaopu-theme";
+export const ACCESS_KEY = "bukaopu-access";
 export const THEMES = ["lime", "porcelain", "teal"];
 export const THEME_COLORS = {
   lime: "#0b0d0a",
@@ -61,14 +63,13 @@ export function applyTheme(theme, persist = true) {
 }
 
 export function setupTheme() {
+  // theme.js 已在首帧前完成读取、旧主题名映射与旧键迁移，这里直接读新键即可
   let saved = "lime";
   try {
     saved = window.localStorage.getItem(THEME_KEY) || "lime";
   } catch {
     saved = "lime";
   }
-  if (saved === "forest" || saved === "huawei" || saved === "amber") saved = "lime";
-  if (saved === "ocean") saved = "teal";
   applyTheme(saved, false);
   document.querySelectorAll("[data-theme-choice]").forEach((button) => {
     button.addEventListener("click", () => applyTheme(button.dataset.themeChoice));

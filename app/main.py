@@ -1576,7 +1576,7 @@ async def create_local_plan(
         created_at=datetime.now(UTC).isoformat(),
         planner=PlannerInfo(
             mode=planner_mode,
-            model=settings.llm_model if planner_mode == "llm" else "yanlian-local-rules-v1",
+            model=settings.llm_model if planner_mode == "llm" else "bukaopu-local-rules-v1",
             label=planner_label(planner_mode, settings.llm_provider),
             reason=planner_reason,
             thinking_mode=settings.llm_thinking_mode,
@@ -2058,7 +2058,7 @@ async def create_job(payload: PlanRequest, request: Request) -> JobResponse:
         created_at=datetime.now(UTC).isoformat(),
         planner=PlannerInfo(
             mode=planner_mode,
-            model=settings.llm_model if planner_mode == "llm" else "yanlian-rules-v1",
+            model=settings.llm_model if planner_mode == "llm" else "bukaopu-rules-v1",
             label=planner_label(planner_mode, settings.llm_provider),
             reason=planner_reason,
         ),

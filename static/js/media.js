@@ -1,4 +1,4 @@
-import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261129h";
+import { dom, element, formatDuration, formatSize, state } from "./core.js?v=20261201a";
 
 const IMAGE_MEDIA_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 
@@ -238,7 +238,7 @@ export async function buildFramesZip(media) {
   const zip = makeZip(files);
   if (state.framesZipUrl) URL.revokeObjectURL(state.framesZipUrl);
   state.framesZipUrl = URL.createObjectURL(zip);
-  const stem = (media.filename || "yanlian").replace(/\.[^.]+$/, "");
+  const stem = (media.filename || "bukaopu").replace(/\.[^.]+$/, "");
   dom.downloadFrames.href = state.framesZipUrl;
   dom.downloadFrames.setAttribute("download", `${stem}_covers.zip`);
   dom.downloadFrames.classList.remove("is-hidden");

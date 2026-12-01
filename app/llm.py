@@ -16,7 +16,7 @@ from .config import Settings, settings
 from .models import AgentPlan, MediaInfo
 from .planner import extract_json_object, normalize_plan
 
-logger = logging.getLogger("yanlian.llm")
+logger = logging.getLogger("bukaopu.llm")
 
 SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器，为不靠谱队参加华为ICT大赛的 Demo 服务。
 你的唯一职责是：把用户的一句自然语言媒体需求，转换成受约束、可校验、可交给后端执行的 JSON 执行计划。

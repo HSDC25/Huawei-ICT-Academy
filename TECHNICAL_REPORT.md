@@ -277,7 +277,7 @@ uvx ruff@0.14.4 check .
 ## 11. 已知限制与后续方向
 
 1. **文档与代码漂移**：本文件与 README 已按当前代码更新；`docs/UPDATE_NOTES.md` 是逐轮变更日志，其中早期条目的口径以本文档为准。
-2. **部署模板不一致**：`deploy/yanlian.service`（ubuntu + `/opt/yanlian`）与 `deploy/bukaopu.service`（bukaopu + `/home/ubuntu/bukaopu`）冲突，后者与 `deploy/Caddyfile.129` 的静态根目录也不一致；项目约定服务账号为 `ubuntu`，启用前必须统一。
+2. **部署模板**：已于 2026-12-01 统一为 `deploy/bukaopu.service`（`User=Group=ubuntu` + `/home/ubuntu/bukaopu`）+ `deploy/Caddyfile.129`（静态根 `/home/ubuntu/bukaopu/static`），与 129 中间机实际目录一致；旧 `deploy/yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径同步统一为 `bukaopu`。改动仅限模板，未触碰服务器现网配置，启用前需在目标机验证并 reload。
 3. **状态治理**：单实例、重启丢任务；需要多实例时应引入共享存储并迁移票据/幂等/限流。
 4. **前端体验**：转码不可取消、无断点续传、刷新丢状态、GIF 合成无进度、无 i18n。
 5. **资源与边界**：OBS 容量探测失败 fail-open；数据轨/DV 补盒失败仅告警；多 worker 不可用；公网默认关闭。

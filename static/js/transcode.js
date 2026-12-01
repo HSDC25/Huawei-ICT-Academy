@@ -1,6 +1,6 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261129h";
-import { fetchJson } from "./api.js?v=20261129h";
-import { paintPreview } from "./media.js?v=20261129h";
+import { dom, formatSize, state, toast } from "./core.js?v=20261201a";
+import { fetchJson } from "./api.js?v=20261201a";
+import { paintPreview } from "./media.js?v=20261201a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -379,8 +379,8 @@ export async function runTranscode() {
     const elapsed = (performance.now() - startedAt) / 1000;
     const outputMb = result.output_size_mb || 0;
     const compression = result.compression_ratio || 0;
-    const stem = (media.filename || "yanlian-demo").replace(/\.[^.]+$/, "");
-    const outputFilename = result.output_filename || `${stem}_yanlian.mp4`;
+    const stem = (media.filename || "bukaopu-demo").replace(/\.[^.]+$/, "");
+    const outputFilename = result.output_filename || `${stem}_bukaopu.mp4`;
 
     // 展示结果
     setTranscodeProgress(90, "UPLOAD / 结果已传回 OBS，生成下载链接…");

@@ -27,5 +27,5 @@ Write-Host "Syncing dependencies with uv..."
 uv sync --all-groups
 
 Write-Host "Python: $(& $python --version)"
-Write-Host "YanLink demo: http://127.0.0.1:8000"
+Write-Host "BUKAOPU demo: http://127.0.0.1:8000"
 uv run python run.py

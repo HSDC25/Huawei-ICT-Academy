@@ -161,7 +161,7 @@ def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
     match = re.search(r"加(?:上|入|进)?\s*[「『\"']?(.+?)[」』\"']?\s*水印", prompt)
     if match:
         text = match.group(1).strip()
-        # 去掉紧邻"水印"的类型修饰词（文字/图片/隐形/全屏斜纹），避免提取成"YANLINK 文字"
+        # 去掉紧邻"水印"的类型修饰词（文字/图片/隐形/全屏斜纹），避免提取成"BUKAOPU 文字"
         text = re.sub(r"(?:文字|图片|隐形|全屏斜纹|斜纹|滚动)$", "", text).strip()
         # 去掉数量词/助词残留："加一个 LOGO 水印"、"不靠谱队的" → "LOGO"、"不靠谱队"
         text = re.sub(r"^(?:一个|一下|个)\s*", "", text).strip()

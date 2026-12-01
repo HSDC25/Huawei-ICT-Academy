@@ -41,6 +41,11 @@
 }
 
 :root {
+  /* ⚠️ 命名与常见习惯相反，改动前务必看清：
+     --ink / --ink-soft  = 页面【背景】（lime/teal 为深色，porcelain 为浅色）
+     --paper / --paper-dim = 【前景文字】
+     文字、图标等前景元素一律用 --paper 系；把 --ink 当"墨色=文字色"使用会导致
+     文字与背景同色而消隐（2026-12-01 曾因此出现两处 hover 不可见）。 */
   --ink: #0b0d0a;
   --ink-soft: #10130f;
   --panel: rgba(20, 24, 18, 0.82);
@@ -436,7 +441,14 @@ summary:focus-visible {
 .theme-swatch:hover,
 .theme-swatch:focus-visible {
   transform: scale(1.12);
-  outline: none;
+}
+
+/* 不能写 outline:none：本规则优先级高于下方 :where(...):focus-visible 的全局环，
+   一旦去掉，键盘焦点就只剩 1.12 倍缩放可辨。圆形色板改用圆形焦点环。 */
+.theme-swatch:focus-visible {
+  outline: 2px solid var(--acid);
+  outline-offset: 3px;
+  border-radius: 50%;
 }
 
 .theme-swatch.is-active {
@@ -998,7 +1010,8 @@ main {
 
 .frame-strip-clear:hover {
   border-color: var(--line-strong);
-  color: var(--ink);
+  /* --ink 是背景色，hover 用它会让文字消隐；前景文字必须用 --paper */
+  color: var(--paper);
 }
 
 .frame-list {
@@ -1104,7 +1117,8 @@ main {
 
 .frame-action:hover:not(:disabled) {
   border-color: var(--line-strong);
-  color: var(--ink);
+  /* 同上：--ink 是背景色，前景一律用 --paper */
+  color: var(--paper);
 }
 
 .frame-action:disabled {
@@ -3744,6 +3758,30 @@ input::placeholder {
   position: absolute;
   inset: -10px;
   content: "";
+}
+
+/* P2-02 补充（2026-12-01 审计 D-03）：这五类次级控件此前没有命中区扩展，
+   实际可点高度只有 21~32px，移动端难以命中。同样只扩命中区，不动视觉尺寸。 */
+.frame-action,
+.gif-close,
+.frame-strip-clear,
+.copy-button,
+.download-button {
+  position: relative;
+}
+.frame-action::after,
+.gif-close::after,
+.frame-strip-clear::after,
+.copy-button::after,
+.download-button::after {
+  position: absolute;
+  inset: -10px;
+  content: "";
+}
+/* 帧操作钮的水平间距只有 4px（.frame-actions gap），左右各扩 10px 会互相覆盖、
+   抢走相邻按钮的点击，水平方向收窄到 2px；垂直方向仍扩足。 */
+.frame-action::after {
+  inset: -10px -2px;
 }
 
 /* P2-03：移动端折叠导航 */

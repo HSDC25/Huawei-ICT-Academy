@@ -22,7 +22,7 @@
 
 .EXAMPLE
     # 指定别的工作副本与 TeamCity 安装目录
-    pwsh -File .\ci\teamcity_setup.ps1 -RepoDir D:\work\yanlian -TeamCityHome D:\TeamCity
+    pwsh -File .\ci\teamcity_setup.ps1 -RepoDir D:\work\bukaopu -TeamCityHome D:\TeamCity
 #>
 [CmdletBinding()]
 param(

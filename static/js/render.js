@@ -1,6 +1,6 @@
-import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261129h";
-import { applyMedia, captureFrames } from "./media.js?v=20261129h";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261129h";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261201a";
+import { applyMedia, captureFrames } from "./media.js?v=20261201a";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261201a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -180,7 +180,7 @@ async function renderResult(job) {
   dom.disclaimer.textContent = job.note || "视频已上传至 OBS，点击转码后服务端 FFmpeg 处理。";
   dom.simulationChip.textContent = "服务端计划";
   dom.downloadPlan.href = job.plan_download_url || `/api/plans/${planId}/plan`;
-  dom.downloadPlan.setAttribute("download", `yanlian-plan-${planId}.json`);
+  dom.downloadPlan.setAttribute("download", `bukaopu-plan-${planId}.json`);
 
   configureTranscode(plan, media);
 

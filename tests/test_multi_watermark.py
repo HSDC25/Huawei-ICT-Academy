@@ -456,9 +456,9 @@ def test_video_multi_watermark_applies_first_layer_and_says_so(
         "pipeline": [
             {"tool": "video.inspect", "params": {}},
             {"tool": "local.watermark", "title": "斜纹", "description": "",
-             "params": {"text": "yanlian", "position": "Center", "style": "tiled", "opacity": 0.35}},
+             "params": {"text": "bukaopu", "position": "Center", "style": "tiled", "opacity": 0.35}},
             {"tool": "local.watermark", "title": "文字", "description": "",
-             "params": {"text": "yanlian", "position": "TopLeft", "style": "text"}},
+             "params": {"text": "bukaopu", "position": "TopLeft", "style": "text"}},
             {"tool": "local.report", "params": {}},
         ]
     }

@@ -12,7 +12,7 @@
 
 用户输入一句中文需求，例如：
 
-> 压到 50MB 发微信，右下角加 YANLINK 水印，截 3 帧封面。
+> 压到 50MB 发微信，右下角加 BUKAOPU 水印，截 3 帧封面。
 
 系统把它变成**受约束的媒体任务计划**，经后端二次校验后由服务端真实执行，返回可下载的产物与执行报告：
 
@@ -120,7 +120,7 @@ uv run python run.py
   "pipeline": [
     { "tool": "video.inspect", "title": "读取素材", "params": {} },
     { "tool": "local.transcode", "title": "生成适配版视频", "params": { "max_size_mb": 50, "resolution": "source" } },
-    { "tool": "local.watermark", "title": "叠加文字水印", "params": { "text": "YANLINK", "position": "BottomRight", "style": "text" } },
+    { "tool": "local.watermark", "title": "叠加文字水印", "params": { "text": "BUKAOPU", "position": "BottomRight", "style": "text" } },
     { "tool": "local.thumbnail", "title": "抽取封面", "params": { "count": 3, "format": "jpg" } },
     { "tool": "local.report", "title": "生成报告", "params": {} }
   ],
@@ -213,7 +213,7 @@ Huawei-ict-academy/
 
 - `Caddyfile` 是通用入口：`/api/*` 反代到 `127.0.0.1:8000`，其余静态直出 + SPA 回退；`APP_ADDR` 可启用自动 HTTPS。
 - `deploy/Caddyfile.129` 是 129 中间机的加固版（IP 短时证书、请求体限制、敏感路径拦截、日志脱敏、CSP）。
-- **部署模板当前不一致，启用前必须先定权威配置**：`deploy/yanlian.service` 用 `User=ubuntu` + `/opt/yanlian`（与 Caddyfile.129 一致）；`deploy/bukaopu.service` 用 `User=bukaopu` + `/home/ubuntu/bukaopu`，而项目约定服务运行账号是 `ubuntu`，不新建 `bukaopu` 用户。
+- **部署模板已统一（2026-12-01）**：`deploy/` 下只有 `bukaopu.service` 一份 systemd 模板，`User=Group=ubuntu`（沿用系统已有账号，不新建 `bukaopu` 用户），工作目录 `/home/ubuntu/bukaopu`，与 129 中间机实际目录及 `deploy/Caddyfile.129` 的静态根 `/home/ubuntu/bukaopu/static` 一致。旧的 `deploy/yanlian.service` 已删除。fail2ban 的 jail 名、filter 名与日志路径统一为 `bukaopu`，指向 Caddy 实际写入的 `/var/log/caddy/bukaopu-access.log`；filter 模板安装为 `/etc/fail2ban/filter.d/caddy-bukaopu.conf`。**这些是模板层修改，未改动服务器现网配置**；启用前仍需在目标机执行 `systemd-analyze verify`、`caddy validate`、`fail2ban-client -t` 并 reload。
 - 公网服务默认保持关闭；需要开放前先确认鉴权与 Caddy 日志脱敏配置。
 - 状态只在进程内存 + 本地 JSON，**不要起多 worker**，否则会话、票据、幂等、限流互不相通。
 

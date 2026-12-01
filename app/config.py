@@ -33,7 +33,7 @@ def _find_avifenc() -> str:
         return found
     local = BASE_DIR / ".tools" / ("avifenc.exe" if os.name == "nt" else "avifenc")
     return str(local) if local.exists() else ""
-logger = logging.getLogger("yanlian.config")
+logger = logging.getLogger("bukaopu.config")
 
 
 def _load_local_env(path: Path) -> None:
@@ -91,7 +91,7 @@ def _default_user_agent() -> str:
             version = tomllib.load(fh).get("project", {}).get("version", version)
     except (OSError, tomllib.TOMLDecodeError):
         pass
-    return f"yanlian-media/{version} (+https://github.com/HSDC25/Huawei-ICT-Academy)"
+    return f"bukaopu-media/{version} (+https://github.com/HSDC25/Huawei-ICT-Academy)"
 
 
 @dataclass(frozen=True)

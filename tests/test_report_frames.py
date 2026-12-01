@@ -28,9 +28,9 @@ def test_watermark_text_strips_particles() -> None:
     assert wm.params["text"] == "不靠谱队"
     assert wm.params["position"] == "CenterScroll"
 
-    plan2 = build_fallback_plan("右下角加一个 YANLINK 水印", _media(), "server")
+    plan2 = build_fallback_plan("右下角加一个 BUKAOPU 水印", _media(), "server")
     wm2 = next(step for step in plan2.pipeline if step.tool.endswith(".watermark"))
-    assert wm2.params["text"] == "YANLINK"
+    assert wm2.params["text"] == "BUKAOPU"
 
 
 def test_frames_hdr_and_complete_intent() -> None:
@@ -77,7 +77,7 @@ def test_report_payload_is_sanitized() -> None:
 
 
 def test_cjk_font_resolves_to_bundled_file() -> None:
-    """字体必须按工程目录解析，不能依赖 /workspace/yanlian 这类写死路径。"""
+    """字体必须按工程目录解析，不能依赖 /workspace/bukaopu 这类写死路径。"""
     font = ts._resolve_cjk_font()
     assert font is not None
     assert Path(font).exists()

@@ -7,11 +7,15 @@ findtime = 10m
 maxretry = 5
 backend = auto
 
-[caddy-yanlink]
+# 安装对应关系（名字必须逐字一致，否则 jail 读不到规则/日志，等于没启用）：
+#   本文件            → /etc/fail2ban/jail.local
+#   fail2ban-filter-caddy-bukaopu.conf → /etc/fail2ban/filter.d/caddy-bukaopu.conf
+# logpath 必须与 deploy/Caddyfile.129 里 log output file 的路径相同。
+[caddy-bukaopu]
 enabled = true
-filter = caddy-yanlink
-logpath = /var/log/caddy/yanlink-access.log
+filter = caddy-bukaopu
+logpath = /var/log/caddy/bukaopu-access.log
 maxretry = 5
 findtime = 10m
 bantime = 1h
-action = iptables-multiport[name=yanlink, port="http,https", protocol=tcp]
+action = iptables-multiport[name=bukaopu, port="http,https", protocol=tcp]

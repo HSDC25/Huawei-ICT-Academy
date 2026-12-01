@@ -10,7 +10,9 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IMPORT_RE = re.compile(r"""["'](?:\./|/static/js/|/js/)([a-z-]+\.js)\?v=([0-9a-z]+)["']""")
+# 前缀必须含 ./js/：app.js 的入口是 import "./js/main.js?v=..."，
+# 旧写法只有 ./，匹配不到带目录的形式，导致入口 main.js 的版本号游离于门禁之外。
+IMPORT_RE = re.compile(r"""["'](?:\./js/|\./|/static/js/|/js/)([a-z-]+\.js)\?v=([0-9a-z]+)["']""")
 ENTRY_RE = re.compile(r"/static/app\.js\?v=([0-9a-z]+)")
 
 
