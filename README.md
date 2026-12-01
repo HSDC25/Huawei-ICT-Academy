@@ -240,10 +240,12 @@ Huawei-ict-academy/
 配置方式（先生成密钥、把公钥上传到 GitHub 的 SSH and GPG keys，Key type 选 Signing Key）：
 
 ```powershell
-git config --global gpg.format ssh
-git config --global user.signingkey <公钥文件路径>
-git config --global commit.gpgsign true
+git config gpg.format ssh
+git config user.signingkey <公钥文件路径>
+git config commit.gpgsign true
 ```
+
+本仓库已配置为团队签名密钥 `C:/Users/ASUS/.ssh/bukaopu_team_ed25519.pub`（项目级 git config，非 `--global`，不影响其它仓库）。注意它与推送认证用的 `github_ed25519` 不是同一把。另：PowerShell 下中文提交信息请用 `git commit -F <UTF-8 文件>`，`git commit -m "中文"` 会被 GBK 转码成乱码。
 
 未签名提交会被分支保护拒绝。签名状态可在 GitHub 提交页查看 Verified 标记。
 
