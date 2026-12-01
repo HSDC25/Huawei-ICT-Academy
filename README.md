@@ -250,4 +250,4 @@ git config --global commit.gpgsign true
 
 ## 十、许可
 
-本项目采用 **GPL-2.0**（使用 `--enable-gpl` 构建的静态 FFmpeg，含 libx264/libx265/libdav1d 等）。HarmonyOS Sans SC 字体按上游许可随站分发，禁止转换/子集化/修改字体文件。详见 `LICENSE` 与 `static/fonts/LICENSE_*`。
+本项目采用 **GPL-2.0**（使用 `--enable-gpl` 构建的静态 FFmpeg，含 libx264/libx265/libdav1d 等）。HarmonyOS Sans SC 字体以未修改副本随站分发，依上游许可不得修改字体或其组成部分、不得单独再分发或销售。详见 `LICENSE` 与 `static/fonts/LICENSE_*`。
