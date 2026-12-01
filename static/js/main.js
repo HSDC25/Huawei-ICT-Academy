@@ -33,7 +33,7 @@ function getAccessToken() {
   return access;
 }
 
-/** 分片上传：绕过 DevBridge 单请求约 30s 的上限，OBS 入库在服务端后台完成 */
+/** 分片上传：绕过反向代理单请求约 30s 的上限，OBS 入库在服务端后台完成 */
 async function uploadFileChunked(file, onProgress = null, signal = null) {
   const opts = (base) => (signal ? { ...base, signal } : base);
   const init = await fetchJson("/api/uploads/init", opts({
@@ -1048,7 +1048,7 @@ async function bootstrapAccess() {
     window.sessionStorage.setItem(ACCESS_KEY, token);
     // 令牌不能留在地址栏/浏览器历史里（审计 S2-16）
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    toast("登录成功，本次链接 30 分钟内有效。");
+    toast("登录成功，本次会话 12 小时内有效。");
     return;
   }
   const ticket = hash.get("access");
