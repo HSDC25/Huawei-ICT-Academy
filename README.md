@@ -235,16 +235,17 @@ Huawei-ict-academy/
 
 ## 九、提交签名
 
-`main` 分支已启用分支保护：禁止 force push 与删除。仓库正在启用 **Require signed commits**，届时所有提交必须使用已注册到 GitHub 账户的 GPG 密钥签名。
+`main` 分支已启用分支保护：禁止 force push 与删除，并要求提交使用已注册到 GitHub 账户的密钥签名（**Require signed commits**）。本仓库使用 **SSH 密钥签名**（ed25519），不是 GPG。
 
-申请 GPG 密钥并上传公钥后，在本地配置：
+配置方式（先生成密钥、把公钥上传到 GitHub 的 SSH and GPG keys，Key type 选 Signing Key）：
 
 ```powershell
-git config --global user.signingkey <KEY_ID>
+git config --global gpg.format ssh
+git config --global user.signingkey <公钥文件路径>
 git config --global commit.gpgsign true
 ```
 
-公钥上传位置：GitHub → Settings → SSH and GPG keys。未签名提交将被分支保护拒绝。
+未签名提交会被分支保护拒绝。签名状态可在 GitHub 提交页查看 Verified 标记。
 
 ---
 
