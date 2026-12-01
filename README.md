@@ -4,7 +4,7 @@
 > **队伍：不靠谱队（bukaopu）**
 > 一句话：说人话，让云去干活。
 
-本文档按 **2026-11-29 的 `main` 分支代码**更新（提交 `4570f5a`）。当前主链路是**真实执行的 FFmpeg + OBS**，不再是早期版本的模拟演示；`/api/jobs` 与 `mpc.py` 仅作为早期演示接口保留。
+本文档按 **2026-12-01 的 `main` 分支代码**更新（提交 `b75df38`）。当前主链路是**真实执行的 FFmpeg + OBS**，不再是早期版本的模拟演示；`/api/jobs` 与 `mpc.py` 仅作为早期演示接口保留。
 
 ---
 
@@ -31,7 +31,7 @@ POST /api/transcode ── 服务端 FFmpeg ── OBS 双桶 ── 同源签�
 | 类别 | 已实现 |
 |---|---|
 | 规划 | MaaS 意图规划（独立 key 优先）、本地规则兜底、计划指纹幂等 |
-| 视频 | 转码/压缩、MP4/MKV/MOV 格式转换、按时间裁剪、视觉模型识别高光片段、视频转音频（mp3/aac/m4a/wav/flac/ogg） |
+| 视频 | 转码/压缩、MP4/MKV/MOV 格式转换（同格式直出、仅换容器走流拷贝）、按时间裁剪、视觉模型识别高光片段（多段打包为带说明的 zip）、视频转音频（mp3/aac/m4a/wav/flac/ogg） |
 | 图片 | PNG/JPG/WebP/AVIF 输出、透明图预检与白底确认、缩放、多图合成 GIF、GIF 拆帧 |
 | 截帧 | 按数量/帧率/秒数/完整逐帧；默认 SDR JPG，HDR 可出 10-bit JXL/AVIF；ZIP 打包 |
 | 水印 | 文字、图片、全屏斜纹、隐形（护画质）/隐形（抗压缩）两档；多变体一图一样式打包 |
@@ -50,7 +50,7 @@ POST /api/transcode ── 服务端 FFmpeg ── OBS 双桶 ── 同源签�
 ### 本机（Windows PowerShell）
 
 ```powershell
-cd C:\Users\ASUS\Documents\Huawei-ict-academy
+cd <项目目录>
 .\start.ps1
 ```
 
@@ -84,7 +84,6 @@ uv run python run.py
 - **访问方式**：生产用 `ACCESS_TOKEN` 通过 `/api/session` 换每人独立 session token；或用 `scripts/send_access_email.py` 发一次性票据。默认不允许集体口令直接当身份（`ALLOW_SHARED_ACCESS_TOKEN=0`）。
 - **真实上传/转码**：需要 OBS 凭证（`OBS_AK`/`OBS_SK`/`OBS_TOKEN`，或平台注入 `/tmp/hw_creds.sh`），以及 `OBS_BUCKET_UPLOAD`/`OBS_BUCKET_DONE`。`OBS_ACCESS_PRECHECK=1` 时在上传初始化阶段就校验凭证；本地跑测试可设 `0`。
 - **LLM**：优先 `MAAS_BUKAOPU_KEY`（华为云 MaaS，模型 `deepseek-v4.1-flash-1017`），其次 `LLM_API_KEY`/`MAAS_API_KEY`；未配置时规则引擎兜底。
-- **本机现状**：当前 `.env` 只配了 LLM 与 `DOWNLOAD_SECRET`，且保留了早期 `MPC_*` 字段，**没有 OBS 凭证与 ACCESS_TOKEN**，因此本机无法跑通真实上传/转码链路，需要补齐后再试。
 
 ---
 
@@ -168,9 +167,9 @@ uv run pytest -q
 uvx ruff@0.14.4 check .
 ```
 
-- 2026-11-30 收集到 **397 条用例**（`pytest --collect-only -q`）。转码、逐帧、GIF、水印（含 DWT-DCT 往返）、HDR 探测等用例直接调用真实 FFmpeg，不以 mock 替代。
+- 2026-12-01 收集到 **429 条用例**（`pytest --collect-only -q`），全量运行 **423 passed / 6 skipped**。转码、逐帧、GIF、水印（含 DWT-DCT 往返）、HDR 探测等用例直接调用真实 FFmpeg，不以 mock 替代。
 - 部分用例因缺少未入库的大文件样本而条件跳过（例如 `static/demo.mp4` 依赖场景）。
-- 本机 TeamCity 2026.2.2 上有「本地测试 (pytest)」构建配置作为回归门禁（`uv sync --frozen` → `uv run pytest -q`）；重建脚本见 `ci/teamcity_setup.ps1`。它不挂 VCS 根、手动触发，属本机自托管门禁。
+- 回归门禁脚本见 `ci/teamcity_setup.ps1`（TeamCity 环境执行 `uv sync --frozen` → `uv run pytest -q`）；门禁为自托管、手动触发，不挂 VCS 根。
 - 关键脚本：`scripts/verify_hdr_formats.sh`、`scripts/verify_invisible_watermark.py`、`scripts/test_chunk_upload.sh`、`scripts/obs_usage_report.py`。
 
 ---
@@ -197,7 +196,7 @@ Huawei-ict-academy/
 ├─ tests/                pytest（直接调用真实 FFmpeg）
 ├─ docs/                 入库文档：计划、审计、问题定位、UPDATE_NOTES
 │  └─ internal/          本地留存、不入库的内部材料
-├─ deploy/               systemd 模板与 129 机器 Caddyfile
+├─ deploy/               systemd 模板与中间机 Caddyfile
 ├─ scripts/              运维/验证脚本
 ├─ ci/                   本机 TeamCity 门禁重建脚本
 ├─ data/                 运行时状态（session-state.json、上传临时文件、OBS HOME）
@@ -234,6 +233,21 @@ Huawei-ict-academy/
 
 ---
 
-## 九、许可
+## 九、提交签名
+
+`main` 分支已启用分支保护：禁止 force push 与删除。仓库正在启用 **Require signed commits**，届时所有提交必须使用已注册到 GitHub 账户的 GPG 密钥签名。
+
+申请 GPG 密钥并上传公钥后，在本地配置：
+
+```powershell
+git config --global user.signingkey <KEY_ID>
+git config --global commit.gpgsign true
+```
+
+公钥上传位置：GitHub → Settings → SSH and GPG keys。未签名提交将被分支保护拒绝。
+
+---
+
+## 十、许可
 
 本项目采用 **GPL-2.0**（使用 `--enable-gpl` 构建的静态 FFmpeg，含 libx264/libx265/libdav1d 等）。HarmonyOS Sans SC 字体按上游许可随站分发，禁止转换/子集化/修改字体文件。详见 `LICENSE` 与 `static/fonts/LICENSE_*`。
