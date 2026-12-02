@@ -393,6 +393,31 @@ def _override_image_format(plan: dict, fmt: str) -> None:
                 params["format"] = fmt
 
 
+_FRAME_QUALITY_LEVELS = ("high", "balanced", "fast")
+
+
+def _apply_frames_quality(plan: dict, quality: str) -> bool:
+    """把前端预估弹窗所选的画质档位并入计划里的逐帧步骤。
+
+    只接受受控枚举 high/balanced/fast；找不到逐帧步骤返回 False。
+    计划本体仍只来自服务端存档（R-01/R-02），这里仅放行这一个受控参数，
+    避免"选了标准档却按默认高画质跑"的断链。
+    """
+    q = str(quality or "").strip().lower()
+    if q not in _FRAME_QUALITY_LEVELS:
+        return False
+    applied = False
+    for step in (plan.get("pipeline") or []):
+        if isinstance(step, dict) and str(step.get("tool", "")).rsplit(".", 1)[-1] == "frames":
+            params = step.get("params")
+            if not isinstance(params, dict):
+                params = {}
+                step["params"] = params
+            params["quality"] = q
+            applied = True
+    return applied
+
+
 def _attach_download_tickets(result: dict) -> dict:
     """给转码结果补同源下载地址（主产物、各产物、逐帧 ZIP）。
 
@@ -1830,6 +1855,12 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     prompt = str(plan_ctx.get("prompt") or "")
     if not raw_plan.get("pipeline"):
         raise HTTPException(status_code=400, detail="计划为空，请重新生成。")
+
+    # 画质档位：前端预估弹窗所选的单个受控枚举参数（high/balanced/fast），
+    # 并入逐帧步骤后再走 normalize_plan，JXL effort 才会真正生效。
+    _fq = str(payload.get("frames_quality") or "").strip().lower()
+    if _fq:
+        _apply_frames_quality(raw_plan, _fq)
 
     # H-1 安全修复：/api/transcode 也必须过 normalize_plan 白名单校验
     # 防止客户端直连绕过工具白名单、数值上限和枚举校验

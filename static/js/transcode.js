@@ -247,6 +247,7 @@ export async function runTranscode() {
   const media = state.transcodeMedia || state.job?.media || {};
   const startedAt = performance.now();
   let completed = false;
+  let chosenQuality = ""; // 预估弹窗所选画质档位（标准/快速…），随提交上送服务端
 
   // 每次提交都先清掉上一条任务（可能是高光）插入的免责声明。
   // 直接点「重新转码」不会走 resetTranscode()，这里兜底。
@@ -272,8 +273,7 @@ export async function runTranscode() {
       if (est && est.heavy && Array.isArray(est.options) && est.options.length) {
         const choice = await showEstimateDialog(est);
         if (!choice) return; // 用户取消：不提交
-        const fstep = estPlan.pipeline.find((s) => s.tool === "media.frames");
-        if (fstep) fstep.params = { ...(fstep.params || {}), quality: choice };
+        chosenQuality = choice; // 提交时随 plan_id 一起上送，决定逐帧 JXL effort 档位
       }
     }
   } catch (e) {
@@ -305,6 +305,8 @@ export async function runTranscode() {
       filename: media.filename || "upload.mp4",
       // R-01/R-02：只传服务端签发的 plan_id，计划与原始 prompt 以服务端存档为准
       plan_id: state.job?.plan_id,
+      // 画质档位单独上送（受控枚举）；R-01/R-02 不接受整份 plan
+      ...(chosenQuality ? { frames_quality: chosenQuality } : {}),
       media: {
         duration_seconds: media.duration_seconds,
         width: media.width,
