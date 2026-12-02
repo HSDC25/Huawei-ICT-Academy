@@ -18,6 +18,12 @@
 	}
 
 	route {
+		# ── 反爬：按 User-Agent 黑名单直接 403 ──
+		# UA 可伪造，仅“提高抓取成本”，非安全边界；放行浏览器与 curl/wget（便于监控/联调）。
+		# 如需更严，可把 curl|wget|python- 加进下面的正则（注意会挡掉脚本类客户端）。
+		@anticrawl header_regexp User-Agent (?i)(scrapy|python-requests|python-urllib|go-http-client|okhttp|libwww-perl|apache-httpclient|axios/|headlesschrome|phantomjs|selenium|puppeteer|playwright|bytespider|gptbot|chatgpt-user|claudebot|claude-|anthropic-ai|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|dataforseobot|seekportbot|siteauditbot)
+		respond @anticrawl 403
+
 		# /api/* 反向代理到 FastAPI
 		handle /api/* {
 			reverse_proxy 127.0.0.1:{$APP_PORT:8000} {
@@ -89,5 +95,7 @@
 		-Server
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "same-origin"
+		# 反爬/防收录：与 robots.txt 的 Disallow: / 保持一致
+		X-Robots-Tag "noindex, nofollow"
 	}
 }
