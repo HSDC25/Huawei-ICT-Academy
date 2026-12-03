@@ -28,6 +28,10 @@ TEST_UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="bukaopu-test-uploads-"))
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
 # 本机磁盘水位不参与断言，避免不同机器偶发 507
 os.environ["UPLOAD_MIN_FREE_MB"] = "0"
+# 逐帧耗时预估自适应校准：测试写到临时文件，避免污染真实 data/estimate_calibration.json
+os.environ["ESTIMATE_CALIBRATION_PATH"] = str(
+    Path(tempfile.mkdtemp(prefix="bukaopu-test-calib-")) / "estimate_calibration.json"
+)
 
 # 测试环境需指向本机真实 ffmpeg/ffprobe（否则 config.py 默认 /usr/local/bin 不存在）
 for _bin, _env in (("ffmpeg", "FFMPEG_PATH"), ("ffprobe", "FFPROBE_PATH")):

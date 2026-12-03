@@ -36,6 +36,7 @@ from .obs import (
 from .planner import plan_fingerprint, sanitize_font_color
 from .dv_meta import patch_mp4_dovi
 from .logging_utils import get_logger
+from . import estimate_calibration
 
 _log = get_logger(__name__)
 
@@ -416,9 +417,34 @@ def _bulk_encode_timeout(frames: int, per_frame: float = 1.2, minimum: int = 180
 _FRAME_ENCODE_BASE_SEC = 0.42
 _QUALITY_TIERS = {
     "high":     {"label": "高画质 (视觉无损)", "distance": 1.0, "effort": 7, "factor": 1.0},
-    "balanced": {"label": "标准画质 (快约 2.4 倍)", "distance": 2.0, "effort": 4, "factor": 0.42},
-    "fast":     {"label": "快速 (画质略降，快约 2.8 倍)", "distance": 4.0, "effort": 2, "factor": 0.36},
+    # 2026-12-03 本机实测：标准档 7780 帧 JXL 编码 ~1065s ≈ 0.137s/帧（旧基准按 0.174 偏保守）。
+    # 据此下调 balanced/fast 的 factor（保持 fast:balanced 原比例 0.36/0.42），并配合自适应校准长期贴合。
+    "balanced": {"label": "标准画质 (快约 3 倍)", "distance": 2.0, "effort": 4, "factor": 0.33},
+    "fast":     {"label": "快速 (画质略降，快约 3.6 倍)", "distance": 4.0, "effort": 2, "factor": 0.28},
 }
+
+# ── 打包+上传(逐帧 ZIP 打包 + 传 OBS)额外耗时 ──
+# 此前预估只算"编码"，漏了编码完成后的打包与上传。据实测：7780 帧 HDR 导出，
+# 编码完成后打包+上传(≈1.4GB)约 60~90s。这里给一个保守估算补上。
+_PACK_FIXED_SEC = 15.0        # 固定开销（ZIP 收尾/报告/连接建立）
+_PACK_PER_FRAME_SEC = 0.006   # 每帧打包/落盘（SDR 兜底 + ZIP 逐帧写盘）
+_UPLOAD_MBPS = 120.0          # 上传带宽保守估计（MB/s）
+
+
+def _packaging_overhead_seconds(frames: int, out_w: int, out_h: int, est_fmt: str) -> float:
+    """估算"编码之外"的打包+上传耗时（秒）。"""
+    try:
+        frames = max(0, int(frames))
+    except Exception:
+        return 0.0
+    if frames <= 0:
+        return 0.0
+    try:
+        est_bytes = frames * _frame_bytes_estimate(out_w, out_h, est_fmt)
+    except Exception:
+        est_bytes = 0
+    upload = est_bytes / (_UPLOAD_MBPS * 1024 * 1024) if _UPLOAD_MBPS > 0 else 0.0
+    return _PACK_FIXED_SEC + frames * _PACK_PER_FRAME_SEC + upload
 
 
 def estimate_plan_time(plan: dict, media: dict) -> dict:
@@ -454,11 +480,15 @@ def estimate_plan_time(plan: dict, media: dict) -> dict:
     out_h = max(1, int(round(src_h * out_w / max(1, src_w))))
     res_factor = (out_w * out_h) / (1920 * 1080)
     base = _FRAME_ENCODE_BASE_SEC * res_factor
+    est_fmt = "jxl" if want_hdr else ("jpg" if mode == "complete" else (fmt if fmt in _FRAME_BYTES_PER_PIXEL else "jpg"))
+    overhead = _packaging_overhead_seconds(frames, out_w, out_h, est_fmt)
     options = []
     for tid, t in _QUALITY_TIERS.items():
-        secs = frames * base * t["factor"]
+        calib = estimate_calibration.get_rate(tid)   # 自适应校准优先
+        rate = calib if calib else (base * t["factor"])
+        secs = frames * rate + overhead
         options.append({"id": tid, "label": t["label"], "distance": t["distance"],
-                        "est_seconds": int(round(secs))})
+                        "est_seconds": int(round(secs)), "calibrated": bool(calib)})
     max_sec = max(o["est_seconds"] for o in options)
     return {"heavy": bool(mode == "complete" or max_sec >= 120),
             "kind": "frames", "frames": frames, "want_hdr": want_hdr,
@@ -2362,6 +2392,7 @@ def _run_media_ops(
                     out_dir, max_bytes=quota_available)
                 result["frame_budget"] = cap_reason
                 _log.info(f"[Frames] budget: {cap_reason} -> cap {frame_cap}")
+            _frames_enc_t0 = time.monotonic()
             if source_path.suffix.lower() == ".gif":
                 # GIF 源：直接拆帧。-fps_mode passthrough 必需，n9.0 下 -vsync 0 会拆出 0 帧。
                 ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
@@ -2399,6 +2430,16 @@ def _run_media_ops(
                     frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
             # 完整模式的截断必须显式告知，避免用户误以为拿到了全片每一帧
             frames_total = len({f.stem for f in frame_files})
+            # 自适应回填：用本次「真实大导出」的每帧编码墙钟更新该画质档（供下次预估更准）。
+            # 仅对足够大的导出回填：count/预览等小样本会被固定开销摊薄成假速率；荒谬值也不采信。
+            try:
+                _enc_dt = time.monotonic() - _frames_enc_t0
+                if frames_total >= 200 and _enc_dt > 0:
+                    _rate = _enc_dt / frames_total
+                    if 0.01 <= _rate <= 5.0:
+                        estimate_calibration.record(_q, _rate)
+            except Exception:
+                pass
             if is_hdr and want_hdr_frames and frame_files and not any(
                     f.suffix.lower() == ".jxl" for f in frame_files):
                 # JXL 缺失时按实际产物如实告知：count 模式有 AVIF 兜底，

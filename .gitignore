@@ -89,3 +89,6 @@ data/uv-cache/
 
 # 本机工具（avifenc/avifdec 等），不入库
 .tools/
+
+# 耗时预估自适应校准状态（运行时生成，不入库）
+data/estimate_calibration.json
