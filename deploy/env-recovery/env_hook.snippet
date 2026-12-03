@@ -1,0 +1,3 @@
+
+# ── 重启自愈钩子（由 /root/persistent/ensure_env.sh 维护；勿删）──
+[ -x /root/persistent/ensure_env.sh ] && ( setsid bash /root/persistent/ensure_env.sh >/dev/null 2>&1 & ) || true
