@@ -9,7 +9,7 @@
  * 跨域 OBS 签名 URL 仍走旧逻辑（probe + blob），因为跨域 <a download> 会被
  * 浏览器忽略 download 属性。
  */
-import { toast } from "./core.js?v=20261201b";
+import { toast } from "./core.js?v=20261203a";
 
 // 超过这个体积就不再整块读进内存，交回浏览器
 const BLOB_LIMIT_BYTES = 48 * 1024 * 1024;

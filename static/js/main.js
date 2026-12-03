@@ -5,23 +5,44 @@ import {
   formatSize,
   reduceMotion,
   scrollSettled,
+  setupFontSize,
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261201b";
-import { bindAccessTrigger } from "./access.js?v=20261201b";
-import { fetchJson } from "./api.js?v=20261201b";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261201b";
-import { setupVideoPlayers } from "./player.js?v=20261201b";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261201b";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261201b";
-import { installTicketDownloads } from "./download.js?v=20261201b";
+} from "./core.js?v=20261203a";
+import { bindAccessTrigger } from "./access.js?v=20261203a";
+import { fetchJson } from "./api.js?v=20261203a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261203a";
+import { setupVideoPlayers } from "./player.js?v=20261203a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261203a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261203a";
+import { installTicketDownloads } from "./download.js?v=20261203a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
   dom.runButton.disabled = loading;
   dom.runButton.classList.toggle("is-loading", loading);
   dom.runLabel.textContent = loading ? "Agent 正在编排…" : state.job ? "重新生成计划" : "生成执行计划";
+}
+
+// 表单错误：toast 一闪而过且屏幕朗读不一定捕获，这里同步到 aria-invalid + role="alert" 的文本节点，
+// 让读屏用户也能获知具体原因；用户开始输入即清除。
+function showPromptError(message) {
+  dom.prompt.setAttribute("aria-invalid", "true");
+  const box = document.getElementById("promptError");
+  if (box) {
+    box.textContent = message;
+    box.hidden = false;
+  }
+}
+
+function clearPromptError() {
+  dom.prompt.removeAttribute("aria-invalid");
+  const box = document.getElementById("promptError");
+  if (box) {
+    box.hidden = true;
+    box.textContent = "";
+  }
 }
 
 /** 获取当前 access token，没有则弹窗让用户输入 */
@@ -95,6 +116,7 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
 function bindEvents() {
   dom.prompt.addEventListener("input", () => {
     dom.promptCount.textContent = String(dom.prompt.value.length);
+    clearPromptError();
   });
 
   document.querySelectorAll(".starter").forEach((button) => {
@@ -949,10 +971,13 @@ async function handleSubmit(event) {
   }
   const prompt = dom.prompt.value.trim();
   if (prompt.length < 2) {
-    toast("先写一句具体需求，例如：压到 50MB，右下角加水印，截 3 帧。");
+    const message = "先写一句具体需求，例如：压到 50MB，右下角加水印，截 3 帧。";
+    showPromptError(message);
+    toast(message);
     dom.prompt.focus();
     return;
   }
+  clearPromptError();
 
   // 选了文件但还没有 upload_id：区分"上传中"与"上传失败"，避免拿示例素材偷偷代替
   if (state.file && !state.uploadId) {
@@ -1109,6 +1134,7 @@ function bindUnloadGuard() {
 bindEvents();
 bindUnloadGuard();
 setupTheme();
+setupFontSize();
 setupVideoPlayers();
 installTicketDownloads();
 

@@ -8,11 +8,12 @@
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
   <!-- 同步引入（不要加 defer/module）：首帧绘制前确定主题，避免非默认主题刷新时闪一帧深色 -->
-  <script src="/static/theme.js?v=20261201b"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261201b">
-  <script type="module" src="/static/app.js?v=20261201b"></script>
+  <script src="/static/theme.js?v=20261203a"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261203a">
+  <script type="module" src="/static/app.js?v=20261203a"></script>
 </head>
 <body>
+  <a class="skip-link" href="#workspace">跳到主要内容</a>
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
   <div class="page-noise" aria-hidden="true"></div>
@@ -35,6 +36,12 @@
         <button class="theme-swatch is-active" type="button" data-theme-choice="lime" aria-label="酸性青柠" aria-pressed="true" title="酸性青柠"></button>
         <button class="theme-swatch" type="button" data-theme-choice="porcelain" aria-label="云雾瓷白" aria-pressed="false" title="云雾瓷白"></button>
         <button class="theme-swatch" type="button" data-theme-choice="teal" aria-label="深海青" aria-pressed="false" title="深海青"></button>
+      </div>
+      <div class="fontsize-switcher" role="group" aria-label="字体大小">
+        <button class="fontsize-choice is-active" type="button" data-fontsize-choice="normal" aria-pressed="true" aria-label="标准字号" title="标准字号">A</button>
+        <button class="fontsize-choice" type="button" data-fontsize-choice="large" aria-pressed="false" aria-label="大字号" title="大字号">A+</button>
+        <button class="fontsize-choice" type="button" data-fontsize-choice="xlarge" aria-pressed="false" aria-label="特大字号" title="特大字号">A++</button>
+        <button class="fontsize-choice" type="button" data-fontsize-choice="huge" aria-pressed="false" aria-label="超大字号" title="超大字号">A+++</button>
       </div>
       <a href="#workspace">工作台</a>
       <a href="#how-it-works">工作方式</a>
@@ -101,12 +108,13 @@
           <div class="prompt-shell">
             <textarea id="promptInput" name="prompt" maxlength="1200" rows="5"
               placeholder="例如：压到 50MB 发微信，右下角加 靠谱工坊 水印，再截 3 帧封面。截帧可说：每 2 帧截一张 / 每 5 秒截一张 / 完整逐帧截图。"
-              aria-describedby="promptHint"></textarea>
+              aria-describedby="promptHint promptError"></textarea>
             <div class="prompt-meta">
               <span>自然语言输入</span>
               <span><span id="promptCount">0</span> / 1200</span>
             </div>
           </div>
+          <p class="field-error" id="promptError" role="alert" hidden></p>
 
           <div class="starter-row" aria-label="示例需求">
             <button class="starter" type="button" data-prompt="压到 50MB 发微信，右下角加 靠谱工坊 水印，截 3 帧封面">微信 50 MB</button>

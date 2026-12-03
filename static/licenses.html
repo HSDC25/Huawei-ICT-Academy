@@ -8,12 +8,13 @@
   <meta name="theme-color" content="#0b0d0a">
   <title>开源许可 · 靠谱的不靠谱工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261104f" type="image/svg+xml">
-  <script src="/static/theme.js?v=20261201b"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261201b">
-  <link rel="stylesheet" href="/static/legal.css?v=20261201b">
-  <script src="/static/js/theme-switch.js?v=20261201b" type="module"></script>
+  <script src="/static/theme.js?v=20261203a"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261203a">
+  <link rel="stylesheet" href="/static/legal.css?v=20261203a">
+  <script src="/static/js/theme-switch.js?v=20261203a" type="module"></script>
 </head>
 <body class="legal-page">
+  <a class="skip-link" href="#legal-main">跳到主要内容</a>
   <header class="legal-nav">
     <a class="legal-brand" href="/" aria-label="返回靠谱的不靠谱工坊首页">
       <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261104a" alt=""></span>
@@ -32,10 +33,15 @@
       <button class="theme-swatch" type="button" data-theme-choice="lime" aria-label="荧光绿主题" title="荧光绿"></button>
       <button class="theme-swatch" type="button" data-theme-choice="porcelain" aria-label="云白主题" title="云白"></button>
       <button class="theme-swatch" type="button" data-theme-choice="teal" aria-label="青瓷主题" title="青瓷"></button>
+    <span class="fontsize-switcher" role="group" aria-label="字体大小">
+      <button class="fontsize-choice is-active" type="button" data-fontsize-choice="normal" aria-pressed="true" aria-label="标准字号" title="标准字号">A</button>
+      <button class="fontsize-choice" type="button" data-fontsize-choice="large" aria-pressed="false" aria-label="大字号" title="大字号">A+</button>
+      <button class="fontsize-choice" type="button" data-fontsize-choice="xlarge" aria-pressed="false" aria-label="特大字号" title="特大字号">A++</button>
+      <button class="fontsize-choice" type="button" data-fontsize-choice="huge" aria-pressed="false" aria-label="超大字号" title="超大字号">A+++</button>
     </span>
   </header>
 
-  <main class="legal-shell">
+  <main class="legal-shell" id="legal-main">
     <header class="legal-header">
       <p class="legal-kicker">Open Source Notices / 开源许可声明</p>
       <h1>本站站在<br><em>开源的肩膀上。</em></h1>

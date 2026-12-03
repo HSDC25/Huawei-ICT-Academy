@@ -1,13 +1,18 @@
-/* 主题唯一权威实现：同步加载，必须在首帧绘制前跑完（防 FOUC）。
+/* UI 偏好唯一权威实现：同步加载，必须在首帧绘制前跑完（防 FOUC）。
  *
  * 使用方式：六个页面都在 <head> 内、<meta name="theme-color"> 之后、样式表之前
  * 以【阻塞同步】方式引入（不要加 defer / async / type="module"）：
  *   <script src="/static/theme.js?v=YYYYMMDDx"></script>
  *
+ * 管理两类偏好：
+ *   1. 配色主题（dataset.theme / meta theme-color / 色板 aria-pressed）
+ *   2. 字体档位（dataset.fontsize / 字号按钮 aria-pressed；CSS 侧由 --fs-scale 消费）
+ *
  * 职责单一来源：
  *   - localStorage 键名与旧键迁移（yanlink-theme → bukaopu-theme）
  *   - 历史主题名映射（forest/huawei/amber → lime，ocean → teal）
  *   - dataset.theme / meta theme-color / 色板 aria-pressed 的写入
+ *   - dataset.fontsize 的写入（四档：normal / large / xlarge / huge）
  *   - 跨标签页 storage 跟随
  * core.js（主页）与 theme-switch.js（法务页）只保留各自入口，不再各写一份映射表。
  */
@@ -17,6 +22,20 @@
   var THEMES = ["lime", "porcelain", "teal"];
   var LEGACY_NAMES = { forest: "lime", huawei: "lime", amber: "lime", ocean: "teal" };
   var COLORS = { lime: "#0b0d0a", porcelain: "#f4f1ea", teal: "#071417" };
+
+  // 字号档位：倍率由 CSS 的 --fs-scale 定义，这里只负责选中态与持久化。
+  var FS_KEY = "bukaopu-fontsize";
+  var FS_LEVELS = ["normal", "large", "xlarge", "huge"];
+  // 兼容可能的旧称/英文别名，统一收敛到四档
+  var FS_ALIASES = {
+    standard: "normal",
+    default: "normal",
+    base: "normal",
+    big: "large",
+    xl: "xlarge",
+    xxl: "huge",
+    largest: "huge",
+  };
 
   function normalize(value) {
     if (value && LEGACY_NAMES[value]) value = LEGACY_NAMES[value];
@@ -67,6 +86,36 @@
     store(selected);
   }
 
+  function normalizeFs(value) {
+    if (value && FS_ALIASES[value]) value = FS_ALIASES[value];
+    return FS_LEVELS.indexOf(value) !== -1 ? value : "normal";
+  }
+
+  function readFs() {
+    try {
+      return normalizeFs(window.localStorage.getItem(FS_KEY));
+    } catch (_) {
+      return "normal";
+    }
+  }
+
+  function applyFs(level, persist) {
+    var selected = normalizeFs(level);
+    document.documentElement.dataset.fontsize = selected;
+    // 与色板一致：<head> 执行时按钮尚未解析，此处为空集属预期
+    document.querySelectorAll("[data-fontsize-choice]").forEach(function (button) {
+      var active = button.dataset.fontsizeChoice === selected;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    if (persist === false) return;
+    try {
+      window.localStorage.setItem(FS_KEY, selected);
+    } catch (_) {
+      /* 忽略存储异常 */
+    }
+  }
+
   window.BukaopuTheme = {
     KEY: KEY,
     LEGACY_KEY: LEGACY_KEY,
@@ -75,15 +124,24 @@
     normalize: normalize,
     read: read,
     apply: apply,
+    FS_KEY: FS_KEY,
+    FS_LEVELS: FS_LEVELS,
+    normalizeFs: normalizeFs,
+    readFs: readFs,
+    applyFs: applyFs,
   };
 
   // 首帧前应用一次，不重复写存储（read 内部已完成必要迁移）
   apply(read(), false);
+  applyFs(readFs(), false);
 
-  // 同源其它标签页切换主题时实时跟随（主页与协议页共用）
+  // 同源其它标签页切换主题/字号时实时跟随（主页与协议页共用）
   window.addEventListener("storage", function (event) {
     if ((event.key === KEY || event.key === LEGACY_KEY) && event.newValue) {
       apply(event.newValue, false);
+    }
+    if (event.key === FS_KEY && event.newValue) {
+      applyFs(event.newValue, false);
     }
   });
 })();

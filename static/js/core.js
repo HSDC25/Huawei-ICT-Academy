@@ -76,6 +76,25 @@ export function setupTheme() {
   });
 }
 
+// 字号档位：权威实现在 theme.js（含持久化与跨标签跟随），这里只做事件绑定。
+// 四档 normal / large / xlarge / huge 由 CSS 的 --fs-scale 消费。
+export const FONT_SIZE_KEY = "bukaopu-fontsize";
+
+export function applyFontSize(level, persist = true) {
+  if (window.BukaopuTheme && typeof window.BukaopuTheme.applyFs === "function") {
+    window.BukaopuTheme.applyFs(level, persist);
+    return;
+  }
+  // 兜底：theme.js 未加载时至少同步 dataset，CSS 仍能生效（不持久化）
+  document.documentElement.dataset.fontsize = level || "normal";
+}
+
+export function setupFontSize() {
+  document.querySelectorAll("[data-fontsize-choice]").forEach((button) => {
+    button.addEventListener("click", () => applyFontSize(button.dataset.fontsizeChoice));
+  });
+}
+
 export const dom = {
   form: $("#promptForm"),
   prompt: $("#promptInput"),
