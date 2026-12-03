@@ -1,6 +1,6 @@
 # HarmonyOS NEXT 设计规范规则化审计报告
 
-> 文档版本：**v2（复审增补）**　|　生成日期：2026-12-01　|　审计对象：`static/` Web 前端 + 五份协议/许可页
+> 文档版本：**v4（适老化与无障碍增量）**　|　生成日期：2026-12-01（v4 增补于 2026-12-03）　|　审计对象：`static/` Web 前端 + 五份协议/许可页
 > 基准提交：`d34859b`（与 v1 相同，工作树干净；本版为**只读复审**，未改动任何代码）
 > 参照来源：
 > - v1：用户提供的 HarmonyOS NEXT 官方设计规范原文 8 组（色彩 / 文本排版 / HarmonyOS Symbol / 圆角 / 间隔 / 界面用语 / 全球化 / 隐私）
@@ -11,6 +11,8 @@
 > **重要说明**：本项目是 **Web 前端**（原生 ES Modules，无 npm 构建），不是 HarmonyOS ArkTS 原生应用。规范仅作**参照系**用于对齐设计质量，不照抄、不强行引入 SymbolGlyph 等原生组件。凡原生专属条款（如 Symbol 组件、系统授权控件、`responseRegion` 热区接口）均标注"Web 适配边界"。
 >
 > **v3 更新（2026-12-01 当日）**：D-01~D-07 已完成整改并通过全量验证（pytest 423 passed / 6 skipped、ruff 全过、`uv sync --frozen` 通过），品牌统一为 **BUKAOPU / bukaopu**，deploy 模板已统一到 `/home/ubuntu/bukaopu` + `ubuntu` 账号。D-07 已按鸿蒙体例整改（UI 文案半角括号 + 括号外空格；协议正文保留国标全角，理由见 2.7）。逐项回执见**第四部分**；其中 D-03 的原始判定有误判，已在 2.10 就地勘误；2.7 关于"协议页未检出全角括号"的记录亦有误，已就地勘误。
+>
+> **v4 更新（2026-12-03）**：针对 2.10 遗留的 R9.8「适老化未验证」落地整改——新增**四档字号切换**（1.0 / 1.15 / 1.3 / 1.5，对齐 HarmonyOS NEXT 档位并跨过工信部 1.2.3 的 18px 门槛）、**skip-link**、**表单错误就地提示**（`aria-invalid` + `role="alert"`）、**`prefers-contrast: more` 高对比模式**。实测中暴露并同批修掉 2 个适老化引入的布局回归（D-09 grid 撑破、D-10 文本截断）。全量测试 **436 passed / 6 skipped**，提交 `6de9a14` 已签名推送。详见**第五部分**。
 
 ---
 
@@ -323,6 +325,8 @@
   1. 窄屏折叠菜单 `<details class="mobile-nav">` 展开后，焦点是否进入面板、是否会被视觉隐藏但可聚焦的顶层导航重复命中；
   2. `.theme-swatch:hover, .theme-swatch:focus-visible { outline: none }` 用 `transform: scale(1.12)` 替代焦点框——**仅靠缩放不足以标识键盘焦点**，建议叠加 `outline` 或 `box-shadow`，否则键盘用户无法感知当前落在哪枚色板上。
 - ⚠️ **R9.8 适老化未验证**。`legal.css` 有窄屏重排与 `overflow-wrap: anywhere`，但 `styles.css` 大量 12px 固定字号 + `white-space: nowrap`（`.drop-copy strong`、`.file-details strong`、`.frame-meta strong`、`.proof-item span` 等），在 200% 缩放下依赖省略号截断而非换行，长文件名场景会丢信息。
+
+  > **v4 勘误**：本轮已补四档字号切换，`font-size` 全部改为 `calc(Npx * var(--fs-scale))`，并在 xlarge/huge 档放开 `nowrap` 限制。上述"12px 固定字号 + 截断丢信息"结论已失效，详见第五部分。
 - 说明：`reduceMotion` 变量已导出，但需确认**所有**持续动画（`shimmer`、`equalize`、`engine-scan`、`pulse`、`dots`、`spin`）都在 reduce 分支内关闭，而非仅部分。
 
 ### 2.11 R10 深浅色模式与主题切换 —— ⚠️ 部分符合（v2 新增）
@@ -519,6 +523,103 @@
 | 200% 缩放等效（390px 布局宽） | `scrollWidth === clientWidth === 390`，**无横向溢出**；窄屏折叠菜单 `.mobile-nav` 显示为 `block` | R9.8 |
 
 > 说明：200% 缩放用"视口宽度减半到 390px"等效模拟（浏览器缩放本质上就是把布局视口按比例缩小）；真实设备上的 200% 缩放因字体度量差异仍建议在目标浏览器复核一次。D-08 已从"待验证"转为"实测符合"。截图工具受沙箱写入限制未能留档，上述数据均为页面内 `getComputedStyle` / `localStorage` 直读。
+
+---
+
+## 第五部分：适老化与无障碍增量（v4，2026-12-03）
+
+### 5.1 决策依据
+
+本条源自 2.10 的 R9.8「适老化未验证」。查证两条硬性依据后确认这不是可选项：
+
+| 依据 | 具体要求 | 对本项目的含义 |
+|---|---|---|
+| HarmonyOS NEXT 字体档位规范 | 标准 / 大1档 `1.15`（字重不变）/ 大2档 `1.3`（字重 `1.1`）/ 大3档 `1.45`（字重 `1.1`）；且 1.75 倍及以上不得出现布局错乱与文本截断 | 四档倍率直接照搬，只把大3档的 `1.45` 上调到 `1.5`，让 12px 正文正好跨过 18px 门槛（见下行） |
+| 工信部《互联网网站适老化通用设计规范》1.2.3 | 移动网页**至少提供一种** 18dp/pt 及以上的大字体 | 超大档下 12px × 1.5 = **18px**，恰好达标，因此 `1.5` 而非 `1.45` |
+
+同时对照 HarmonyOS 触摸热区要求（≥48vp×48vp 推荐、≥40vp×40vp 必须）与 WCAG 对比度基线（正文 4.5:1、大字号 3:1、图形元素 3:1）复核了新增控件。
+
+### 5.2 实施内容
+
+**一、四档字号（R9.8 主项）**
+
+| 档位 | `--fs-scale` | 12px 正文实际 | 对应鸿蒙档位 |
+|---|---|---|---|
+| `normal` | 1.0 | 12px | 标准 |
+| `large` | 1.15 | 13.8px | 大1档 |
+| `xlarge` | 1.3 | 15.6px | 大2档 |
+| `huge` | 1.5 | **18px** | 大3档（略上调） |
+
+关键实现取舍：
+
+- **倍率用 CSS 变量而非 `html { font-size }`**。`styles.css` 全站是 `px` 硬编码（130 处），改 `rem` 需逐一折算且易引入偏差；改 `calc(Npx * var(--fs-scale))` 只动数值不动语义，回滚也只是把 `--fs-scale` 固定为 1。
+- **权威实现仍放在 `theme.js`**，不新建第二套机制。`theme.js` 本就是 UI 偏好的唯一来源（同步加载、首帧前执行、防 FOUC），字号与配色共用同一套 `localStorage` 读写、别名归一、跨标签 `storage` 跟随逻辑。`core.js`（主页）与 `theme-switch.js`（法务页）只保留事件绑定，与既有分工一致。
+- **别名归一**：`standard/default/base → normal`、`big → large`、`xl → xlarge`、`xxl/largest → huge`，防止历史值或手改存储导致档位失效。
+- **不做自动跟随系统字号**。Web 侧无对应可靠信号（`prefers-*` 无字号项），强行读取会被浏览器指纹策略干扰，明确不做。
+
+**二、跳转链接（skip-link）**
+
+六个页面在 `<body>` 首个子元素处加 `<a class="skip-link" href="#…">跳到主要内容</a>`，默认 `transform: translateY(-180%)` 移出视口，`:focus-visible` 时回到 `translateY(0)`。法务页原先 `<main>` 无 `id`，一并补 `id="legal-main"`。对应 WCAG 2.4.1 Bypass Blocks。
+
+**三、表单错误的就地提示（R9.4/R9.5 补强）**
+
+提示词为空时原先只有 `toast()`，屏幕朗读用户与非视觉用户拿不到字段级关联。改为：
+
+- 输入框加 `aria-invalid="true"`、`aria-describedby` 追加 `promptError`；
+- 新增 `<p class="field-error" id="promptError" role="alert" hidden>`，`role="alert"` 保证插入即播报；
+- 用户重新输入时 `clearPromptError()` 复位，避免错误态粘住；
+- `toast` 保留，作为视觉冗余而非唯一通道。
+
+**四、高对比模式（`prefers-contrast: more`）**
+
+不改主题色板，只加深结构性弱色：三主题下 `--line`、`--line-strong`、`--control-line` 提升透明度，`--muted`、`--muted-strong` 提亮（深色主题）或压深（浅色主题）。这样既满足"跟随系统偏好"，又不破坏既有的三套配色身份。
+
+### 5.3 实测数据（Playwright + 系统 Edge，`127.0.0.1:8011`）
+
+四档 × 三主题 × 主页/协议页，逐档读取 `--fs-scale` 与计算后字号：
+
+| 档位 | `--fs-scale` | 样本字号 | 横向溢出 | 截断元素 |
+|---|---|---|---|---|
+| `normal` | 1 | 12px | 无 | 0 |
+| `large` | 1.15 | 13.8px | 无 | 0 |
+| `xlarge` | 1.3 | 15.6px | 无 | 0 |
+| `huge` | 1.5 | 18px | 无 | 2（均为有意的省略号） |
+
+其余验证：
+
+- **持久化**：切到 `huge` 后刷新，`dataset.fontsize=huge`、`localStorage` 保留、主题未被重置（`theme=teal`）；
+- **`aria-pressed`**：四枚按钮仅当前档为 `true`，其余 `false`，与 `is-active` 类同步；
+- **协议页**：`huge` 档 `scrollWidth === clientWidth === 1280`，截断元素 0；
+- **窄屏**：390px + `huge`，`scrollWidth === clientWidth === 390`，无横向溢出；
+- **skip-link**：Tab 首站即获得焦点，`transform: matrix(1,0,0,1,0,0)`、`top: 10`、`outline: 2px solid rgb(242,241,233)`，180ms 过渡结束后稳定显示；
+- **高对比**：`prefers-contrast: more` 下读到 `--line: rgba(237,245,241,0.42)`、`--line-strong: rgba(237,245,241,0.62)`、`--muted: #c3d7cf`，覆盖生效。
+
+### 5.4 实测暴露并修复的两个布局缺陷
+
+| 编号 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| D-09 | `.flow-grid` 在 390px 下撑破容器：`normal` 档两列合计 447px > 容器 344px，`huge` 档恶化到 629px | grid 的 `1fr` 隐含 `min-width: auto`，长单词不收缩，超出部分被 `overflow: hidden` 直接裁掉 | `.flow-grid > * { min-width: 0; }`。修复后两档均为 `171.5px 171.5px`、`scrollWidth === clientWidth === 344`；桌面端仍为 4 列 `300.75px` |
+| D-10 | `.flow-card code` 与 `.drop-copy strong` 在 xlarge/huge 档被省略号截断（1280px 下 `clipped` 从 2 增至 4，390px 下最多 7） | 这两类元素有 `white-space: nowrap` + `text-overflow: ellipsis`，字号放大后溢出加剧 | 仅在 xlarge/huge 档放开为 `white-space: normal; overflow-wrap: anywhere; text-overflow: clip`。修复后 1280px 回到 2、390px 降到 2（余下为 `.composer` 装饰性溢出与 `.engineModel` 有意的省略号） |
+
+这两个缺陷在 `normal` 档不显形，属于"适老化功能本身引入的回归"，因此必须随功能同批修掉，不能留到后续。
+
+### 5.5 本轮未做与原因
+
+| 项 | 原因 |
+|---|---|
+| 字重随档位加粗（鸿蒙大2/大3档要求字重 `1.1`） | Web 侧无跨平台的等比例字重控制；`font-weight` 是离散值，1.1 倍无对应档。若强行用 `600`/`700` 替代，会在细体字体上跳变过大。已用字号倍率单独达标，字重维持不变 |
+| 跟随系统字号自动缩放 | 无可靠 Web 信号源，见 5.2 |
+| 深色模式反向跟随（`prefers-color-scheme`） | 延续 4.5 既有取舍：本项目主题是品牌身份而非明暗偏好，不做自动跟随 |
+| 全站 `px` → `rem` 重构 | 收益与本轮目标无关，且会放大回归面。`--fs-scale` 方案已达成同等效果 |
+| i18n / RTL | 延续既有取舍，不做 |
+
+### 5.6 门禁与回归
+
+- 静态资源版本号全站递增为 **`20261203a`**（6 个 HTML + `app.js` 入口 + 9 个模块间 import），`tests/test_static_modules.py` 通过；
+- 全量测试：**436 passed / 6 skipped**（合计 442，与整改前基线一致，无新增失败）；
+- 提交 `6de9a14`，SSH 签名校验 `G`，已推送并与 `origin/main` 一致。
+
+> **边界声明**：本轮只改前端静态资源与审计文档，未触及后端、OBS、部署配置。`deploy/Caddyfile.129` 缺 `@anticrawl` UA 黑名单一项，经确认本轮不同步。
 
 ---
 
