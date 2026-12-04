@@ -2120,6 +2120,9 @@ main {
 
 .source-facts {
   display: grid;
+  /* 必须显式 minmax(0,1fr)：不声明列时隐式单列是 auto，等于 min-content，
+     长文件名会把这一列撑到超出面板（2026-12-06 移动端上传后右侧被裁的第二层根因）。 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
   margin-top: 11px;
 }
@@ -2130,6 +2133,7 @@ main {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  min-width: 0;
   padding: 7px 0;
   border-bottom: 1px solid rgba(242, 241, 233, 0.07);
 }
@@ -2148,6 +2152,9 @@ main {
 
 .source-facts strong,
 .report-list strong {
+  /* flex item 默认 min-width:auto，同样会拒绝收缩到内容以下；不加这个，
+     省略号永远不出现（内容直接顶破容器）。 */
+  min-width: 0;
   overflow: hidden;
   color: var(--paper-dim);
   font-size: calc(12px * var(--fs-scale, 1));
@@ -2162,6 +2169,12 @@ main {
   font-family: var(--font-mono);
   font-size: calc(16px * var(--fs-scale, 1));
   font-weight: 450;
+  /* 百分比数字在极大字号下会顶破 block-head（实测 2.4 倍起溢出），
+     允许收缩并省略，标签「INTENT CONFIDENCE」保持不缩。 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .confidence-block progress {
@@ -3463,7 +3476,10 @@ main {
   }
 
   .workspace-grid {
-    grid-template-columns: 1fr;
+    /* minmax(0,1fr) 而非 1fr：1fr 等于 minmax(auto,1fr)，auto 最小尺寸取内容的
+       min-content，长文件名 + nowrap 会把轨道撑破视口（ellipsis 是在轨道被撑开
+       之后才裁，来不及生效）。2026-12-06 移动端上传后右侧被裁即此因。 */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .inspector {
@@ -3496,7 +3512,10 @@ main {
   }
 
   .boundary-strip {
-    grid-template-columns: 1fr;
+    /* minmax(0,1fr) 而非 1fr：1fr 等于 minmax(auto,1fr)，auto 最小尺寸取内容的
+       min-content，长文件名 + nowrap 会把轨道撑破视口（ellipsis 是在轨道被撑开
+       之后才裁，来不及生效）。2026-12-06 移动端上传后右侧被裁即此因。 */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .boundary-note {
@@ -3661,7 +3680,10 @@ main {
   }
 
   .flow-grid {
-    grid-template-columns: 1fr;
+    /* minmax(0,1fr) 而非 1fr：1fr 等于 minmax(auto,1fr)，auto 最小尺寸取内容的
+       min-content，长文件名 + nowrap 会把轨道撑破视口（ellipsis 是在轨道被撑开
+       之后才裁，来不及生效）。2026-12-06 移动端上传后右侧被裁即此因。 */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .flow-card {
@@ -3891,7 +3913,10 @@ main {
 
 @media (max-width: 720px) {
   .transcode-panel {
-    grid-template-columns: 1fr;
+    /* minmax(0,1fr) 而非 1fr：1fr 等于 minmax(auto,1fr)，auto 最小尺寸取内容的
+       min-content，长文件名 + nowrap 会把轨道撑破视口（ellipsis 是在轨道被撑开
+       之后才裁，来不及生效）。2026-12-06 移动端上传后右侧被裁即此因。 */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .transcode-actions {

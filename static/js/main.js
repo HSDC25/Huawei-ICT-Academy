@@ -9,15 +9,15 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261206a";
-import { bindAccessTrigger } from "./access.js?v=20261206a";
-import { fetchJson } from "./api.js?v=20261206a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261206a";
-import { setupVideoPlayers } from "./player.js?v=20261206a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261206a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261206a";
-import { installTicketDownloads } from "./download.js?v=20261206a";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261206a";
+} from "./core.js?v=20261206b";
+import { bindAccessTrigger } from "./access.js?v=20261206b";
+import { fetchJson } from "./api.js?v=20261206b";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261206b";
+import { setupVideoPlayers } from "./player.js?v=20261206b";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261206b";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261206b";
+import { installTicketDownloads } from "./download.js?v=20261206b";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261206b";
 
 function setButtonLoading(loading) {
   state.busy = loading;
