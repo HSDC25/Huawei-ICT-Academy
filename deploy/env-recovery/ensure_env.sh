@@ -39,19 +39,19 @@ if [ -d "$PROJ" ]; then
   if ! (ss -tlnp 2>/dev/null || true) | grep -q ':8000'; then
     ( cd "$PROJ" && set -a && . ./.env && set +a && export APP_STATIC_DIR="$PROJ/static" && \
       setsid nohup .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 \
-        >/tmp/fastapi.log 2>&1 </dev/null & )
+        >/tmp/fastapi.log 2>&1 </dev/null 9>&- 8>&- & )
     log "已启动 app(8000)"
   fi
   if ! (ss -tlnp 2>/dev/null || true) | grep -q ':8080'; then
     { echo '{'; echo '	admin off'; echo '}'; cat "$PROJ/Caddyfile"; } > /tmp/Caddyfile.deploy 2>/dev/null
     ( cd "$PROJ" && set -a && . ./.env && set +a && export APP_PORT=8000 APP_STATIC_DIR="$PROJ/static" && \
       setsid nohup caddy run --config /tmp/Caddyfile.deploy --adapter caddyfile \
-        >/tmp/caddy.log 2>&1 </dev/null & )
+        >/tmp/caddy.log 2>&1 </dev/null 9>&- 8>&- & )
     log "已启动 caddy(8080)"
   fi
   if ! ps -eo args | grep -q "[d]evbridge host tufztzkq"; then
     setsid bash -c 'echo $$ > /root/runtime/tunnel.pid; exec /root/runtime/devbridge/devbridge host tufztzkq' \
-      </dev/null >/tmp/devbridge_tuf.log 2>&1 &
+      </dev/null >/tmp/devbridge_tuf.log 2>&1 9>&- 8>&- &
     log "已启动隧道 tufztzkq"
   fi
 fi
@@ -60,6 +60,12 @@ fi
 ES=/root/runtime/codearts/env-setup.sh
 if [ -f "$ES" ] && ! grep -q "ensure_env.sh" "$ES" 2>/dev/null; then
   cat /root/persistent/env_hook.snippet >> "$ES" && log "已重新补挂 ensure_env 钩子到 env-setup.sh"
+fi
+
+# 6) 看护进程自启（watchdog：发现工具链/服务掉线自动 ensure_env）
+if ! pgrep -f "[w]atchdog\.sh" >/dev/null 2>&1; then
+  setsid nohup bash /root/persistent/watchdog.sh >/dev/null 2>&1 </dev/null 9>&- 8>&- &
+  log "已启动 watchdog"
 fi
 
 log "ensure_env 完成"
