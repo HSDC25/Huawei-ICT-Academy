@@ -273,15 +273,40 @@ summary:focus-visible {
 .topbar {
   position: relative;
   z-index: 20;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  /* 原为 grid 1fr auto 1fr：两列均分空间，topnav 在 1280px 的 normal 档就被压到换行
+     （实测"工作台/工作方式/不靠谱队"全折两行、"配色"竖排），xlarge/huge 退化成逐字竖排。
+     改成 grid auto auto auto 后 901–1200px 又反过来把 brand 压到换行——auto 列的
+     min-content 在 CJK 下会退化成单字宽度。
+     最终方案：flex + wrap + 三项都不压缩（flex:0 0 auto）。空间够就一行两端对齐，
+     不够就整项换到第二行，而不是压缩文字。对应鸿蒙"将 X 轴扩展至 Y 轴"的建议。 */
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
+  justify-content: space-between;
+  gap: 12px 24px;
   width: min(100%, 1540px);
   margin: 0 auto;
   padding: 24px 36px 20px;
   border-bottom: 1px solid var(--line);
 }
+
+/* 三项都不参与压缩：压缩只会让 CJK 文字逐字竖排，换行才是正确降级。 */
+.topbar > .brand,
+.topbar > .system-state,
+.topbar > .topnav {
+  flex: 0 0 auto;
+}
+
+/* 导航项一律不换行：CJK 字符间可断行，一旦被压缩就会退化成逐字竖排。 */
+.topnav > a,
+.topnav > .team-chip,
+.theme-label {
+  white-space: nowrap;
+}
+
+/* 注：.brand / .system-state / .topnav 上的 justify-self 是 grid 专属属性，
+   topbar 改 flex 后已失效（保留仅为不扩大 diff）。三者位置现由 topbar 的
+   justify-content: space-between 决定：brand 靠左、topnav 靠右、state 居中。 */
 
 .brand {
   display: inline-flex;
@@ -373,6 +398,9 @@ summary:focus-visible {
   font-size: calc(12px * var(--fs-scale, 1));
   letter-spacing: 0.05em;
   backdrop-filter: blur(12px);
+  /* 大字号档位下 pill 变窄会按 CJK 逐字断行，实测把"演示模式"拆成"演/示模式"。
+     keep-all 只在空格与标点处断，词内不拆。 */
+  word-break: keep-all;
 }
 
 .status-orb,
@@ -482,8 +510,12 @@ summary:focus-visible {
 .fontsize-choice {
   position: relative;
   min-width: 30px;
-  height: 20px;
-  padding: 0 6px;
+  /* 不能写死 height：字号放大后文字会顶满上下边缘（实测 huge 档文字 19px / 盒高 20px）。
+     改用 min-height + 纵向 padding，让按钮随档位自然长高。
+     padding 取 3px：border-box 下 11px 字 + 6px padding + 2px border = 19px < 20px，
+     normal 档仍精确保持 20px 不回归；huge 档 16.5+6+2 = 24.5px，上下各留 4px。 */
+  min-height: 20px;
+  padding: 3px 6px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
@@ -759,7 +791,12 @@ main {
   max-width: 590px;
   margin: 38px 0 0;
   color: var(--paper-dim);
-  font-size: clamp(15px, 1.25vw, 18px);
+  /* 三个边界都要乘档位：只放大上限会让 huge 档副标题 16px < 正文 18px（层级倒挂）。 */
+  font-size: clamp(
+    calc(15px * var(--fs-scale, 1)),
+    calc(1.25vw * var(--fs-scale, 1)),
+    calc(18px * var(--fs-scale, 1))
+  );
   line-height: 1.85;
 }
 
@@ -3168,7 +3205,8 @@ main {
 
 @media (max-width: 900px) {
   .topbar {
-    grid-template-columns: 1fr auto;
+    /* 原本还有 grid-template-columns: 1fr auto；topbar 已改 flex，这里只需调内边距。
+       窄屏 brand 与 system-state 由 justify-content: space-between 自动分到两端。 */
     padding: 18px 22px;
   }
 
@@ -3688,7 +3726,8 @@ main {
   background: rgba(var(--acid-rgb), 0.03);
   color: var(--paper);
   font: inherit;
-  font-size: 0.85rem;
+  /* rem 基于 html 字号，而档位不改 html 字号，rem 不会随 --fs-scale 放大。 */
+  font-size: calc(13.6px * var(--fs-scale, 1));
   cursor: pointer;
   transition: border-color 0.18s, background 0.18s;
 }
@@ -3703,7 +3742,8 @@ main {
 }
 .wm-asset-status {
   flex: 1;
-  font-size: 0.78rem;
+  /* 同上：rem 不随档位放大，改 calc 像素值。 */
+  font-size: calc(12.5px * var(--fs-scale, 1));
   color: var(--muted, #9aa);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4042,5 +4082,23 @@ input::placeholder {
   color: var(--muted);
   font-size: calc(12px * var(--fs-scale, 1));
   line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* boot-guard.js 的脚本加载失败横幅（role="alert"）。
+   原本是 JS 内联 style（font:14px monospace），既不跟随字号档位、也拿不到主题变量。
+   配色刻意不跟主题：红底白字是错误语义，对比度约 5.9:1（满足 WCAG 正文 4.5:1）。 */
+.boot-guard-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 99999;
+  padding: 12px;
+  background: #c00;
+  color: #fff;
+  font-family: var(--font-mono, monospace);
+  font-size: calc(14px * var(--fs-scale, 1));
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }

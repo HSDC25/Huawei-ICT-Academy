@@ -6,11 +6,11 @@
   <meta name="description" content="靠谱的不靠谱工坊：用一句自然语言编排华为云 MPC 视频任务。不靠谱队参赛 Demo。">
   <meta name="theme-color" content="#0b0d0a">
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
-  <link rel="icon" href="/static/favicon.svg?v=20261113f" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon.svg?v=20261204a" type="image/svg+xml">
   <!-- 同步引入（不要加 defer/module）：首帧绘制前确定主题，避免非默认主题刷新时闪一帧深色 -->
-  <script src="/static/theme.js?v=20261203a"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261203a">
-  <script type="module" src="/static/app.js?v=20261203a"></script>
+  <script src="/static/theme.js?v=20261204a"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261204a">
+  <script type="module" src="/static/app.js?v=20261204a"></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到主要内容</a>
@@ -20,7 +20,7 @@
 
   <header class="topbar">
     <a class="brand" href="#" aria-label="靠谱的不靠谱工坊首页">
-      <span class="brand-mark" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261113a" alt=""></span>
+      <span class="brand-mark" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261204a" alt=""></span>
       <span class="brand-copy">
         <strong><span class="brand-full">靠谱的不靠谱工坊</span><span class="brand-short">靠谱工坊</span></strong>
         <small>RELIABLY UNRELIABLE / AGENTIC MEDIA</small>
@@ -158,17 +158,17 @@
               <strong id="dropTitle" aria-live="polite">拖入视频或图片，或点击选择</strong>
               <small id="dropHint" aria-live="polite">视频最大 2 GB · 图片 (PNG/JPG/WEBP) 最大 32 MB · 多选 2 张以上图片可直接合成 GIF</small>
             </span>
-            <span class="drop-action" aria-hidden="true"><img src="/static/icons/upload.svg?v=20261118f" class="hmos" alt=""></span>
+            <span class="drop-action" aria-hidden="true"><img src="/static/icons/upload.svg?v=20261204a" class="hmos" alt=""></span>
           </div>
 
           <div class="wm-asset" id="wmAsset">
             <input id="wmFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/avif" hidden>
             <button type="button" class="wm-asset-trigger" id="wmAssetTrigger" aria-label="上传图片水印素材">
-              <img src="/static/icons/image.svg?v=20261118f" class="hmos" alt="">
+              <img src="/static/icons/image.svg?v=20261204a" class="hmos" alt="">
               <span id="wmAssetLabel">图片水印素材 (可选)</span>
             </button>
             <span class="wm-asset-status" id="wmAssetStatus"></span>
-            <button type="button" class="wm-asset-clear is-hidden" id="wmAssetClear" aria-label="移除水印素材"><img src="/static/icons/close.svg?v=20261118f" class="hmos" alt=""></button>
+            <button type="button" class="wm-asset-clear is-hidden" id="wmAssetClear" aria-label="移除水印素材"><img src="/static/icons/close.svg?v=20261204a" class="hmos" alt=""></button>
           </div>
 
           <div class="file-card is-hidden" id="fileCard">
@@ -179,8 +179,8 @@
               <strong id="fileName">—</strong>
               <span id="fileMeta">—</span>
             </div>
-            <button type="button" class="file-retry is-hidden" id="fileRetry" aria-label="重新上传"><img src="/static/icons/refresh.svg?v=20261118f" class="hmos" alt="重试"></button>
-            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频"><img src="/static/icons/close.svg?v=20261118f" class="hmos" alt=""></button>
+            <button type="button" class="file-retry is-hidden" id="fileRetry" aria-label="重新上传"><img src="/static/icons/refresh.svg?v=20261204a" class="hmos" alt="重试"></button>
+            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频"><img src="/static/icons/close.svg?v=20261204a" class="hmos" alt=""></button>
           </div>
 
           <div class="frame-strip is-hidden" id="frameStrip" aria-live="polite">
@@ -213,7 +213,7 @@
               <small>UPLOAD → SERVER TRANSCODE</small>
               <strong id="runLabel">生成执行计划</strong>
             </span>
-            <span class="run-arrow" aria-hidden="true"><img src="/static/icons/arrow_right.svg?v=20261118f" class="hmos" alt=""></span>
+            <span class="run-arrow" aria-hidden="true"><img src="/static/icons/arrow_right.svg?v=20261204a" class="hmos" alt=""></span>
           </button>
           <p class="privacy-note" id="promptHint">视频上传至华为云 OBS；服务端 FFmpeg 处理后结果传回 OBS。API Key 只保存在服务端。</p>
           <div class="local-engine" id="localEngine" data-state="idle" aria-live="polite">
@@ -335,7 +335,7 @@
         <div class="result-actions">
           <span class="simulation-chip" id="simulationChip">服务端输出</span>
           <a class="download-button" id="downloadPlan" href="#" download>
-            <img src="/static/icons/download.svg?v=20261118f" class="hmos" alt=""> 下载计划清单
+            <img src="/static/icons/download.svg?v=20261204a" class="hmos" alt=""> 下载计划清单
           </a>
           <span class="artifact-links" id="artifactLinks"></span>
         </div>
@@ -352,7 +352,7 @@
             开始服务端转码
           </button>
           <a class="download-button is-hidden" id="downloadOutput" href="#" download>
-            <img src="/static/icons/download.svg?v=20261118f" class="hmos" alt=""> <span id="downloadOutputText">下载文件</span>
+            <img src="/static/icons/download.svg?v=20261204a" class="hmos" alt=""> <span id="downloadOutputText">下载文件</span>
           </a>
         </div>
         <div class="transcode-meter" id="transcodeProgress" role="progressbar" aria-label="服务端转码进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -404,7 +404,7 @@
         <aside class="report-card">
           <div class="report-top">
             <span class="report-number">REPORT / <span id="reportJobSuffix">000</span></span>
-            <span class="report-check" aria-hidden="true"><img src="/static/icons/check.svg?v=20261118f" class="hmos" alt=""></span>
+            <span class="report-check" aria-hidden="true"><img src="/static/icons/check.svg?v=20261204a" class="hmos" alt=""></span>
           </div>
           <h3 id="reportTitle">—</h3>
           <p id="reportSummary">—</p>
@@ -427,7 +427,7 @@
               <div class="shot-placeholder">FRAME 03</div>
             </div>
             <a class="download-button shot-download is-hidden" id="downloadFrames" href="#" download>
-              <img src="/static/icons/download.svg?v=20261118f" class="hmos" alt=""> 下载截帧 ZIP
+              <img src="/static/icons/download.svg?v=20261204a" class="hmos" alt=""> 下载截帧 ZIP
             </a>
             <p class="shot-note" id="shotNote">这些帧由服务端 FFmpeg 从转码产物截取，JPG 已存入 OBS。</p>
           </div>
@@ -500,7 +500,7 @@
 
   <footer class="site-footer">
     <div class="footer-brand">
-      <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261113a" alt=""></span>
+      <span class="brand-mark small" aria-hidden="true"><img class="brand-mark-icon" src="/static/icon-07.svg?v=20261204a" alt=""></span>
       <div>
         <strong>靠谱的不靠谱工坊</strong>
         <p>让媒体处理，回到一句话。</p>
@@ -525,7 +525,7 @@
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/js/boot-guard.js?v=20261118a" defer></script>
+  <script src="/static/js/boot-guard.js?v=20261204a" defer></script>
 
   <dialog id="accessDialog" class="access-dialog" aria-labelledby="accessDialogTitle" aria-describedby="accessDialogDesc">
     <form method="dialog" class="access-dialog-form">

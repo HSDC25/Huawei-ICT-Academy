@@ -58,16 +58,22 @@
       if (!saved) {
         var old = window.localStorage.getItem(LEGACY_KEY);
         if (old) {
-          saved = old;
           // 一次性迁移：写新键、删旧键，避免老访客的主题偏好丢失
-          store(normalize(old));
+          var migrated = normalize(old);
+          store(migrated);
           window.localStorage.removeItem(LEGACY_KEY);
+          return migrated;
         }
       }
+      var normalized = normalize(saved);
+      // 旧主题名（forest/huawei/amber/ocean）此前只做映射、不回写，存储会一直
+      // 残留旧值；日后若删掉 LEGACY_NAMES，这些访客会静默降级成默认主题。
+      // 这里补齐"一次性迁移"的语义：发生映射即落盘规范化后的值。
+      if (saved && normalized !== saved) store(normalized);
+      return normalized;
     } catch (_) {
-      saved = null;
+      return normalize(null);
     }
-    return normalize(saved);
   }
 
   function apply(theme, persist) {

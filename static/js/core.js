@@ -33,48 +33,23 @@ export const state = {
 export const $ = (selector) => document.querySelector(selector);
 export const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-// 主题键名与 legacy 迁移由 theme.js 统一负责（首页在 <head> 同步引入，首帧前完成）。
-// 这里只保留 applyTheme 的 persist 语义与色板事件绑定，不再重复维护旧主题名映射表。
-export const THEME_KEY = "bukaopu-theme";
-export const ACCESS_KEY = "bukaopu-access";
-export const THEMES = ["lime", "porcelain", "teal"];
-export const THEME_COLORS = {
-  lime: "#0b0d0a",
-  porcelain: "#f4f1ea",
-  teal: "#071417",
-};
-
-export function applyTheme(theme, persist = true) {
-  const selected = THEMES.includes(theme) ? theme : "lime";
-  document.documentElement.dataset.theme = selected;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", THEME_COLORS[selected]);
-  document.querySelectorAll("[data-theme-choice]").forEach((button) => {
-    const active = button.dataset.themeChoice === selected;
-    button.classList.toggle("is-active", active);
-    button.setAttribute("aria-pressed", String(active));
-  });
-  if (!persist) return;
-  try {
-    window.localStorage.setItem(THEME_KEY, selected);
-  } catch {
-    // Private mode or storage disabled: keep the in-page theme only.
-  }
-}
-
+// 主题：权威实现在 theme.js（首页在 <head> 内同步引入，首帧前完成读取 /
+// 旧键迁移 / 旧主题名映射 / dataset 与 meta theme-color 写入 / 色板 aria-pressed）。
+// 这里只做色板事件绑定，与下方 setupFontSize 同一分工：
+// 不保留任何主题清单、颜色映射表、localStorage 读写或 aria 同步逻辑，
+// 避免两套实现随时间分叉（2026-12-04 复核发现此处曾是完整第二套实现）。
 export function setupTheme() {
-  // theme.js 已在首帧前完成读取、旧主题名映射与旧键迁移，这里直接读新键即可
-  let saved = "lime";
-  try {
-    saved = window.localStorage.getItem(THEME_KEY) || "lime";
-  } catch {
-    saved = "lime";
-  }
-  applyTheme(saved, false);
+  const Theme = window.BukaopuTheme;
+  // theme.js 缺失时主题已在 <head> 阶段应用过，静默跳过即可（不静默降级为第二套逻辑）
+  if (!Theme) return;
+  // theme.js 在 <head> 执行时色板尚未解析，此处刷新一次选中态
+  Theme.apply(document.documentElement.dataset.theme || "lime", false);
   document.querySelectorAll("[data-theme-choice]").forEach((button) => {
-    button.addEventListener("click", () => applyTheme(button.dataset.themeChoice));
+    button.addEventListener("click", () => Theme.apply(button.dataset.themeChoice));
   });
 }
+
+export const ACCESS_KEY = "bukaopu-access";
 
 // 字号档位：权威实现在 theme.js（含持久化与跨标签跟随），这里只做事件绑定。
 // 四档 normal / large / xlarge / huge 由 CSS 的 --fs-scale 消费。
