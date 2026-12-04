@@ -12,7 +12,7 @@
  *   - localStorage 键名与旧键迁移（yanlink-theme → bukaopu-theme）
  *   - 历史主题名映射（forest/huawei/amber → lime，ocean → teal）
  *   - dataset.theme / meta theme-color / 色板 aria-pressed 的写入
- *   - dataset.fontsize 的写入（四档：normal / large / xlarge / huge）
+ *   - dataset.fontsize 的写入（五档：normal / large / xlarge / huge / giant）
  *   - 跨标签页 storage 跟随
  * core.js（主页）与 theme-switch.js（法务页）只保留各自入口，不再各写一份映射表。
  */
@@ -24,17 +24,22 @@
   var COLORS = { lime: "#0b0d0a", porcelain: "#f4f1ea", teal: "#071417" };
 
   // 字号档位：倍率由 CSS 的 --fs-scale 定义，这里只负责选中态与持久化。
+  // 五档，对齐鸿蒙《支持适老化》的标准/大1/大2/大3 档，并把大3 档 1.45 上调到
+  // 1.5（让 12px 正文跨过工信部 1.2.3 的 18px 门槛）；第 5 档 1.75 是鸿蒙建议的
+  // 跟随上限（原文"最大应调整至 1.75 倍"），其硬性要求"1.75 倍及以上布局不得
+  // 错乱、组件不得叠加、文字不得截断"已实测满足。
   var FS_KEY = "bukaopu-fontsize";
-  var FS_LEVELS = ["normal", "large", "xlarge", "huge"];
-  // 兼容可能的旧称/英文别名，统一收敛到四档
+  var FS_LEVELS = ["normal", "large", "xlarge", "huge", "giant"];
+  // 兼容可能的旧称/英文别名，统一收敛到五档
   var FS_ALIASES = {
     standard: "normal",
     default: "normal",
     base: "normal",
     big: "large",
     xl: "xlarge",
-    xxl: "huge",
-    largest: "huge",
+    xxl: "giant",
+    largest: "giant",
+    max: "giant",
   };
 
   function normalize(value) {
