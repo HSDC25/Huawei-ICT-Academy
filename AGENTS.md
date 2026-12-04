@@ -1,7 +1,7 @@
 # 项目记忆（AGENTS.md）
 
 > 本文件记录这个项目的环境事实与协作约定，供后续会话直接使用。
-> 最近更新：2026-12-06（E-03 触摸目标 + CODE-02 接线 + ruff 清零）。
+> 最近更新：2026-12-06（CODE-02 三层存活判定 + janitor + 门禁变异测试验证）。
 >
 > **入库说明（2026-12-06）**：本文件已从 `.gitignore` 移出并入库。仓库是 public 的，
 > 因此**环境事实表只保留协作所需的结构信息，不含可定位到具体机器的值**：
@@ -53,9 +53,22 @@
 - `README.md` / `TECHNICAL_REPORT.md` 已按 `main` @ `4570f5a` 重写：主链路是真实 FFmpeg + OBS，`/api/jobs` 才是模拟；旧「未接 OBS / DevBridge」口径已清除。
 - 本机 `.env` 只有 LLM + `DOWNLOAD_SECRET`，**缺 ACCESS_TOKEN 与 OBS 凭证**，跑不了真实上传/转码；补齐前不要误判为代码 bug。
 - 部署模板已统一（2026-12-01）：`deploy/` 只剩 `bukaopu.service`（`User=Group=ubuntu`）与 `Caddyfile.129`；`yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径统一为 bukaopu。**仅模板层修改，服务器现网未动**，启用前需在目标机验证并 reload。
-- 测试基线：470 条用例可收集，全量 **464 passed / 6 skipped**（2026-12-06）；少量用例因未入库的大文件样本跳过。
+- 测试基线：全量 **475 passed / 6 skipped**（2026-12-06）；少量用例因未入库的大文件样本跳过。
 - `uvx ruff@0.14.4 check .` 已**清零**（2026-12-06 修掉 `9c2a236` 引入的 2 个 S110：把两处 `except Exception: pass` 改为记 warning）。新增 `try`/`except` 时不要静默吞异常——预估长期偏保守这类问题查不出原因就是因为它。
-- 已知缺陷（**2026-12-06 已修复**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。现已在 `start_transcode` 的登记入口（`_idem_lock` 内）接线。**接线时发现并修掉一个更严重的问题**：原实现只按登记时间判过期，而 `store_ttl_seconds` 默认 3600s < `transcode_max_seconds` 默认 7200s，长任务会被**误删**——`_run_transcode_job` 里的 `_transcode_jobs.get(job_id)` 拿到 None，结果静默丢失。现只清终态（`succeeded` / `failed`），跳过 `queued` / `running`。`tests/test_transcode_job_sweep.py` 锁住这个行为。
+- 已知缺陷（**2026-12-06 已修复，经过三轮**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。三轮分别是——
+  1. **接线**：在 `start_transcode` 的登记入口（`_idem_lock` 内）调用。
+  2. **修误删**：原实现只按登记时间判过期，而 `store_ttl_seconds` 默认 3600s < `transcode_max_seconds` 默认 7200s，长任务会被误删（`_run_transcode_job` 里 `_transcode_jobs.get(job_id)` 拿到 None，结果静默丢失）。第二版改成"只清终态"。
+  3. **修泄漏**（用户指出："怎么判断任务到底是死了还是只是比较复杂在跑"）：第二版仍有漏洞——status 是任务自己写的，线程崩了（finally 里 `_settle_fingerprint` / `release` 抛异常、或被 daemon 连带终止）就不写终态，记录永远停在 `running`。等于把"误删在飞任务"换成了"永久泄漏"。
+- **最终方案：`_job_is_alive()` 三层存活信号**，任一成立即视为存活（宁可多留一条，不能删掉在跑的任务）：
+  1. **线程 `Thread.is_alive()`** —— 唯一独立于任务自述的硬信号；
+  2. **进度心跳 `_heartbeat` 新鲜** —— 抓"活着但卡死"（`proc.wait()` 卡住时线程仍 alive，但业务没前进）；
+  3. **未超硬墙钟上限**（`transcode_max_seconds * 2 + 120s`）—— 兜底，防进度回调本身卡住导致心跳永远"新鲜"。
+  配套：线程结束后 120s 宽限期（等 finally 写完终态）；`_lifespan` 起 daemon janitor 线程（周期 300s，只靠"登记时顺手扫"在演示环境空闲时没人清）；`_prune_transcode_jobs()` 按 `max_stored_items` 硬上限兜底但**绝不淘汰在跑任务**；状态查询接口 `transcode_job_status()` 的同类 bug 一并修掉。
+- **设计依据**（联网核查 + 鸿蒙 MCP）：鸿蒙 HiCollie 的 watchdog 周期判活 + 业务线程超时双机制、分级判死（`stuckTimeout` 告警、2 倍才判卡死）；K8s 三探针分离（liveness 只查自身、readiness 查依赖、startup 给慢启动留宽限）；Neops Stuck Job Cleanup / bunqueue heartbeat+stall detection / PlayMolecule sentinel+心跳超时。**业界共识：心跳 ≠ 业务进展，必须区分 `heartbeat_at`（进程还在不在）与 `progress_at`（业务有没有前进）。**
+- **门禁有效性用变异测试验证**：逐处破坏 7 个关键判定，**7/7 全部被检出**。过程中查出两个门禁缺陷（详见 `docs/UPDATE_NOTES.md` 22.2）：
+  - **空转门禁**：源码字符串断言被上方注释里的同名标识符满足，删掉真判定测试照样绿。→ 改为**真实调用接口**验行为。
+  - **判定互相掩护**：心跳判定与硬上限判定被同一用例覆盖，删任一条都绿。→ 拆成两条各自只触发一条判定的对照用例。
+  - 教训：**源码字符串断言只能当补充，行为必须走真实调用；关键分支要保证每条都有独立用例。**
 
 ### 2026-11-30 前端两处 bug 修复（用户截图定位后确认）
 

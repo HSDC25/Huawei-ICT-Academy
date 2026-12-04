@@ -574,8 +574,38 @@ GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），�
 > `store_ttl_seconds` 默认 3600s < `transcode_max_seconds` 默认 7200s（上限 86400s），
 > 长任务完全可能跑过 TTL —— 会被**误删**，`_run_transcode_job` 里的
 > `_transcode_jobs.get(job_id)` 拿到 None，转码跑完了但结果静默丢失。
-> 现只清终态（`succeeded` / `failed`），跳过 `queued` / `running`。
-> `tests/test_transcode_job_sweep.py`（6 条）锁住这个行为。
+> **再次勘误（2026-12-06 晚）**：上面"只清终态"是**第二版，仍然有漏洞**——
+> status 是任务自己写的，线程崩了（finally 里 `_settle_fingerprint` / `release` 抛异常，
+> 或被 daemon 连带终止）就不会写终态，记录会永远停在 `running`。
+> 等于把"误删在飞任务"换成了"永久泄漏"。
+>
+> **最终方案（三层存活信号）**：见 `app/main.py` 的 `_job_is_alive()`，
+> 任一成立即视为存活：
+> 1. **线程 `Thread.is_alive()`** —— 唯一独立于任务自述的硬信号；
+> 2. **进度心跳 `_heartbeat` 新鲜** —— 抓"活着但卡死"（`proc.wait()` 卡住时线程仍 alive）；
+> 3. **未超硬墙钟上限**（`transcode_max_seconds * 2 + 120s`）—— 兜底，防进度回调本身卡住
+>    导致心跳永远"新鲜"。
+>
+> 配套：线程结束后有 120s 宽限期（等 finally 写完终态）；`_lifespan` 里起
+> daemon janitor 线程（周期 300s）—— 光靠"登记新任务时顺手扫"在演示环境空闲时
+> 没人清；`_prune_transcode_jobs()` 按 `max_stored_items` 硬上限兜底，但**绝不淘汰在跑任务**。
+> 状态查询接口 `transcode_job_status()` 的同类 bug 一并修掉。
+>
+> 设计依据：鸿蒙 HiCollie 的 watchdog 周期判活 + 业务超时双机制、分级判死
+> （`stuckTimeout` 告警、2 倍才判卡死）；Kubernetes 三探针分离（liveness 只查自身、
+> readiness 查依赖、startup 给慢启动留宽限）；Neops Stuck Job Cleanup / bunqueue
+> heartbeat + stall detection / PlayMolecule sentinel + 心跳超时——业界共识是
+> **心跳 ≠ 业务进展**，必须区分 `heartbeat_at`（进程还在不在）与 `progress_at`（业务有没有前进）。
+>
+> `tests/test_transcode_job_sweep.py`（17 条）锁住行为，并用**变异测试**验证门禁本身有效：
+> 逐处破坏 7 个关键判定（心跳停滞、硬上限、线程存活、sweep 豁免、状态查询、janitor 启动、
+> 进度回调刷心跳），**7/7 全部被检出**。
+>
+> ⚠️ 教训：门禁最初写成了 `assert "_job_is_alive" in 源码切片`——函数上方的注释里
+> 恰好含这个标识符，断言被注释满足，把真判定整段删掉测试照样绿（空转门禁）。
+> **源码字符串断言只能当补充，行为必须走真实调用验证。**
+> 另一条：心跳判定与硬上限判定最初被同一个测试用例覆盖，删掉任一条测试都绿
+> （互相掩护）。拆成两条**各自只触发一条判定**的对照用例后双双检出。
 
 ### 22.3 CI 静态门禁
 

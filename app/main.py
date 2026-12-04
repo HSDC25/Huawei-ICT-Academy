@@ -92,6 +92,8 @@ async def _lifespan(_app: FastAPI):
         )
     _load_session_state()
     _report_download_config()
+    janitor = threading.Thread(target=_janitor_loop, name="transcode-janitor", daemon=True)
+    janitor.start()
     yield
     # 关闭时排空在飞请求，避免半写计划、半传 OBS
     await aclose_http_client()
@@ -1660,6 +1662,48 @@ async def download_local_plan(plan_id: str, request: Request) -> Response:
 
 _transcode_jobs: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 
+# 僵尸任务的宽限期：在「线程已死」或「进度停滞」之上再等这么久才清理。
+# 不用 0：线程刚结束的那一瞬间 is_alive() 已翻假，但状态字段可能还没写完
+# （finally 里还有 _settle_fingerprint / release），立刻删会丢终态结果。
+_ZOMBIE_GRACE_SECONDS = 120
+
+# 进度停滞阈值：线程活着但长时间没有任何进度回调 = 卡死（不是"慢"）。
+# 取 transcode_max_seconds 的 2 倍，参照鸿蒙 HiCollie 的分级判死（stuckTimeout
+# 告警、2 倍才判卡死）与 Kubernetes 三探针分离的设计：存活/就绪/启动各管一件事，
+# 这里同理——线程存活管"进程还在不在"，进度心跳管"业务有没有前进"。
+# 之所以不用固定值：逐帧导出单步就可能跑十几分钟（_bulk_encode_timeout 按帧数
+# 折算），固定阈值会把正常的重活误判成僵死。
+def _stall_threshold() -> float:
+    return float(settings.transcode_max_seconds) * 2 + _ZOMBIE_GRACE_SECONDS
+
+
+def _job_is_alive(entry: tuple[float, dict]) -> bool:
+    """任务是否仍有真实进展。
+
+    三个独立信号，任一成立即视为存活（宁可多留一条，不能删掉在跑的任务）：
+
+    1. **线程存活**（`Thread.is_alive()`）—— 唯一能区分"死了"和"在跑"的硬信号。
+       状态字段是任务自己写的，线程崩了就不会写终态，光看 status 会把僵尸
+       永远当成在跑。
+    2. **进度心跳新鲜** —— 抓"活着但卡死"：`proc.wait()` 卡住时线程仍 is_alive()，
+       但业务没有前进。
+    3. **未超硬墙钟上限** —— `transcode_max_seconds` + 宽限。兜底，防止
+       进度回调本身也卡住导致心跳永远"新鲜"（如回调里等锁）。
+    """
+    state = entry[1]
+    thread = state.get("_thread")
+    if thread is not None and thread.is_alive():
+        # 线程活着，但要看它是不是卡住了
+        now = monotonic()
+        beat = state.get("_heartbeat")
+        if beat is not None and now - beat > _stall_threshold():
+            return False  # 活着但进度停滞超过阈值 → 僵死
+        if now - entry[0] > _stall_threshold():
+            return False  # 超硬上限，即使心跳新鲜也不信
+        return True
+    # 线程已结束（或从未启动）：给它一点时间写终态
+    return monotonic() - entry[0] <= _ZOMBIE_GRACE_SECONDS
+
 
 def _sweep_transcode_jobs() -> None:
     """清掉过期任务（审计 CODE-02）。
@@ -1669,19 +1713,67 @@ def _sweep_transcode_jobs() -> None:
     链接、水印数组）。演示环境连跑几天就是只涨不降。
     登记新任务时顺手扫一遍：O(n) 且 n 被 TTL 兜住，不额外起线程。
 
-    ⚠️ 必须跳过在飞任务：`store_ttl_seconds` 默认 3600s，而
-    `transcode_max_seconds` 默认 7200s（上限 86400s）—— 长任务完全可能跑过 TTL。
-    只按登记时间清会把**仍在运行**的任务删掉，`_run_transcode_job` 里那几处
-    `_transcode_jobs.get(job_id)` 会拿到 None，结果静默丢失（转码跑完了但前端
-    永远看不到）。因此只清终态（succeeded / failed）。
+    ⚠️ 不能只按登记时间清：`store_ttl_seconds` 默认 3600s，而
+    `transcode_max_seconds` 默认 7200s（上限 86400s）—— 长任务完全可能跑过 TTL，
+    删掉会让 `_run_transcode_job` 里的 `_transcode_jobs.get(job_id)` 拿到 None，
+    转码跑完了但结果静默丢失。
+
+    ⚠️ 也不能只按 status 清：status 是任务自己写的，线程崩了（finally 里
+    `_settle_fingerprint` / `release` 抛异常、或被 daemon 连带终止）就不会写终态，
+    那条记录会永远停在 running。2026-12-06 的第一版就踩了这个坑——把"误删在飞
+    任务"换成了"永久泄漏"。因此判存活要用 `_job_is_alive()` 的三层信号，
+    其中线程 `is_alive()` 是独立于任务自述的硬信号。
     """
     cutoff = monotonic() - settings.store_ttl_seconds
     for job_id, entry in list(_transcode_jobs.items()):
         if entry[0] > cutoff:
-            continue
-        if entry[1].get("status") in ("queued", "running"):
-            continue  # 还在跑：即使超 TTL 也保留，等它自己收尾
+            continue  # 未过期
+        if _job_is_alive(entry):
+            continue  # 真的还在跑（或刚结束还没写完终态）
         _transcode_jobs.pop(job_id, None)
+
+
+def _prune_transcode_jobs() -> None:
+    """硬上限兜底：`_transcode_jobs` 是唯一不走 `_remember` LRU 的表。
+
+    sweep 只在登记新任务时触发，如果服务再没有新任务进来、或僵尸记录卡在
+    "活着"判定边缘，表仍会只涨不降。这里按 `max_stored_items` 淘汰最旧的，
+    与 `_remember` 的行为对齐。注意只在记录已过期且非存活时才淘汰——
+    宁可超限也不能删掉正在跑的任务（那会丢结果）。
+    """
+    limit = max(64, settings.max_stored_items)
+    if len(_transcode_jobs) <= limit:
+        return
+    for job_id, entry in list(_transcode_jobs.items()):
+        if len(_transcode_jobs) <= limit:
+            break
+        if _job_is_alive(entry):
+            continue
+        _transcode_jobs.pop(job_id, None)
+
+
+# 周期清理间隔。参照 Neops 的 BLACKBOARD_JOB_CHECK_INTERVAL（每分钟）与鸿蒙
+# HiCollie 的 watchdog 周期判活：光靠"登记新任务时顺手扫"不够——演示环境
+# 空闲时没有新任务，僵尸记录就永远没人清。5 分钟一次足够：TTL 本身是小时级，
+# 清理延迟几分钟不影响内存曲线，过于频繁反而徒增锁竞争。
+_JANITOR_INTERVAL_SECONDS = 300
+
+
+def _janitor_loop() -> None:
+    """周期清理僵尸转码任务。
+
+    放在 lifespan 里以 daemon 线程起，停机时随进程退出，不阻塞关闭。
+    整个循环吞异常并留痕：清理线程崩了不能连累主服务，但也不能静默——
+    否则内存只涨不降时没人知道是 janitor 死了。
+    """
+    while True:
+        time.sleep(_JANITOR_INTERVAL_SECONDS)
+        try:
+            with _idem_lock:
+                _sweep_transcode_jobs()
+                _prune_transcode_jobs()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(f"[Janitor] 清理转码任务失败（不影响主流程）：{exc!r}")
 
 
 def _settle_fingerprint(fingerprint: str, result_id: str | None = None) -> None:
@@ -1715,12 +1807,18 @@ def _run_transcode_job(
         entry[1]["status"] = "running"
         entry[1]["progress"] = 1
         entry[1]["stage"] = "准备中"
+        # 心跳 + 线程引用：sweep 靠这两个信号区分"在跑"和"死了"（见 _job_is_alive）。
+        entry[1]["_heartbeat"] = monotonic()
+        entry[1]["_thread"] = threading.current_thread()
 
     def _on_progress(pct: float, stage: str) -> None:
         current = _transcode_jobs.get(job_id)
         if current is not None:
             current[1]["progress"] = round(float(pct), 1)
             current[1]["stage"] = stage
+            # 每次进度回调刷新心跳：这是"业务确实在前进"的证据，
+            # 区别于线程存活（线程可能活着但卡在 proc.wait()）。
+            current[1]["_heartbeat"] = monotonic()
 
     result_id: str | None = None
     try:
@@ -1929,8 +2027,10 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     job_id = ""
     with _idem_lock:
         # CODE-02：登记新任务前顺手清掉过期记录。放在锁内，与登记/删除互斥，
-        # 避免 sweep 与后台线程的写入竞争。sweep 自身会跳过在飞任务。
+        # 避免 sweep 与后台线程的写入竞争。sweep 自身会跳过存活任务。
         _sweep_transcode_jobs()
+        # 硬上限兜底：_transcode_jobs 不走 _remember 的 LRU，需要自己防膨胀。
+        _prune_transcode_jobs()
         existing_job = _transcode_inflight.get(fingerprint)
         if existing_job is not None:
             entry = _transcode_jobs.get(existing_job)
@@ -2034,7 +2134,10 @@ async def transcode_job_status(job_id: str, request: Request) -> JSONResponse:
         raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
     created, state = entry
     _authorize_subject(request, state.get("owner"), what="转码任务")
-    if monotonic() - created > settings.store_ttl_seconds:
+    # ⚠️ 不能只看登记时间：store_ttl_seconds(3600s) < transcode_max_seconds(7200s)，
+    # 长任务跑到一半被这里 pop 掉，前端轮询直接 404，转码跑完也没人接收结果。
+    # 与 _sweep_transcode_jobs 同一类 bug，统一走 _job_is_alive 判定。
+    if monotonic() - created > settings.store_ttl_seconds and not _job_is_alive(entry):
         _transcode_jobs.pop(job_id, None)
         raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
     content: dict = {
