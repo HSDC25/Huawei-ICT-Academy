@@ -13,9 +13,12 @@ EMA），/api/estimate 优先使用校准值；首次无数据时回退到模型
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from pathlib import Path
+
+_log = logging.getLogger("bukaopu.estimate_calibration")
 
 _LOCK = threading.Lock()
 # 新样本权重：越大越快贴合最近一次实测，越小越平滑。0.4 折中。
@@ -91,6 +94,8 @@ def record(tier: str, seconds_per_frame: float) -> float | None:
             tmp = p.with_suffix(p.suffix + ".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(tmp, p)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            # 写不进去不影响本次返回值（内存里的 new_rate 仍然有效），但必须留痕：
+            # 静默吞掉会让"预估一直偏保守"变成查不出原因的问题（校准值从没落盘）。
+            _log.warning("校准值写入 %s 失败，本轮仅内存生效：%s", p, exc)
     return new_rate

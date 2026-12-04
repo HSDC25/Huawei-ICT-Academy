@@ -1,0 +1,106 @@
+# 项目记忆（AGENTS.md）
+
+> 本文件记录这个项目的环境事实与协作约定，供后续会话直接使用。
+> 最近更新：2026-12-06（E-03 触摸目标 + CODE-02 接线 + ruff 清零）。
+>
+> **入库说明（2026-12-06）**：本文件已从 `.gitignore` 移出并入库。仓库是 public 的，
+> 因此**环境事实表只保留协作所需的结构信息，不含可定位到具体机器的值**：
+> 公网 IP、SSH 别名、本机绝对路径、内部邮箱域名一律不写。部署时按项目根的
+> `deploy/` 模板与本机 `.env` 取值；需要具体值时问维护者，不要从仓库里翻。
+
+## 一、协作约定（先读这个）
+
+1. **不清楚就直接问**，不要猜、不要擅自替用户做决定——尤其是账号、目录、权限、凭证、是否对外开放服务。
+2. **动手前先查现状**：系统里已有哪些用户、目录属主与权限、现有配置与备份，再决定怎么做。
+3. **不要新建系统用户**，不要 `chown` 整个项目目录，不要改他人 shell/密码字段，不要复制 SSH 私钥到别的用户目录。
+4. **破坏性操作先备份**；同一台机器上失败两次就停下来问，不要连续试探。
+5. **公网服务默认保持关闭**，需要开启先问。
+6. **敏感数据不进 GitHub**：`.env`、`data/`、`.obsutilconfig`、`session-state.json`、`.workbuddy/` 一律排除；同步代码必须显式排除 `.env`。
+7. **每次修改完成必须提交**：代码/文档/测试改完并验证后，主动 commit + push，不等提醒；提交前只 `git add` 明确文件、检查 `git diff --cached` 无凭证。
+8. **提交签名用团队 SSH 密钥**（已写入本仓库 git config，无需重配）：
+   - `user.signingkey` 指向团队签名公钥（`.ssh/bukaopu_team_ed25519.pub`），`gpg.format = ssh`，`commit.gpgsign = true`
+   - 推送 GitHub 用 `github_ed25519`（认证）；`bukaopu_team_ed25519` 是**签名**密钥，两者不是同一把。
+   - **PowerShell 中文提交会乱码**：`git commit -m "中文"` 与 `git log | Out-File` 都会把 UTF-8 当 GBK 转。中文提交信息一律 `git commit -F <UTF-8 文件>`；验证用 `cmd /c "git log -1 --format=%B > 文件"` 再读，不要用 PowerShell 管道判断乱码。
+   - main 分支禁止 force push，amend 只能在未推送的本地提交上做；推送前 `git fetch` + `git rev-list --left-right --count origin/main...HEAD` 核对。
+
+## 二、环境事实
+
+> 具体地址、别名、路径不入库（public 仓库）。下表只写「有什么」不写「在哪里」。
+
+| 项 | 值 |
+|---|---|
+| 项目名 / 队伍名 | bukaopu（**是项目名，不是 Linux 用户**） |
+| GitHub | `HSDC25/Huawei-ICT-Academy`（**公开**，main 分支；2026-12-01 起） |
+| 中间机 | x86_64 Ubuntu 22.04，用户 **ubuntu**（自带 GitHub 密钥）；地址与 SSH 别名问维护者 |
+| ARM 生产机 | aarch64，ffmpeg 在 `/root/ffmpeg-n9.0-latest-linuxarm64-gpl-9.0/bin/` |
+| 服务运行账号 | **ubuntu**（不要用 yanlian，也不要新建 bukaopu 用户） |
+| 服务单元 | `bukaopu.service`（中间机目前**公网已关闭**） |
+| 反向代理 | Caddy 2.11，`/etc/caddy/Caddyfile` |
+| OBS | 华为云，`obsutil` 5.8.9（只读 `/etc/passwd` 里的家目录，需 `~/.obsutilconfig`） |
+| ffmpeg | 中间机用 `/usr/local/bin/ffmpeg`（n9.0.2 x86_64）；ARM 用各自 arm64 构建 |
+| 部署目录 | 项目根的 `deploy/` 是模板；现网路径见模板内的 `User=` / `WorkingDirectory=` |
+
+## 三、这次的教训（2026-11-26）
+
+- 同步代码没排除 `.env`，覆盖了服务器原始配置（没有备份）→ 以后同步必须排除，且先备份。
+- 没查现有用户就新建 `bukaopu` 用户并 chown 全部文件 → 账号体系被搞乱，全部回滚为 ubuntu。
+- 为让新用户跑 git，复制私钥、改 shell、改密码字段 → 多余且危险，私钥副本必须删除。
+- 反复用错误账号/密钥试 SSH，疑似触发 fail2ban 把本机 IP 封了 → 失败两次就停手问，不要硬试。
+- 在服务器上拉 GitHub 很慢/失败时，可以改从本机 `git push` 到服务器，或先在本机打好 bundle 再传。
+
+## 四、文档口径（2026-11-30 对齐）
+
+- `README.md` / `TECHNICAL_REPORT.md` 已按 `main` @ `4570f5a` 重写：主链路是真实 FFmpeg + OBS，`/api/jobs` 才是模拟；旧「未接 OBS / DevBridge」口径已清除。
+- 本机 `.env` 只有 LLM + `DOWNLOAD_SECRET`，**缺 ACCESS_TOKEN 与 OBS 凭证**，跑不了真实上传/转码；补齐前不要误判为代码 bug。
+- 部署模板已统一（2026-12-01）：`deploy/` 只剩 `bukaopu.service`（`User=Group=ubuntu`）与 `Caddyfile.129`；`yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径统一为 bukaopu。**仅模板层修改，服务器现网未动**，启用前需在目标机验证并 reload。
+- 测试基线：470 条用例可收集，全量 **464 passed / 6 skipped**（2026-12-06）；少量用例因未入库的大文件样本跳过。
+- `uvx ruff@0.14.4 check .` 已**清零**（2026-12-06 修掉 `9c2a236` 引入的 2 个 S110：把两处 `except Exception: pass` 改为记 warning）。新增 `try`/`except` 时不要静默吞异常——预估长期偏保守这类问题查不出原因就是因为它。
+- 已知缺陷（**2026-12-06 已修复**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。现已在 `start_transcode` 的登记入口（`_idem_lock` 内）接线。**接线时发现并修掉一个更严重的问题**：原实现只按登记时间判过期，而 `store_ttl_seconds` 默认 3600s < `transcode_max_seconds` 默认 7200s，长任务会被**误删**——`_run_transcode_job` 里的 `_transcode_jobs.get(job_id)` 拿到 None，结果静默丢失。现只清终态（`succeeded` / `failed`），跳过 `queued` / `running`。`tests/test_transcode_job_sweep.py` 锁住这个行为。
+
+### 2026-11-30 前端两处 bug 修复（用户截图定位后确认）
+
+- **免责声明串台**：`resetTranscode()` 没清理动态插入的 `.transcode-disclaimer`，先做高光再做普通转码时残留。新增 `clearHighlightDisclaimer()`，在 `resetTranscode()` 和 `runTranscode()` 入口各调一次（直接点"重新转码"不走 reset）。
+- **"未上传源视频"提示泄漏**：计划生成于上传之前时写入该提示，`normalize_plan` 原样保留 + fallback 用默认 `kind="sample"` 重算又生成一次，执行成功后仍显示。修法：`planner.py` 加 `_is_stale_upload_warning()` 过滤（判据 `upload_id` 且 `kind != sample`）；`main.py` 执行入口用上传记录覆盖 `media.kind`/`upload_id`，`_run_transcode_job` 合并警告处再兜底过滤一次。
+- 回归：`tests/test_stale_warning.py`（4 条）；Ruff 全过。
+- **遗留**：截图里免责声明文字与当前 main 不一致（旧文案"发现模型按帧自动筛选"），说明 ARM 设备部署版本落后或浏览器缓存旧 JS；本次未处理，需单独确认部署。
+
+## 五、2026-12-01 仓库转公开与隐私治理
+
+- 全历史敏感扫描（1033 个文本 blob）干净：唯一命中是 `tests/test_security.py:31` 的测试假密钥；`.env` 从未入库。
+- 历史邮箱已用 `git filter-repo --mailmap` 全部改为 no-reply（个人邮箱与内部域名共 95 个已清除）；改写前的裸仓库备份留在本机仓库目录之外，未入库。
+- 强推前发现远端多出一个未知提交 `59f95b9`（当晚 23:09 的转码优化，8 文件 221 行）。**不要直接强推覆盖**：已 cherry-pick 保留后强推。教训：强推前必须 `ls-remote` + `fetch` 核对远端 HEAD。
+- 本机 GitHub 通道优先用 **SSH**（`git@github.com`，密钥 `github_ed25519`），已验证可用；HTTPS 走 GCM 会因 `~/.gitconfig` 里带空格路径报 `C:/Program: No such file or directory`，且 `schannel` 易提前断连。临时绕过：`git -c credential.helper= -c credential.helper=manager`。
+- 仓库已转 public；已启用 Secret Scanning + Push Protection + Dependabot；main 分支保护设置为禁止 force push / 删除。
+- `git filter-repo` 会删除 origin remote，改写后必须重新添加。
+
+## 六、常用验证
+
+- 本机：`uv run pytest tests -q`、`uvx ruff@0.14.4 check .`
+- 服务器：进部署目录后 `sudo -u ubuntu git status`（路径见 `deploy/bukaopu.service` 的 `WorkingDirectory=`）
+- OBS 连通：`sudo -u ubuntu obsutil ls -s -limit=1`
+
+## 七、2026-12-01 设计规范审计与品牌统一（BUKAOPU）
+
+审计文档：`docs/HarmonyOS设计规范_规则化审计_20261201.md`（v3 含逐项整改回执）、`docs/前端适老化与无障碍复核_20261204.md`（v4 复核 + P0/P1 整改）。规范仅作 Web 项目的参照系，不引入 ArkTS 原生组件。
+
+- **主题链路**：`static/theme.js` 是唯一权威实现（键名 `bukaopu-theme`、旧键 `yanlink-theme` 一次性迁移、旧主题名映射、跨标签 storage 跟随）。六个页面都在 `<head>` 内 `theme-color` 之后、样式表之前**同步**引入，不要加 defer/module——否则非默认主题刷新会闪一帧深色。`core.js` / `theme-switch.js` 只保留入口，不要再各写一份映射表。**2026-12-04 已把 `core.js` 的第二套实现删掉**（原先还留着 `THEMES`/`THEME_COLORS`/`applyTheme`，与文档声称的"只保留入口"不符），现 `setupTheme` 与 `setupFontSize` 一样委托给 `window.BukaopuTheme`。
+- **字号档位（2026-12-03 新增，12-04 扩到五档）**：`--fs-scale` **五档** normal/large/xlarge/huge/giant = 1/1.15/1.3/1.5/**1.75**，由 `theme.js` 的 `applyFs` 统一管理（键 `bukaopu-fontsize`、别名归一、跨标签跟随）。giant 档对齐鸿蒙"最大应调整至 1.75 倍"的建议上限，其硬性要求（布局不错乱 / 组件不叠加 / 文字不截断）已实测满足。**新增任何 `font-size` 都必须写成 `calc(Npx * var(--fs-scale, 1))`**，否则该元素会在大字号档位不跟随——2026-12-04 复核发现 `legal.css` 15 处漏改，导致五个法务页的字号切换完全空转、协议正文恒 15px。`clamp()` 标题与图标尺寸是有意不跟随（鸿蒙允许"不重要内容不跟随"）。**最小基准统一为 11px**：giant 档下 19.25px，跨过工信部 1.2.3 的 18px 门槛（品牌副标题曾用 10px 基准，giant 档 17.5px 差 0.5px）。
+- **CSS 变量命名是反的**：`--ink` 是背景、`--paper` 是前景。曾因此出现两处 hover 文字消隐（已修为 `--paper`），变量区有醒目注释。**不要全站改名**，收益低风险高。
+- **触摸命中区**：用 `::after { inset: -10px }` 扩命中区而不动视觉尺寸；`.frame-action` 因相邻间距仅 4px，水平方向只能用 `-2px`。
+- **法务页导航/目录链接已提到 40vp（E-03，2026-12-06）**：`.legal-toc a` 与 `.legal-nav-links a` 改为 `display: inline-flex; align-items: center; min-height: 40px`——用 `min-height` 而非 `height`，字号放大后仍能长高；不改字号与行高。原先 18.8px 只靠 WCAG 2.5.8 的 Spacing 例外过关（TOC 中心距 26.8px，余量仅 2.8px），对老年用户偏小。命中区与视觉盒因此一致，无需再叠 `::after`。
+- **顶栏不许压缩文字（2026-12-04 教训）**：`.topbar` 现为 `flex` + `flex-wrap` + 三项 `flex: 0 0 auto`。**不要改回 grid `1fr` 或 `auto` 列**——`1fr` 会在 1280px 的 normal 档就把导航链接压成两行；`auto` 列的 `min-content` 在 CJK 下会退化成单字宽度，901–1200px 反过来把品牌名压到换行。CJK 文字一旦被压缩就会逐字竖排，正确降级是整项换行（鸿蒙"将 X 轴扩展至 Y 轴"）。导航项与 `.theme-label` 已加 `white-space: nowrap`，`.system-state` 加 `word-break: keep-all`。
+  - **`.topnav` 是例外，必须能被压缩**（`flex: 0 1 auto` + `min-width: 0` + `max-width: 100%` + 自身 `flex-wrap`）。只写 `flex: 0 0 auto` 时它会取内容自然宽度（390px 下 492px、giant 档 635px），**内部 `flex-wrap` 因容器比视口还宽而永远不触发**，整行被 `body` 的 `overflow-x: hidden` 静默裁掉，「菜单」按钮点不到。`min-width: 0` 是关键——flex item 默认 `min-width: auto` 不允许缩到内容以下。
+- **CSS 括号必须配平（2026-12-04 教训）**：`styles.css` 曾有一个多余的 `}`，提前闭合了 `@media (max-width: 900px)`，造成三重后果：① 5 条窄屏规则泄漏成全局生效（1440px 桌面端也在用窄屏布局）② 悬空闭合吃掉紧随其后的 `@media (max-width: 590px)` 整块 ③ 该块内 `.brand-copy small { display: none }` 从未生效，窄屏副标题溢出 135.7px。**改完 CSS 用脚本核对大括号深度全程 ≥0 且末尾归零**，光看渲染结果发现不了——被吃掉的整块不会有任何报错。
+- **阈值单一来源（2026-12-04）**：`IMAGE_MAX_MB` / `GIF_MAX_COUNT` / `GIF_MAX_LENGTH` 收进 `app/limits.py`（该模块不 import 任何项目模块，避免 `config` / `models` 循环导入）。`GifBuildRequest` 的约束引用其常量，`/api/health` 的 `limits` 字段下发，前端 `main.js` 用 `applyLimits()` 覆盖兜底。**改这三个值只动 `app/limits.py` 一处**；`tests/test_limits_single_source.py` 会拦住前端再写裸常量或兜底值漂移。
+- **首次使用引导（2026-12-04）**：`static/js/onboarding.js` 承载两件事——三步路径提示（`#pathHint`，**仅首次聚焦输入框时出现**，可关闭，写 `localStorage` 键 `bukaopu-onboard-seen`）与结果区空状态（`#resultEmpty`，与 `#resultSection` 互斥，常驻不记已见）。**刻意不做全屏多页引导**——工具型单页应用强制引导是负担。`tests/test_onboarding.py` 拦住"改回全屏蒙层"与"默认不隐藏"。
+- **静态资源版本号**：全站统一 `20261205a`，且所有 ES module import 必须与 `index.html` 的 `app.js` 入口同号（`tests/test_static_modules.py` 门禁）。改任何 js/css 都要递增。**两个例外**：字体 ttf 固定 `20261127a`（合计 15.7MB，递增会强制全量重下，由 `test_font_version_is_pinned` 守护）；HTML `<script src>` 直接引的非 ES module 脚本（`boot-guard.js`）由 `test_html_script_tags_share_entry_version` 守护——这两个门禁是 2026-12-04 补的，此前 `boot-guard.js` 停在 `20261118a` 无人管。
+- **fail2ban 曾实际失效**：jail 读的日志路径与 Caddy 写入路径不一致、filter 名与模板文件名不符，已修。改日志路径时必须同时改 jail。
+- **品牌残留的有意保留项**：`theme.js` 与 `privacy.html` 里的旧键名（迁移必需）、若干"旧实现为 …"的历史注释。复扫时不要把它们当遗漏。
+- **括号体例（2026-12-01 已定）**：**UI 文案用鸿蒙体例**（半角括号 + 括号外半角空格，如 `图片水印素材 (可选)`），**协议/许可正文用国标**（全角，如 `（以下简称"本服务"）`）。改文案时按此分层，不要全站一刀切；`app/fallback.py:178` 的 `strip("（）()…")` 是解析逻辑，**不要动**。
+- **未做**：圆角/间隔收敛（留待设计系统重构）、字重随档位加粗（Web 无等比例字重控制）、i18n/RTL 与跟随系统深浅色（有意不做）。
+  - ~~焦点顺序与 200% 缩放的浏览器实测~~：**已完成**（审计文档 4.6 有 Playwright 实测表）。
+  - ~~字号收敛~~：需区分两件事——**"可随档位缩放"已完成**（`styles.css` 133 处 + `legal.css` 15 处全部 calc 化）；**"收敛到设计 token"仍未做**。
+  - ~~E-03 导航/目录链接 40vp~~：**已完成**（2026-12-06，见上）。
+- **实测方法论**：矩形重叠检测（`getBoundingClientRect` 两两比对）会把绝对定位装饰层算进去，误报过"huge 档按钮互相重叠"；**必须配合截图目视**才能下结论。溢出裁切检测（`scrollWidth > clientWidth`）则抓不到"文字被压缩换行"这类变形——CJK 逐字竖排不触发溢出。两者都要跑。
+  - **`scrollWidth > clientWidth` 会被 `::after` 热区误报**（`inset: -10px -2px` 让按钮 sw 比 cw 大 10~20px，normal 档就报）。改用 `Range.getClientRects()` 测真实文本宽度 vs 内容盒宽度，并排除 `text-overflow: ellipsis` 的有意省略。
+  - **必须加「超出视口边缘」检测**（`rect.right > clientWidth`）。`body { overflow-x: hidden }` 会把溢出静默裁掉，`scrollWidth` 反映不出来——窄屏「菜单」按钮被裁掉 200+px 就是这样漏检的。同时排除有意的视觉隐藏（`.legal-table thead` 的 `clip: rect(0 0 0 0)`、`.mobile-nav-panel` 收起态）与装饰层（`.ambient`）。

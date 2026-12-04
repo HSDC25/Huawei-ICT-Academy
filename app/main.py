@@ -1668,11 +1668,20 @@ def _sweep_transcode_jobs() -> None:
     没人再问，那条记录就永久驻留 —— 而每条都带着完整结果字典（产物清单、逐帧
     链接、水印数组）。演示环境连跑几天就是只涨不降。
     登记新任务时顺手扫一遍：O(n) 且 n 被 TTL 兜住，不额外起线程。
+
+    ⚠️ 必须跳过在飞任务：`store_ttl_seconds` 默认 3600s，而
+    `transcode_max_seconds` 默认 7200s（上限 86400s）—— 长任务完全可能跑过 TTL。
+    只按登记时间清会把**仍在运行**的任务删掉，`_run_transcode_job` 里那几处
+    `_transcode_jobs.get(job_id)` 会拿到 None，结果静默丢失（转码跑完了但前端
+    永远看不到）。因此只清终态（succeeded / failed）。
     """
     cutoff = monotonic() - settings.store_ttl_seconds
     for job_id, entry in list(_transcode_jobs.items()):
-        if entry[0] <= cutoff:
-            _transcode_jobs.pop(job_id, None)
+        if entry[0] > cutoff:
+            continue
+        if entry[1].get("status") in ("queued", "running"):
+            continue  # 还在跑：即使超 TTL 也保留，等它自己收尾
+        _transcode_jobs.pop(job_id, None)
 
 
 def _settle_fingerprint(fingerprint: str, result_id: str | None = None) -> None:
@@ -1919,6 +1928,9 @@ async def start_transcode(payload: dict, request: Request) -> Response:
     replay: dict | None = None
     job_id = ""
     with _idem_lock:
+        # CODE-02：登记新任务前顺手清掉过期记录。放在锁内，与登记/删除互斥，
+        # 避免 sweep 与后台线程的写入竞争。sweep 自身会跳过在飞任务。
+        _sweep_transcode_jobs()
         existing_job = _transcode_inflight.get(fingerprint)
         if existing_job is not None:
             entry = _transcode_jobs.get(existing_job)

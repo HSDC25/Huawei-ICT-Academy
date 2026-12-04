@@ -2438,8 +2438,10 @@ def _run_media_ops(
                     _rate = _enc_dt / frames_total
                     if 0.01 <= _rate <= 5.0:
                         estimate_calibration.record(_q, _rate)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # 回填失败只影响"下次预估准不准"，不影响本次导出结果；
+                # 但静默吞掉会让预估长期偏保守却查不出原因。
+                _log.warning("逐帧耗时校准回填失败（画质档 %s）：%s", _q, exc)
             if is_hdr and want_hdr_frames and frame_files and not any(
                     f.suffix.lower() == ".jxl" for f in frame_files):
                 # JXL 缺失时按实际产物如实告知：count 模式有 AVIF 兜底，

@@ -56,7 +56,11 @@
   text-transform: uppercase;
 }
 
+/* E-03：与 TOC 同理，导航链接视觉高度提升至 40vp */
 .legal-nav-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
   transition: color 180ms ease;
 }
 
@@ -150,8 +154,14 @@
   list-style: none;
 }
 
+/* E-03：导航/目录链接视觉高度提升至 40vp（鸿蒙推荐；WCAG 2.5.8 AA 只要求 24×24）。
+   原 18.8px 靠 Spacing 例外过关（TOC 中心距 26.8px，余量仅 2.8px），对老年用户偏小。
+   用 min-height + inline-flex 让链接盒长到 40px，文字垂直居中，不改字号与行高。
+   命中区因此与视觉盒一致，无需再叠 ::after。 */
 .legal-toc a {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
   color: var(--paper-dim);
   font-size: calc(13px * var(--fs-scale, 1));
   line-height: 1.45;
