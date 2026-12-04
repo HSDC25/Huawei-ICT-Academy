@@ -565,11 +565,21 @@ GitHub Actions 那套撤了（`19757ec` 删除 `.github/workflows/ci.yml`），�
 | CODE-07 | 12 处未使用变量清理。其中两处是**真 bug**：`top_k` 读了没用（后面硬编码 `hls[:3]`，用户要 5 段也只给 3 段）；`scroll_dir` 算完就丢（"从左到右"永远走默认 rtl，现在写进 `extra` 并加进参数白名单） |
 | CODE-08 | `raise HTTPException(...) from _e`，保留异常链 |
 
+> **勘误（2026-12-04 复核）**：CODE-02 写的"登记新任务时顺手扫一遍"**与代码不符**——
+> `_sweep_transcode_jobs()` 确实已定义（`app/main.py`），但**全仓库没有任何调用点**，
+> 废弃任务记录仍然只在被轮询且超 TTL 时才删。`TECHNICAL_REPORT.md` 与 `AGENTS.md`
+> 的"已定义但没有调用点"才是准确表述。要真正修复需在登记新任务的入口加一次调用，
+> 本轮未处理（属后端内存治理，不在适老化/无障碍整改范围）。
+
 ### 22.3 CI 静态门禁
 
 `pyproject.toml` 里固化 ruff 规则集：`select = ["S","B","F","E9"]`，忽略项都写了理由
 （S603 list 形参无 shell=True、S311 重试抖动、S108 平台注入的只读凭据、B008 FastAPI 惯用法），
 `tests/*` 额外忽略 S101/S105。基线已清零（`ruff check` → All checks passed）。
+
+> **勘误（2026-12-04）**："基线已清零"已不再成立——`9c2a236` 引入了 2 个 S110
+> （`try`-`except`-`pass`），位于 `app/estimate_calibration.py:94` 与
+> `app/transcode_service.py:2441`，尚未处理。
 
 TeamCity 构建从 2 步扩到 4 步：安装依赖 → 跑测试 → 静态门禁（ruff）→ 依赖漏洞（pip-audit）。
 `pip-audit` 需要联网访问 PyPI/OSV，离线机器上这一步会失败（门禁本意如此）。
