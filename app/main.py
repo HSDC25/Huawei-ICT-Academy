@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from .config import STATIC_DIR, settings
 from .executor import build_execution
 from .fallback import build_fallback_plan, _extract_clip_range
+from . import limits
 from .llm import (
     DEGRADABLE_ERROR,
     aclose_http_client,
@@ -807,6 +808,7 @@ async def health() -> HealthResponse:
         llm_key_valid=settings.llm_key_valid,
         llm_key_error=settings.llm_key_error,
         thinking_mode=settings.llm_thinking_mode,
+        limits=limits.as_dict(),
     )
 
 

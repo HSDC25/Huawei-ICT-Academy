@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .limits import GIF_MAX_COUNT, GIF_MAX_LENGTH, GIF_MIN_LENGTH
+
 ToolName = Literal[
     "video.inspect",
     "media.clip",
@@ -120,7 +122,8 @@ class ImageResizeRequest(BaseModel):
 
 
 class GifBuildRequest(BaseModel):
-    upload_ids: list[str] = Field(min_length=1, max_length=60)
+    # 阈值来自 app/limits.py（前后端单一来源）；前端经 /api/health 的 limits 字段拿到同一份值。
+    upload_ids: list[str] = Field(min_length=1, max_length=GIF_MAX_COUNT)
     @field_validator("upload_ids")
     @classmethod
     def _validate_ids(cls, v):
@@ -129,11 +132,11 @@ class GifBuildRequest(BaseModel):
             if not re.match(r"^[0-9a-zA-Z_\-]+$", uid):
                 raise ValueError(f"非法 upload_id: {uid}")
         return v
-    filenames: list[str] = Field(default_factory=list, max_length=60)
+    filenames: list[str] = Field(default_factory=list, max_length=GIF_MAX_COUNT)
     filename: str = Field(default="frame.png", max_length=255)
     fps: float = Field(default=2.0, ge=0.1, le=30)
     loop: int = Field(default=0, ge=0, le=1000)
-    max_length: int = Field(default=640, ge=64, le=1920)
+    max_length: int = Field(default=GIF_MAX_LENGTH, ge=GIF_MIN_LENGTH, le=1920)
 
 
 class GifFramesRequest(BaseModel):
@@ -278,6 +281,9 @@ class HealthResponse(BaseModel):
     llm_key_valid: bool = True
     llm_key_error: str = ""
     thinking_mode: str = "forced"
+    # 前后端共享的上传/合成阈值（app/limits.py）。前端启动时读这份值，
+    # 不再自己写死常量——避免改后端忘改前端导致"前端放过、后端 422"。
+    limits: dict[str, int] = Field(default_factory=dict)
 class SessionRequest(BaseModel):
     # 二选一：登录链接 ticket，或集体口令 access_token（兑换成独立 session token）
     ticket: str = Field(default="", max_length=400)

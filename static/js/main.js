@@ -460,10 +460,26 @@ function resetSingleFile() {
 // 视频走计划 → 服务端转码，图片走这里，两条链的产物语义不同。
 // ─────────────────────────────────────────────────────────────
 const GIF_FPS = 2;
-const GIF_MAX_LENGTH = 640;
 const GIF_LOOP = 0; // 0 = 无限循环
-const GIF_MAX_COUNT = 60; // 与 GifBuildRequest.upload_ids 的上限一致
-const IMAGE_MAX_MB = 32;
+
+// 阈值以【后端为单一来源】：/api/health 的 limits 字段下发（后端在 app/limits.py）。
+// 这里的字面量只是接口不可达时的兜底，init() 拿到 limits 后会覆盖。
+// 以前两端各写一遍，改一处忘另一处就会"前端放过、后端 422"。
+const limits = {
+  imageMaxMb: 32,
+  gifMaxCount: 60,
+  gifMaxLength: 640,
+};
+
+/** 用后端下发的 limits 覆盖本地兜底值；字段缺失或非法时保留兜底。 */
+function applyLimits(fromServer) {
+  if (!fromServer || typeof fromServer !== "object") return;
+  const num = (value, fallback) =>
+    Number.isFinite(value) && value > 0 ? value : fallback;
+  limits.imageMaxMb = num(fromServer.image_max_mb, limits.imageMaxMb);
+  limits.gifMaxCount = num(fromServer.gif_max_count, limits.gifMaxCount);
+  limits.gifMaxLength = num(fromServer.gif_max_length, limits.gifMaxLength);
+}
 
 function isImageFile(file) {
   const ext = (file.name.split(".").pop() || "").toLowerCase();
@@ -499,7 +515,7 @@ function renderImageQueue() {
     if (dom.dropTitle) dom.dropTitle.textContent = "继续添加图片，或点这里选择";
     if (dom.dropHint) {
       dom.dropHint.textContent =
-        `多图合成 GIF · 已选 ${count} 张 · 顺序即播放顺序 · 最多 ${GIF_MAX_COUNT} 张`;
+        `多图合成 GIF · 已选 ${count} 张 · 顺序即播放顺序 · 最多 ${limits.gifMaxCount} 张`;
     }
   } else if (state.composerState === "idle") {
     const idle = COMPOSER_STATES.idle;
@@ -516,7 +532,7 @@ function renderImageQueue() {
       dom.frameStripNote.textContent = `已就绪 ${ready}/${count} · 顺序即播放顺序`;
     } else {
       dom.frameStripNote.textContent =
-        `顺序即播放顺序 · ${GIF_FPS} fps · 长边 ${GIF_MAX_LENGTH} · 无限循环`;
+        `顺序即播放顺序 · ${GIF_FPS} fps · 长边 ${limits.gifMaxLength} · 无限循环`;
     }
   }
   if (dom.frameBuildButton) {
@@ -636,8 +652,8 @@ function addImageFiles(files) {
       toast(`已跳过非图片文件：${file.name}`);
       continue;
     }
-    if (file.size > IMAGE_MAX_MB * 1024 * 1024) {
-      toast(`图片超过 ${IMAGE_MAX_MB} MB，已跳过：${file.name}`);
+    if (file.size > limits.imageMaxMb * 1024 * 1024) {
+      toast(`图片超过 ${limits.imageMaxMb} MB，已跳过：${file.name}`);
       continue;
     }
     const key = `${file.name}:${file.size}`;
@@ -645,8 +661,8 @@ function addImageFiles(files) {
     if (state.imageQueue.some((item) => item.key === key) || added.some((item) => item.key === key)) {
       continue;
     }
-    if (added.length + state.imageQueue.length >= GIF_MAX_COUNT) {
-      toast(`一次最多 ${GIF_MAX_COUNT} 张图片。`);
+    if (added.length + state.imageQueue.length >= limits.gifMaxCount) {
+      toast(`一次最多 ${limits.gifMaxCount} 张图片。`);
       break;
     }
     added.push({
@@ -794,7 +810,7 @@ async function buildGif() {
         filename: "animation.gif",
         fps: GIF_FPS,
         loop: GIF_LOOP,
-        max_length: GIF_MAX_LENGTH,
+        max_length: limits.gifMaxLength,
       }),
     });
     state.gifResult = result;
@@ -1142,6 +1158,8 @@ async function init() {
   await bootstrapAccess();
   try {
     const health = await fetchJson("/api/health");
+    // 阈值以服务端为单一来源；失败时 applyLimits 不动兜底值，界面照常可用。
+    applyLimits(health.limits);
     if (health.llm_configured) {
       dom.statusOrb.classList.add("is-live");
       dom.systemStatus.textContent = `${health.llm_provider} 已配置 · 服务端 FFmpeg + OBS`;
