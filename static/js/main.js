@@ -9,15 +9,15 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261206b";
-import { bindAccessTrigger } from "./access.js?v=20261206b";
-import { fetchJson } from "./api.js?v=20261206b";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261206b";
-import { setupVideoPlayers } from "./player.js?v=20261206b";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261206b";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261206b";
-import { installTicketDownloads } from "./download.js?v=20261206b";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261206b";
+} from "./core.js?v=20261205a";
+import { bindAccessTrigger } from "./access.js?v=20261205a";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261205a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261205a";
+import { setupVideoPlayers } from "./player.js?v=20261205a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261205a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261205a";
+import { installTicketDownloads } from "./download.js?v=20261205a";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261205a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -57,7 +57,7 @@ function getAccessToken() {
 
 /** 分片上传：绕过反向代理单请求约 30s 的上限，OBS 入库在服务端后台完成 */
 async function uploadFileChunked(file, onProgress = null, signal = null) {
-  const opts = (base) => (signal ? { ...base, signal } : base);
+  const opts = (base, timeoutMs) => (signal ? { ...base, signal, timeoutMs } : { ...base, timeoutMs });
   const init = await fetchJson("/api/uploads/init", opts({
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -66,7 +66,7 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
       size_bytes: file.size,
       content_type: file.type || "video/mp4",
     }),
-  }));
+  }, QUICK_TIMEOUT_MS));
   const uploadId = init.upload_id;
   const chunkSize = init.chunk_size || 4 * 1024 * 1024;
   const total = file.size;
@@ -78,11 +78,12 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
     while (attempt < 3 && !ok) {
       if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
       try {
+        // 每个分片都带超时：挂起的请求不会自己失败，不加超时重试循环永远进不去。
         await fetchJson(`/api/uploads/${uploadId}/chunks/${index}`, opts({
           method: "PUT",
           headers: { "Content-Type": "application/octet-stream" },
           body: blob,
-        }));
+        }, CHUNK_TIMEOUT_MS));
         ok = true;
       } catch (err) {
         if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
@@ -98,14 +99,18 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
     const _progress = `${formatSize(total / 1024 / 1024)} MB · 上传中 ${Math.min(percent, 100)}%`;
     if (onProgress) onProgress(_progress); else dom.fileMeta.textContent = _progress;
   }
-  await fetchJson(`/api/uploads/${uploadId}/complete`, opts({ method: "POST" }));
+  await fetchJson(`/api/uploads/${uploadId}/complete`, opts({ method: "POST" }, QUICK_TIMEOUT_MS));
   const _clouding = `${formatSize(total / 1024 / 1024)} MB · 云端入库中…`;
   if (onProgress) onProgress(_clouding); else dom.fileMeta.textContent = _clouding;
   const deadline = Date.now() + 15 * 60 * 1000;
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 2000));
     if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
-    const status = await fetchJson(`/api/uploads/${uploadId}/status`, opts({}));
+    // 轮询同样要超时：单次挂起会让整个 deadline 循环卡死，deadline 形同虚设。
+    const status = await fetchJson(
+      `/api/uploads/${uploadId}/status`,
+      opts({}, QUICK_TIMEOUT_MS),
+    );
     if (status.state === "ready") return status.media;
     if (status.state === "failed") {
       throw new Error(status.error || "上传到云存储失败，请稍后重试。");
@@ -273,7 +278,9 @@ const COMPOSER_STATES = {
   },
   uploading: {
     title: "正在上传素材…",
-    hint: "上传完成前无法生成计划，请稍候",
+    // 明确告知可以取消：挂起时用户唯一的自救手段就是点右侧 ×，
+    // 旧文案只说"请稍候"，用户以为只能干等（2026-12-05 反馈的"卡出去了"）。
+    hint: "上传完成前无法生成计划 · 网络卡住可点右侧 × 取消后重试",
     label: "上传中…",
     disabled: true,
     retry: false,
@@ -416,8 +423,12 @@ async function performUpload(file) {
 
     toast(`素材已上传至 OBS：${formatSize(result.size_mb)} MB`);
   } catch (error) {
-    // 主动取消不算失败：不要把界面打成 failed，也不弹错误
-    if (controller.signal.aborted || mySeq !== state.uploadSeq) return;
+    // 主动取消不算失败：不要把界面打成 failed，也不弹错误。
+    // 但"断网导致的中断"必须算失败 —— 否则界面既不进 failed 也不提示，
+    // 用户又回到"静默卡死、无重试入口"的状态（2026-12-05 反馈的正是这个）。
+    const userCancelled = mySeq !== state.uploadSeq || (controller.signal.aborted && !state.networkAborted);
+    if (userCancelled) return;
+    state.networkAborted = false;
     console.error("upload failed", error);
     dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传失败，点右侧图标重试`;
     setComposerState("failed");
@@ -626,9 +637,19 @@ async function runQueueUploads() {
       item.media = media;
       item.status = "ready";
     } catch (error) {
-      if (controller.signal.aborted || mySeq !== state.uploadSeq) return;
+      // 同 performUpload：断网导致的中断必须落到 failed（可重试），
+      // 否则队列会静默停在 uploading，用户看不到任何重试入口。
+      const userCancelled = mySeq !== state.uploadSeq || (controller.signal.aborted && !state.networkAborted);
+      if (userCancelled) return;
       item.status = "failed";
       item.error = error instanceof Error ? error.message : "上传失败";
+      // 断网时继续跑后续分片只会连环失败，直接收尾并给出明确提示。
+      if (state.networkAborted) {
+        state.networkAborted = false;
+        renderImageQueue();
+        toast("网络已断开，剩余图片未上传。恢复网络后请重试。");
+        return;
+      }
     }
     renderImageQueue();
   }
@@ -1149,6 +1170,42 @@ function bindUnloadGuard() {
   });
 }
 
+/**
+ * 弱网 / 切后台的兜底感知。
+ *
+ * 2026-12-05 用户反馈"手机端上传到一半卡了、卡出去了"。除请求超时外，还有两类
+ * 场景此前完全没有处理：
+ *
+ *  1. **断网**：`navigator.onLine` 变 false 时浏览器不会主动让 fetch 失败
+ *     （TCP 半开），请求继续挂着。这里立刻中断并给明确提示，避免用户对着
+ *     一个永远不会动的进度条干等。
+ *  2. **切后台**：手机上切到微信回条消息，页面被系统冻结，上传静默停住。
+ *     回到前台时如果发现上传已中断，明确提示而不是静默卡死。
+ *
+ * 两者都只是"把静默变成可见"——真正的兜底仍是每个请求上的超时。
+ */
+function setupNetworkGuards() {
+  window.addEventListener("offline", () => {
+    if (!uploadInFlight()) return;
+    // 标记"这次中断是断网造成的，不是用户点的 ×"：performUpload 的 catch 靠它
+    // 区分两者 —— 不标记的话断网会被当成主动取消，界面又回到静默卡死。
+    state.networkAborted = true;
+    state.uploadAbort?.abort();
+    toast("网络已断开，上传已中断。恢复网络后请点重试。");
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (!uploadInFlight()) return;
+    if (navigator.onLine === false) {
+      toast("网络仍未恢复，上传无法继续。");
+      return;
+    }
+    // 回到前台且网络正常：分片超时会在 90s 内自己判死并重试，这里只提示用户别急着关页面。
+    toast("已回到前台，上传继续中…");
+  });
+}
+
 // 先绑定事件，再做 async 初始化 — 保证页面可交互
 bindEvents();
 bindUnloadGuard();
@@ -1156,6 +1213,7 @@ setupTheme();
 setupFontSize();
 setupVideoPlayers();
 installTicketDownloads();
+setupNetworkGuards();
 
 async function init() {
   await bootstrapAccess();

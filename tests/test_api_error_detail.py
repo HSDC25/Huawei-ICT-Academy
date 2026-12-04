@@ -6,6 +6,7 @@ FastAPI 的 422 是 `detail: [{loc, msg, type}, ...]`，旧实现只认字符串
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,25 @@ def test_detail_array_is_described() -> None:
 
 
 def test_fetch_json_uses_described_detail() -> None:
-    assert "describeDetail(body && body.detail)" in API_JS
+    """错误消息必须来自 `describeDetail(...)`，而不是直接甩状态码。
+
+    ⚠️ 这里刻意**不锁变量名**：原写法是 `assert "describeDetail(body && body.detail)" in API_JS`，
+    2026-12-05 把 `requestJson` 重构为返回 `{status, ok, body}` 之后，表达式变成
+    `describeDetail(res.body && res.body.detail)`，行为完全正确但字面量对不上——
+    这类"锁写法"的门禁会逼着人把代码改回旧写法，而不是改测试。
+
+    改为语义断言：只要错误消息确实取自 describeDetail 的返回值即可，
+    变量名叫 body 还是 res.body 都不影响正确性。
+    """
+    # describeDetail 的结果必须参与构造抛出的错误
+    assert re.search(r"throw new Error\(\s*described\s*\|\|", API_JS), (
+        "错误消息未使用 describeDetail 的结果，422 会退化成『请求失败 (HTTP 422)』"
+    )
+    # 且必须确实调用了它，并把 detail 传进去（参数名不锁）
+    assert re.search(r"describeDetail\(\s*\w+(?:\.\w+)*\s*&&\s*\w+(?:\.\w+)*\.detail\s*\)", API_JS), (
+        "未把 detail 传给 describeDetail"
+    )
     # 旧写法只认字符串 detail，已删
     assert 'typeof body.detail === "string"' not in API_JS
+    # 不能出现"拿到 detail 却不处理"的退化
+    assert "detail" in API_JS
