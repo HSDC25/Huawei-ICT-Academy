@@ -1,6 +1,7 @@
 import { dom, formatSize, state, toast } from "./core.js?v=20261205a";
 import { fetchJson } from "./api.js?v=20261205a";
 import { paintPreview } from "./media.js?v=20261205a";
+import { syncResultEmpty } from "./onboarding.js?v=20261205a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -53,6 +54,7 @@ export function resetTranscode() {
   state.transcodeMedia = null;
   state.transcoding = false;
   dom.resultSection.classList.add("is-hidden");
+  syncResultEmpty(false);
   dom.transcodePanel.classList.remove("is-running", "is-done", "is-error");
   dom.transcodeButton.disabled = true;
   dom.transcodeButton.textContent = "开始服务端转码";

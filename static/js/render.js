@@ -1,6 +1,7 @@
 import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261205a";
 import { applyMedia, captureFrames } from "./media.js?v=20261205a";
 import { configureTranscode, resetTranscode } from "./transcode.js?v=20261205a";
+import { syncResultEmpty } from "./onboarding.js?v=20261205a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -151,6 +152,7 @@ async function renderResult(job) {
     : "原视频 (仅水印/截帧)";
 
   dom.resultSection.classList.remove("is-hidden");
+  syncResultEmpty(true);
 
   dom.metricCompression.textContent = opLabel;
   dom.metricSizes.textContent = `${formatSize(media.size_mb)} MB`;

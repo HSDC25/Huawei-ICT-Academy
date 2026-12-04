@@ -105,6 +105,18 @@
         </div>
 
         <form id="promptForm" novalidate>
+          <!-- P2-3 三步路径提示：首次聚焦输入框时出现，可关闭，localStorage 记已见。
+               刻意不做全屏引导——工具型单页应用强制引导是负担（见复核报告 F-05）。
+               默认 hidden，由 main.js 在「首次」条件下移除，不阻塞任何操作。 -->
+          <div class="path-hint is-hidden" id="pathHint" role="note" aria-label="三步使用路径">
+            <ol class="path-steps">
+              <li><b>1</b> 说需求</li>
+              <li><b>2</b> 传视频</li>
+              <li><b>3</b> 拿结果</li>
+            </ol>
+            <button class="path-close" id="pathClose" type="button" aria-label="关闭三步提示">知道了</button>
+          </div>
+
           <label class="field-label" for="promptInput">描述您想得到的结果</label>
           <div class="prompt-shell">
             <textarea id="promptInput" name="prompt" maxlength="1200" rows="5"
@@ -434,6 +446,36 @@
           </div>
         </aside>
       </div>
+    </section>
+
+    <!-- P2-3 结果区空状态：resultSection 隐藏时由 main.js 显示（初始 / 重置后）。
+         回答三个问题：这里会出现什么、为什么有价值、下一步做什么。
+         不重复 .starter 的示例职责，只做「结果会长什么样」的预期管理。 -->
+    <section class="result-empty" id="resultEmpty" aria-labelledby="resultEmptyTitle">
+      <div class="section-heading">
+        <div>
+          <p class="section-index">03 / OUTPUT</p>
+          <h2 id="resultEmptyTitle">结果会出现在这里。</h2>
+        </div>
+        <p class="section-side">
+          生成计划后，这一区会给出可核对的执行清单、服务端截帧预览与下载入口。
+        </p>
+      </div>
+      <ul class="result-empty-list">
+        <li>
+          <strong>执行清单</strong>
+          <span>每一步用了什么工具、什么参数，逐条可查，不是一句「完成了」。</span>
+        </li>
+        <li>
+          <strong>服务端截帧</strong>
+          <span>FFmpeg 真实截出的画面预览，确认效果符合预期再下载。</span>
+        </li>
+        <li>
+          <strong>下载入口</strong>
+          <span>转码产物、截帧 ZIP、GIF 动图的临时下载链接。</span>
+        </li>
+      </ul>
+      <a class="result-empty-cta" href="#promptInput" id="resultEmptyCta">先在上面说清需求 →</a>
     </section>
 
     <section class="how-section" id="how-it-works" aria-labelledby="how-title">

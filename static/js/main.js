@@ -17,6 +17,7 @@ import { setupVideoPlayers } from "./player.js?v=20261205a";
 import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261205a";
 import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261205a";
 import { installTicketDownloads } from "./download.js?v=20261205a";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261205a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -1040,6 +1041,8 @@ async function handleSubmit(event) {
     state.planElapsedMs = performance.now() - startedAt;
     state.job = plan;
     if (state.file) dom.fileMeta.textContent = `${formatSize(media.size_mb)} MB · 已上传至 OBS`;
+    // 走完一次完整流程就算「会用」了，三步提示此后不再出现。
+    markOnboarded();
     await renderRun(plan);
   } catch (error) {
     setButtonLoading(false);
@@ -1156,6 +1159,7 @@ installTicketDownloads();
 
 async function init() {
   await bootstrapAccess();
+  setupOnboarding();
   try {
     const health = await fetchJson("/api/health");
     // 阈值以服务端为单一来源；失败时 applyLimits 不动兜底值，界面照常可用。
