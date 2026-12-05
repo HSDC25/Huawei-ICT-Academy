@@ -68,4 +68,10 @@ if ! pgrep -f "[w]atchdog\.sh" >/dev/null 2>&1; then
   log "已启动 watchdog"
 fi
 
+# 7) OBS 凭证定时同步到 129（沙箱 vault → 推 129，防 STS 过期）
+if ! pgrep -f "[o]bs_sync_to_129\.sh" >/dev/null 2>&1; then
+  setsid nohup bash /root/persistent/obs_sync_to_129.sh loop >/dev/null 2>&1 </dev/null 9>&- 8>&- &
+  log "已启动 obs_sync_to_129"
+fi
+
 log "ensure_env 完成"
