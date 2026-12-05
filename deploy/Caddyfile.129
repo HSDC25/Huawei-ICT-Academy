@@ -32,7 +32,7 @@ https://129.204.17.193 {
 
 	# 签名下载链接的 exp/sig 会出现在 URI 里，访问日志整体跳过这些路径（审计 S2-11）。
 	# 其余请求照常记录；历史日志建议按疑似泄露轮转。
-	@signed_downloads path /api/files/* /api/plans/*/plan
+	@signed_downloads path /api/files/* /api/plans/*/plan /api/internal/*
 	log_skip @signed_downloads
 
 	route {
@@ -59,7 +59,19 @@ https://129.204.17.193 {
 			respond "Not Found" 404
 		}
 
-		# 分片上传：单片 2MB，留足余量；直接上传端点保留兼容（前端默认走分片）
+		# 沙箱转码回调：结果体含逐帧链接数组，body 上限单独放宽到 1MB；
+		# 该路径已在上方 log_skip 内（签名 URL 与结果体不落访问日志）
+		handle /api/internal/* {
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy 127.0.0.1:8000 {
+				header_up X-Real-IP {http.request.remote.host}
+			}
+		}
+
+		# 上传相关：OBS 直传后媒体字节不再经过本服务（浏览器直连 OBS），
+		# 这里只剩 init/complete 等小 JSON；8MB 上限保留给旧分片链路与多段 parts 清单。
 		handle /api/uploads* {
 			request_body {
 				max_size 8MB

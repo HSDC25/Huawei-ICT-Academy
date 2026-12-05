@@ -86,6 +86,19 @@
 - 仓库已转 public；已启用 Secret Scanning + Push Protection + Dependabot；main 分支保护设置为禁止 force push / 删除。
 - `git filter-repo` 会删除 origin remote，改写后必须重新添加。
 
+## 八、2026-12-05 OBS 直传直链改造
+
+计划书：`docs/OBS_DIRECT_UPLOAD_PLAN.md`（含决策记录与验收口径）。背景：转码在沙箱 pod，浏览器到沙箱的 DevBridge 公网隧道超限，媒体字节改为只在浏览器与 OBS 之间流动。
+
+- **架构**：129 托管前端 + API + 签发预签名 + 接收回调；OBS 直传直链；**转码留沙箱**（129 配置不够）。
+- **新增 `app/obs_sdk.py`**：业务签名走 `esdk-obs-python`（`obsutil sign` 不支持多段参数与 `response-content-disposition`）。凭证复用 `obs.current_credentials()`（沙箱 STS 优先），obsutil 仍管删除/桶用量。
+- **上传**：init 签发多段预签名（分片 8MB）→ 前端 `putToObs` 直传收 ETag → complete 合并 + **HEAD 核验大小**。SDK 不就绪自动回退本地分片旧链路。
+- **下载**：`sign_url_autodelete` 在 SDK 就绪时签带 `attachment` 的直链；预览 `sign_url_only` 保持 inline（不能 attachment）。前端 `download.js` 对带 `response-content-disposition` 的直链直接放行。
+- **回调**：`POST /api/internal/jobs/{id}/callback`，`CALLBACK_SECRET` + HMAC-SHA256 + 300s 时间窗 + nonce 去重 + 终态单向推进；owner 不信回调。沙箱侧 `TRANSCODE_CALLBACK_URL` 配置后才回调。
+- **安全红线**：直传后服务端无本地副本，元数据标 `probe_status=client` 仅供展示；转码时 `transcode()` 仍重新 `probe_metadata` 覆盖，不得弱化。
+- **待实测**：真实桶 attachment 行为、多段 PUT 的 CORS、沙箱出方向到 129 连通性（需凭证与环境）。
+- 测试：`test_obs_sdk.py` / `test_obs_direct_upload.py` / `test_transcode_callback.py`；全量 511 passed / 6 skipped。
+
 ## 六、常用验证
 
 - 本机：`uv run pytest tests -q`、`uvx ruff@0.14.4 check .`

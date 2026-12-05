@@ -2,7 +2,15 @@
 
 > 版本：**v0.2（决策已确认）**　|　日期：2026-12-05
 > 基线：`origin/main` @ `2462b21`（本地与远端一致，工作树干净）
-> 状态：**仅计划，未改动任何代码**。
+> 状态：**代码改造已完成 3 个切片并通过测试**，真实桶/沙箱连通性待实测（见下）。
+>
+> **实施进度（2026-12-05）**：
+> - ✅ 切片 1（commit `184b3f3`）：引入 `esdk-obs-python`，新增 `app/obs_sdk.py` 封装；下载改带 `response-content-disposition=attachment` 的 OBS 直链，前端直链放行，同源票据保留兼容。
+> - ✅ 切片 2（commit `97883ae`）：上传改 OBS 多段直传 + complete HEAD 核验；前端 `putToObs` + `uploadFileChunked` 直传分支；元数据标 `probe_status=client`，转码仍重新 `probe_metadata`。
+> - ✅ 切片 3（commit `0f9c7f1`）：新增 `POST /api/internal/jobs/{job_id}/callback`（HMAC + 时间窗 + nonce 去重 + 终态单向推进 + owner 不随回调）；沙箱侧 `_notify_transcode_callback` 在转码收尾调用。
+> - ✅ 配套：`deploy/Caddyfile.129` 增加 `/api/internal/*` 路由（body 1MB）并纳入 `log_skip`；README 链路与能力表更新。
+> - ⏳ 待实测（需凭证/环境）：真实桶的 attachment 行为、多段 PUT 的 CORS、沙箱出方向到 129 的连通性。
+> - 测试：新增 `test_obs_sdk.py`（6）、`test_obs_direct_upload.py`（6）、`test_transcode_callback.py`（8）；全量 511 passed / 6 skipped，ruff 全过。
 >
 > **已确认决策（2026-12-05）**：
 > 1. **转码留在沙箱 pod** —— 129 配置不够，不承担转码。因此必须新建"沙箱 → 129"的状态回传通道（见 3.3，这是本次新增的第二条链路）。

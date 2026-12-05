@@ -36,7 +36,7 @@ POST /api/transcode ── 服务端 FFmpeg ── OBS 双桶 ── 同源签�
 | 截帧 | 按数量/帧率/秒数/完整逐帧；默认 SDR JPG，HDR 可出 10-bit JXL/AVIF；ZIP 打包 |
 | 水印 | 文字、图片、全屏斜纹、隐形（护画质）/隐形（抗压缩）两档；多变体一图一样式打包 |
 | 色彩 | HDR 默认原样保留（不改标签/不降位深）、Dolby Vision RPU + dvvC 保留、`mett/mebx` 数据轨搬运 |
-| 分发 | 分片上传（单片 2MB，单文件上限 2GB）、OBS 双桶隔离、短时签名 + 过期即删、同源票据下载 |
+| 分发 | OBS 多段直传（分片 8MB，单文件上限 2GB，断点续传）、OBS 双桶隔离、短时签名 + 过期即删、带 attachment 的直链下载（同源票据兜底） |
 | 安全 | 会话隔离、对象归属校验、口令换 token、限流与并发闸、日志脱敏、CSP |
 
 **明确边界**：无内容审核；全进程内状态（单实例，重启丢任务与票据）；视频不做隐形水印；逐帧动态 HDR 元数据（CUVA 005.1）不随截图保留；转码提交后不可取消。高光识别会把抽帧发给视觉模型，页面已明示免责声明。
@@ -90,8 +90,11 @@ uv run python run.py
 ## 三、工作链路
 
 ```text
-1. 上传：POST /api/uploads/init → PUT .../chunks/N → POST .../complete
-         → ffprobe 探测 → 上传桶 input/{upload_id}/{filename} → 轮询 status 到 ready
+1. 上传：POST /api/uploads/init → 服务端签发 OBS 多段预签名 URL
+         → 浏览器逐段 PUT 直传 OBS（媒体字节不经过应用服务器）
+         → POST .../complete（带分段 ETag 清单）
+         → 服务端 CompleteMultipartUpload 合并 + HEAD 核验大小 → 轮询 status 到 ready
+         （SDK/凭证不就绪时回退旧链路：PUT .../chunks/N → 服务端合并后传 OBS）
 
 2. 计划：POST /api/plans { prompt, media }
          → 意图命中（裁剪/GIF/逐帧/缩放）走规则引擎，否则走 LLM
@@ -103,9 +106,12 @@ uv run python run.py
          → 下载源 → FFmpeg（水印/裁剪/GIF/逐帧/音频/格式/HDR/DV）
          → 上传成品桶 → 签名 URL + 过期删除调度 → 报告与 ZIP
 
-4. 下载：GET /api/transcode/{job_id}/status 拿到同源票据
-         → GET /api/files/{token} 从 OBS 拉取并流式返回
+4. 下载：GET /api/transcode/{job_id}/status 拿到 OBS 直链
+         → 直链带 response-content-disposition=attachment，浏览器点击即落盘
+         （同源票据 /api/files/{token} 保留兼容）
 ```
+
+> **2026-12-05 OBS 直传直链改造**：媒体字节只在浏览器与 OBS 之间流动，服务器只处理小 JSON。上传完成以**服务端 complete 的 HEAD 核验通过**为准（不是前端自述）；直传后服务端无本地副本，元数据标记为客户端探测，转码时仍以 `probe_metadata` 重新探测覆盖。设计与决策见 `docs/OBS_DIRECT_UPLOAD_PLAN.md`。
 
 ### 计划数据契约
 
