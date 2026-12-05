@@ -9,15 +9,15 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261205a";
-import { bindAccessTrigger } from "./access.js?v=20261205a";
-import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261205a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261205a";
-import { setupVideoPlayers } from "./player.js?v=20261205a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261205a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261205a";
-import { installTicketDownloads } from "./download.js?v=20261205a";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261205a";
+} from "./core.js?v=20261205b";
+import { bindAccessTrigger } from "./access.js?v=20261205b";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261205b";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261205b";
+import { setupVideoPlayers } from "./player.js?v=20261205b";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261205b";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261205b";
+import { installTicketDownloads } from "./download.js?v=20261205b";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261205b";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -55,6 +55,28 @@ function getAccessToken() {
   return access;
 }
 
+/** 直传一片到 OBS，返回 ETag（多段合并必需）。带超时与取消，不经过应用服务器。 */
+async function putToObs(url, blob, timeoutMs, signal) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const res = await fetch(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: blob,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`云端返回 HTTP ${res.status}`);
+    // ETag 必须在 OBS 桶 CORS 的 ExposeHeader 里，否则这里读到 null
+    return res.headers.get("ETag") || "";
+  } finally {
+    window.clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** 分片上传：绕过反向代理单请求约 30s 的上限，OBS 入库在服务端后台完成 */
 async function uploadFileChunked(file, onProgress = null, signal = null) {
   const opts = (base, timeoutMs) => (signal ? { ...base, signal, timeoutMs } : { ...base, timeoutMs });
@@ -70,6 +92,9 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
   const uploadId = init.upload_id;
   const chunkSize = init.chunk_size || 4 * 1024 * 1024;
   const total = file.size;
+  // OBS 直传模式：init 已签发各段预签名 URL，字节直接 PUT 到 OBS，不经过本服务
+  const directParts = init.mode === "obs_direct" ? (init.parts || []) : null;
+  const uploadedParts = [];
   for (let offset = 0, index = 0; offset < total; offset += chunkSize, index += 1) {
     const blob = file.slice(offset, Math.min(offset + chunkSize, total));
     let attempt = 0;
@@ -78,12 +103,20 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
     while (attempt < 3 && !ok) {
       if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
       try {
-        // 每个分片都带超时：挂起的请求不会自己失败，不加超时重试循环永远进不去。
-        await fetchJson(`/api/uploads/${uploadId}/chunks/${index}`, opts({
-          method: "PUT",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: blob,
-        }, CHUNK_TIMEOUT_MS));
+        if (directParts) {
+          // 直传：PUT 到 OBS 预签名地址，收 ETag 供 complete 合并
+          const part = directParts[index];
+          if (!part) throw new Error(`缺少第 ${index + 1} 段的直传地址`);
+          const etag = await putToObs(part.url, blob, CHUNK_TIMEOUT_MS, signal);
+          uploadedParts.push({ partNumber: part.partNumber, etag });
+        } else {
+          // 每个分片都带超时：挂起的请求不会自己失败，不加超时重试循环永远进不去。
+          await fetchJson(`/api/uploads/${uploadId}/chunks/${index}`, opts({
+            method: "PUT",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: blob,
+          }, CHUNK_TIMEOUT_MS));
+        }
         ok = true;
       } catch (err) {
         if (signal?.aborted) throw new DOMException("上传已取消", "AbortError");
@@ -99,7 +132,22 @@ async function uploadFileChunked(file, onProgress = null, signal = null) {
     const _progress = `${formatSize(total / 1024 / 1024)} MB · 上传中 ${Math.min(percent, 100)}%`;
     if (onProgress) onProgress(_progress); else dom.fileMeta.textContent = _progress;
   }
-  await fetchJson(`/api/uploads/${uploadId}/complete`, opts({ method: "POST" }, QUICK_TIMEOUT_MS));
+  // complete：直传带分段 ETag 清单 + 前端探测的元数据（服务端合并并 HEAD 核验）；
+  // 元数据仅供展示与预估，转码时服务端会重新 ffprobe 覆盖。
+  // 旧路径保持空 body。
+  const completePayload = directParts ? {
+    parts: uploadedParts,
+    media: {
+      duration_seconds: state.uploadedMedia?.duration_seconds ?? null,
+      width: state.uploadedMedia?.width ?? null,
+      height: state.uploadedMedia?.height ?? null,
+    },
+  } : null;
+  await fetchJson(`/api/uploads/${uploadId}/complete`, opts(completePayload ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(completePayload),
+  } : { method: "POST" }, QUICK_TIMEOUT_MS));
   const _clouding = `${formatSize(total / 1024 / 1024)} MB · 云端入库中…`;
   if (onProgress) onProgress(_clouding); else dom.fileMeta.textContent = _clouding;
   const deadline = Date.now() + 15 * 60 * 1000;

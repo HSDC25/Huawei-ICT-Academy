@@ -851,6 +851,9 @@ def llm_probe(request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------
 
 UPLOAD_CHUNK_SIZE = max(1, int(os.getenv("UPLOAD_CHUNK_SIZE_MB", "2"))) * 1024 * 1024
+# OBS 直传的分片大小：8MB，比中转分片（2MB）大，减少预签名签发与请求次数。
+# 2GB 文件 = 250 段（OBS 多段上限 10000，余量充足）。
+DIRECT_UPLOAD_PART_SIZE = max(1, int(os.getenv("DIRECT_UPLOAD_PART_SIZE_MB", "8"))) * 1024 * 1024
 _upload_sessions: dict[str, dict] = {}
 
 # 图片水印素材：MIME + 扩展名白名单（水印支持 PNG/JPG/WEBP）
@@ -1018,6 +1021,71 @@ def _process_chunked_upload(upload_id: str, session: dict, local_path: Path) -> 
         _release_upload_reservation(session)
 
 
+def _complete_direct_upload(upload_id: str, session: dict, payload: dict) -> JSONResponse:
+    """OBS 直传的 complete：合并多段 + HEAD 核验 + 落 upload_records。
+
+    与旧链路的分界：媒体字节已由浏览器直接 PUT 到 OBS，本服务不再经手内容。
+    "上传完成"的权威时间点是**本函数 HEAD 核验通过**的那一刻，
+    而不是前端最后一片 PUT 成功的那一刻（前端自述不可信，必须服务端核验）。
+    """
+    from . import obs_sdk
+
+    object_key = session["obs_key"]
+    obs_upload_id = session["obs_upload_id"]
+    expected_size = int(session.get("size_bytes") or 0)
+    expected_parts = int(session.get("expected_parts") or 0)
+    parts = payload.get("parts") or []
+    if not isinstance(parts, list) or not parts:
+        raise HTTPException(status_code=400, detail="缺少分段清单 (parts)。")
+    if expected_parts and len(parts) != expected_parts:
+        raise HTTPException(status_code=400, detail="分段数量与声明大小不匹配，请重试。")
+
+    # 1. 合并多段（CompleteMultipartUpload）
+    if not obs_sdk.complete_multipart(object_key, obs_upload_id, parts, bucket=settings.obs_bucket_upload):
+        raise HTTPException(status_code=409, detail="云端合并失败，请重试。")
+
+    # 2. HEAD 核验：对象必须存在且大小与 init 声明一致，挡住伪造 upload_id / 少传
+    head = obs_sdk.head_object(object_key, bucket=settings.obs_bucket_upload)
+    if head is None:
+        raise HTTPException(status_code=409, detail="云端对象尚未就绪，请稍后重试。")
+    actual = head.get("size")
+    if expected_size and actual is not None and int(actual) != expected_size:
+        raise HTTPException(status_code=409, detail="云端文件大小与声明不一致，请重新上传。")
+
+    # 3. 元数据：直传后服务端没有本地副本，无法 ffprobe。
+    #    前端 <video>/<img> 探测值仅用于展示与耗时预估；转码时 transcode() 会重新
+    #    probe_metadata(source_path) 覆盖（transcode_service.py:2773），权威值以转码侧为准。
+    client_media = payload.get("media") or {}
+    if not isinstance(client_media, dict):
+        client_media = {}
+    media_info = {
+        "upload_id": upload_id,
+        "filename": session["filename"],
+        "content_type": session["content_type"] or "video/mp4",
+        "size_bytes": expected_size,
+        "size_mb": round(expected_size / 1024 / 1024, 2),
+        "duration_seconds": client_media.get("duration_seconds"),
+        "width": client_media.get("width"),
+        "height": client_media.get("height"),
+        "codec": client_media.get("codec"),
+        "kind": "image" if session.get("is_image") else "upload",
+        "is_image": bool(session.get("is_image")),
+        # 标记元数据来自客户端、尚未服务端核验；转码时会以真实 ffprobe 覆盖
+        "probe_status": "client",
+        "obs_key": object_key,
+        "preview_url": sign_url_only(
+            object_key, settings.preview_url_ttl_seconds, bucket=settings.obs_bucket_upload
+        ) or "",
+    }
+    media_info["owner"] = str(session.get("owner") or "")
+    _remember(upload_records, upload_id, media_info)
+    session["media"] = media_info
+    session["state"] = "ready"
+    # 与 _process_chunked_upload 一致：入库结束释放全局预留额度
+    _release_upload_reservation(session)
+    return JSONResponse(content={"upload_id": upload_id, "state": "ready"})
+
+
 @app.post("/api/uploads/init")
 async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> JSONResponse:
     _require_access(request)
@@ -1044,6 +1112,49 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
     # P1-d：先占全局额度再建目录；额度不足直接 507，不产生任何残留。
     _reserve_upload(int(payload.size_bytes))
     upload_id = uuid.uuid4().hex[:16]
+
+    # OBS 直传（多段上传）：媒体字节不经过本服务，浏览器直接 PUT 到 OBS。
+    # SDK/凭证不就绪或 initiate 失败时回退本地分片旧链路，保证本地/测试环境可用。
+    from . import obs_sdk
+
+    if obs_sdk.sdk_ready():
+        object_key = obs_key(upload_id, filename, "input")
+        obs_upload_id = obs_sdk.initiate_multipart(object_key, content_type=payload.content_type)
+        if obs_upload_id:
+            part_size = DIRECT_UPLOAD_PART_SIZE
+            expected_parts = (payload.size_bytes + part_size - 1) // part_size
+            parts = [
+                {
+                    "partNumber": i + 1,
+                    "url": obs_sdk.sign_upload_part_url(object_key, obs_upload_id, i + 1),
+                }
+                for i in range(expected_parts)
+            ]
+            _upload_sessions[upload_id] = {
+                "owner": _request_subject(request),
+                "filename": filename,
+                "content_type": payload.content_type,
+                "size_bytes": payload.size_bytes,
+                "reserved": int(payload.size_bytes),
+                "expected_parts": expected_parts,
+                "received_bytes": 0,
+                "is_image": is_image,
+                "parts": 0,
+                "state": "uploading",
+                "created": monotonic(),
+                # 直传模式：complete 走 _complete_direct_upload，不合并本地分片
+                "mode": "obs_direct",
+                "obs_key": object_key,
+                "obs_upload_id": obs_upload_id,
+            }
+            return JSONResponse(content={
+                "upload_id": upload_id,
+                "chunk_size": part_size,
+                "mode": "obs_direct",
+                "parts": parts,
+            })
+        _log.info("[upload] OBS 直传 initiate 失败，回退本地分片")
+
     local_dir = settings.upload_dir / upload_id
     (local_dir / "chunks").mkdir(parents=True, exist_ok=True)
     # M-2: 一次性算出期望分片数；后续 PUT 只能落在 [0, expected_parts) 内。
@@ -1128,6 +1239,18 @@ async def complete_chunked_upload(upload_id: str, request: Request) -> JSONRespo
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
     if session.get("state") != "uploading":
         raise HTTPException(status_code=409, detail="上传会话状态异常。")
+
+    # OBS 直传模式：媒体字节已由浏览器直接 PUT 到 OBS，不走本地分片合并。
+    # 与旧链路的唯一区别是"字节在哪"，complete 的语义不变：服务端核验后才 ready。
+    if session.get("mode") == "obs_direct":
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - 空 body / 非 JSON 统一按空 dict 走参数校验
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        return _complete_direct_upload(upload_id, session, payload)
+
     upload_dir = settings.upload_dir / upload_id
     chunk_dir = upload_dir / "chunks"
     expected_parts = int(session.get("expected_parts") or 0)

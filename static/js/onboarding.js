@@ -12,7 +12,7 @@
  * 刻意不做全屏多页引导：工具型单页应用强制引导是负担，且违反「情境触发」原则。
  */
 
-import { dom } from "./core.js?v=20261205a";
+import { dom } from "./core.js?v=20261205b";
 
 const SEEN_KEY = "bukaopu-onboard-seen";
 
