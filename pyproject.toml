@@ -12,6 +12,8 @@ dependencies = [
     "pywavelets>=1.6,<2",
     "blind-watermark>=0.4.4,<1.0",
     "esdk-obs-python>=3.26.6",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow>=13.0.0",
 ]
 
 [dependency-groups]
