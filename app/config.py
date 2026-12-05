@@ -216,6 +216,16 @@ class Settings:
     download_secret: str = field(
         default_factory=lambda: os.getenv("DOWNLOAD_SECRET", "").strip()
     )
+    # 沙箱→129 转码回调：共享密钥（129 与沙箱配同一个值，各自从环境变量读，不入库）。
+    # 为空时回调端点直接 404（不暴露），沙箱侧也不会发起回调。
+    callback_secret: str = field(
+        default_factory=lambda: os.getenv("CALLBACK_SECRET", "").strip()
+    )
+    # 沙箱侧：转码完成后回调 129 的地址（如 https://129.204.17.193）。
+    # 为空表示本机转码或未启用回调（129 自己不设这个值）。
+    transcode_callback_url: str = field(
+        default_factory=lambda: os.getenv("TRANSCODE_CALLBACK_URL", "").strip().rstrip("/")
+    )
     # P1-a：集体口令（ACCESS_TOKEN）是否允许**直接**作为访问身份。
     # 默认关闭：口令只能在 /api/session 里当「登录凭证」换取每人独立的 session token，
     # 之后按会话隔离。置 1 则回到旧行为（同一口令=同一主体，组内不隔离），按需启用。

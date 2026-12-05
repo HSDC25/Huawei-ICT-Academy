@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -1984,6 +1985,129 @@ def _run_transcode_job(
         _settle_fingerprint(fingerprint, result_id)
         # SEC-03：与 start_transcode 里的 acquire 成对，成功失败都要还名额
         _TRANSCODE_SEM.release()
+        # 沙箱→129：转码结束回调。129 配置不够所以转码在沙箱，
+        # 沙箱入方向走隧道（已超限）、出方向不受限，终态由沙箱主动推回 129。
+        # 未配置 TRANSCODE_CALLBACK_URL 时（本机/129 自转码）为 no-op。
+        _entry = _transcode_jobs.get(job_id)
+        if _entry is not None:
+            _notify_transcode_callback(job_id, _entry[1])
+
+
+# ---------------------------------------------------------------------------
+# 沙箱 → 129 转码回调
+# 沙箱入方向走隧道（已超限），出方向不受限，所以转码结果由沙箱主动回调 129。
+# 129 只负责前端 + API + 签发预签名；转码在沙箱（129 配置不够）。
+# ---------------------------------------------------------------------------
+
+# 回调 nonce 去重（防重放）：nonce -> 收到时的 monotonic
+_callback_nonces: OrderedDict[str, float] = OrderedDict()
+_CALLBACK_TS_WINDOW_SECONDS = 300
+
+
+def _callback_signature(job_id: str, ts: str, nonce: str, body: bytes) -> str:
+    """回调签名：HMAC-SHA256(CALLBACK_SECRET, job_id.ts.nonce.body)。"""
+    message = b".".join([job_id.encode(), ts.encode(), nonce.encode(), body])
+    return hmac.new(settings.callback_secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+def _prune_callback_nonces() -> None:
+    cutoff = monotonic() - _CALLBACK_TS_WINDOW_SECONDS * 2
+    for key, ts in list(_callback_nonces.items()):
+        if ts < cutoff:
+            _callback_nonces.pop(key, None)
+
+
+def _notify_transcode_callback(job_id: str, state: dict) -> None:
+    """转码结束后回调 129（沙箱侧）。TRANSCODE_CALLBACK_URL 未配置则跳过。
+
+    只推终态：进行中的进度由 129 自己的轮询展示，不需要每次进度都回调。
+    回调失败只记日志，不能拖垮转码收尾（产物已在 OBS）。
+    """
+    base = settings.transcode_callback_url
+    if not base or not settings.callback_secret:
+        return
+    payload = {
+        "job_id": job_id,
+        "status": state.get("status"),
+        "progress": state.get("progress", 0),
+        "stage": state.get("stage", ""),
+        "result": state.get("result"),
+        "error": state.get("error", ""),
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    ts = str(int(time.time()))
+    nonce = secrets.token_hex(8)
+    signature = _callback_signature(job_id, ts, nonce, body)
+    url = f"{base}/api/internal/jobs/{job_id}/callback"
+    try:
+        httpx.post(
+            url,
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Bukaopu-Timestamp": ts,
+                "X-Bukaopu-Nonce": nonce,
+                "X-Bukaopu-Signature": signature,
+            },
+            timeout=10,
+        )
+    except Exception as exc:  # noqa: BLE001 - 回调失败不能拖垮转码收尾
+        _log.info(f"[Callback] 转码回调失败 job={job_id}: {exc!r}")
+
+
+@app.post("/api/internal/jobs/{job_id}/callback")
+async def transcode_callback(job_id: str, request: Request) -> JSONResponse:
+    """接收沙箱转码回调（129 侧）。
+
+    安全：CALLBACK_SECRET + HMAC-SHA256 + 300s 时间窗 + nonce 去重。
+    归属：owner 以 129 提交任务时的记录为准，**不信回调里带的 owner**。
+    """
+    if not settings.callback_secret:
+        raise HTTPException(status_code=404, detail="Not Found")
+    body = await request.body()
+    ts = request.headers.get("X-Bukaopu-Timestamp", "")
+    nonce = request.headers.get("X-Bukaopu-Nonce", "")
+    signature = request.headers.get("X-Bukaopu-Signature", "")
+    try:
+        ts_val = int(ts)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="缺少或非法的时间戳。") from None
+    if abs(time.time() - ts_val) > _CALLBACK_TS_WINDOW_SECONDS:
+        raise HTTPException(status_code=401, detail="回调时间戳超出允许窗口。")
+    if not nonce or not signature:
+        raise HTTPException(status_code=400, detail="缺少 nonce 或签名。")
+    expected = _callback_signature(job_id, ts, nonce, body)
+    # 常量时间比较，防时序侧信道（与 security.py 的 _safe_compare 同一做法）
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        raise HTTPException(status_code=401, detail="回调签名校验失败。")
+    _prune_callback_nonces()
+    if nonce in _callback_nonces:
+        return JSONResponse(content={"ok": True, "deduplicated": True})
+    _callback_nonces[nonce] = monotonic()
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="回调体不是合法 JSON。") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="回调体必须是 JSON 对象。")
+    entry = _transcode_jobs.get(job_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="转码任务不存在或已过期。")
+    state = entry[1]
+    status = str(payload.get("status") or "")
+    # 终态单向推进：只允许 queued/running → succeeded/failed，不覆盖已有终态
+    if state.get("status") in ("succeeded", "failed"):
+        return JSONResponse(content={"ok": True, "already_terminal": True})
+    if status not in ("succeeded", "failed"):
+        return JSONResponse(content={"ok": True, "ignored": "非终态"})
+    state["status"] = status
+    state["progress"] = 100 if status == "succeeded" else state.get("progress", 0)
+    state["stage"] = payload.get("stage") or ("完成" if status == "succeeded" else "失败")
+    if payload.get("result"):
+        state["result"] = payload["result"]
+    if status == "failed":
+        state["error"] = payload.get("error") or "转码失败。"
+    return JSONResponse(content={"ok": True})
 
 
 @app.post("/api/estimate")
