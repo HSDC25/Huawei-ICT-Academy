@@ -47,7 +47,7 @@ def sdk_ready() -> bool:
     return bool(ak and sk)
 
 
-def _client() -> Any:
+def _client(signature: str | None = None) -> Any:
     """构造 OBS 客户端。每次新建：SDK 的 createSignedUrl 是纯本地签名，开销可忽略；
     且沙箱 STS 会轮换，缓存客户端会拿着过期 token 签名。"""
     ak, sk, token = current_credentials()
@@ -56,13 +56,16 @@ def _client() -> Any:
     server = settings.obs_endpoint
     if not server.startswith("http"):
         server = f"https://{server}"
-    return ObsClient(
+    kwargs: dict[str, Any] = dict(
         access_key_id=ak,
         secret_access_key=sk,
         security_token=token or None,
         server=server,
         timeout=30,
     )
+    if signature:
+        kwargs["signature"] = signature
+    return ObsClient(**kwargs)
 
 
 def _signed_url(res: Any) -> str:
@@ -134,7 +137,7 @@ def sign_upload_part_url(
     if not sdk_ready():
         return ""
     bucket = bucket or settings.obs_bucket_upload
-    res = _client().createSignedUrl(
+    res = _client("v4").createSignedUrl(
         method="PUT",
         bucketName=bucket,
         objectKey=object_key,
