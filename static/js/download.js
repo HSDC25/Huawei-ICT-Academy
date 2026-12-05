@@ -1,13 +1,13 @@
 /**
- * 同源票据下载（/api/files/{token}）的兜底与报错。
+ * 同源票据下载（/api/files/{token}）与 OBS 直链下载的兜底与报错。
  *
- * 2026-11-25 修订：旧实现用 probe + fetchAsBlob 两步走，每次下载消耗 2 个
- * 限流配额，且 blob 方式在某些浏览器/隧道环境下静默失败（不弹下载框）。
- * 新策略：同源链接直接让浏览器原生导航 + Content-Disposition 触发下载，
- * 不拦截、不 probe、不 blob。只在失败时（onerror / 403 / 404）toast 提示。
+ * 2026-12-05 OBS 直链改造：产物签名 URL 现在带 response-content-disposition=attachment，
+ * 浏览器收到该响应头会强制落盘——跨域也能下载，不再需要同源回源或 blob 中转。
+ * 这类链接直接放行给浏览器原生处理（不 probe、不 blob、不占内存）。
  *
- * 跨域 OBS 签名 URL 仍走旧逻辑（probe + blob），因为跨域 <a download> 会被
- * 浏览器忽略 download 属性。
+ * 历史：旧实现用 probe + fetchAsBlob 两步走，每次下载消耗 2 个限流配额，
+ * 且 blob 方式在某些浏览器/隧道环境下静默失败（不弹下载框）。
+ * 不带 attachment 的旧跨域签名 URL 仍保留 probe + blob 兜底。
  */
 import { toast } from "./core.js?v=20261205a";
 
@@ -114,7 +114,10 @@ export function installTicketDownloads() {
     const href = link.getAttribute("href") || "";
     // 同源 /api/files/ 链接：不拦截，让浏览器原生下载
     if (href.startsWith("/api/files/") || href.includes("/api/files/")) return;
-    // 跨域 OBS 签名 URL：走 probe + blob 逻辑
+    // OBS 直链（带 response-content-disposition）：服务端已要求 attachment，
+    // 浏览器原生下载即可落盘，不 probe、不 blob、不占内存
+    if (href.includes("response-content-disposition=")) return;
+    // 不带 attachment 的旧跨域 OBS 签名 URL：走 probe + blob 逻辑
     if (!href.startsWith("http")) return;
     event.preventDefault();
     const filename = link.getAttribute("download") || "";

@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .config import BASE_DIR, settings
 from .logging_utils import get_logger
@@ -620,10 +620,25 @@ def schedule_delete(bucket: str, key: str, delay_seconds: int) -> None:
 def sign_url_autodelete(
     obs_object_key: str, expire_seconds: int | None = None, bucket: str | None = None
 ) -> str:
-    """生成短时签名 URL；URL 过期后自动删除该对象。"""
+    """生成短时签名 URL；URL 过期后自动删除该对象。
+
+    SDK 就绪时改用带 `response-content-disposition=attachment` 的 OBS 直链：
+    跨域 `<a download>` 会被浏览器忽略，而这个响应头能强制落盘，
+    于是产物下载不再必须经过 /api/files/{token} 回源中转（省一次 OBS→服务器→浏览器）。
+    未配置凭证/未装 SDK 时回退 obsutil 签名，保持旧行为。
+    预览请用 sign_url_only（不能 attachment，否则视频无法在线播放）。
+    """
     ttl = int(expire_seconds if expire_seconds is not None else settings.signed_url_ttl_seconds)
     bucket = _resolve_bucket(bucket, settings.obs_bucket_done)
-    url = sign_url(obs_object_key, ttl, bucket=bucket)
+    url = ""
+    # 延迟 import：obs_sdk 依赖本模块的 current_credentials，顶层 import 会成环
+    from .obs_sdk import sdk_ready, sign_download_url
+
+    if sdk_ready():
+        filename = PurePosixPath(obs_object_key).name
+        url = sign_download_url(obs_object_key, filename, bucket=bucket, expires=ttl)
+    if not url:
+        url = sign_url(obs_object_key, ttl, bucket=bucket)
     if url:
         schedule_delete(bucket, obs_object_key, ttl)
     return url
@@ -672,13 +687,12 @@ def _creds_file_is_trusted(path: Path) -> bool:
     return True
 
 
-def refresh_obs_credentials(force: bool = False) -> bool:
-    """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到私有 obsutil 配置。
+def current_credentials() -> tuple[str, str, str]:
+    """读取当前 OBS 凭证：沙箱注入的 STS 优先，其次 .env / 环境变量。
 
-    M-3：凭据不再作为 obsutil 命令行参数出现；写入 0600 配置文件，并通过
-    HOME/OBS_ACCESS_KEY_ID 等环境变量传给子进程。
+    与 refresh_obs_credentials 同一来源；预签名（obs_sdk）与 obsutil 共用，
+    避免两套凭证来源漂移。返回 (ak, sk, token)，未配置时 ak/sk 为空。
     """
-    global _obs_cred_signature, _obs_env
     creds: dict[str, str] = {}
     if _OBS_CRED_FILE.exists() and _creds_file_is_trusted(_OBS_CRED_FILE):
         for line in _OBS_CRED_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -690,6 +704,17 @@ def refresh_obs_credentials(force: bool = False) -> bool:
     ak = creds.get("HW_ACCESS_KEY") or settings.obs_ak
     sk = creds.get("HW_SECRET_KEY") or settings.obs_sk
     token = creds.get("HW_SECURITY_TOKEN") or os.getenv("OBS_TOKEN", "")
+    return ak, sk, token
+
+
+def refresh_obs_credentials(force: bool = False) -> bool:
+    """从沙箱注入的 /tmp/hw_creds.sh 同步 STS 到私有 obsutil 配置。
+
+    M-3：凭据不再作为 obsutil 命令行参数出现；写入 0600 配置文件，并通过
+    HOME/OBS_ACCESS_KEY_ID 等环境变量传给子进程。
+    """
+    global _obs_cred_signature, _obs_env
+    ak, sk, token = current_credentials()
     if not ak or not sk:
         return False
     signature = hashlib.sha256((ak + sk + token).encode()).hexdigest()[:12]
