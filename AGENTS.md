@@ -98,6 +98,7 @@
 - **安全红线**：直传后服务端无本地副本，元数据标 `probe_status=client` 仅供展示；转码时 `transcode()` 仍重新 `probe_metadata` 覆盖，不得弱化。
 - **待实测**：真实桶 attachment 行为、多段 PUT 的 CORS、沙箱出方向到 129 连通性（需凭证与环境）。
 - 测试：`test_obs_sdk.py` / `test_obs_direct_upload.py` / `test_transcode_callback.py`；全量 511 passed / 6 skipped。
+- **2026-12-05 运维脚本加固（D-1）**：`deploy/env-recovery/obs_sync_to_129.sh` 原先把 OBS 凭证拼进 SSH 远程 `sed` 命令、且 `StrictHostKeyChecking=no`。已改为：凭证经 SSH **stdin** 传 3 行（ak/sk/token），远端跑固定 `python3 -c` 脚本（不含凭证、只用双引号且无 `$`）；SSH 改 `accept-new` + 默认持久 `known_hosts`。验证：提取脚本 heredoc 内 REMOTE_PY 用 python 模拟（替换/新增/保留键、文件缺失创建、空 sk 拒绝、特殊字符原样写入）全过；`bash -n` 语法通过。**真实 SSH 推送需目标环境，未在本地执行。** 当前全量基线 514 passed / 6 skipped。
 
 ## 六、常用验证
 
