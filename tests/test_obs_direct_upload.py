@@ -20,7 +20,7 @@ def client() -> TestClient:
 @pytest.fixture()
 def sdk_stub(monkeypatch: pytest.MonkeyPatch):
     """把 OBS SDK 调用全部换成本地桩，不打真实 OBS。"""
-    state = {"head_size": None, "complete_ok": True}
+    state = {"head_size": None, "complete_ok": True, "listed": None}
     monkeypatch.setattr(obs_sdk, "sdk_ready", lambda: True)
     monkeypatch.setattr(obs_sdk, "initiate_multipart", lambda key, **kw: "UID-TEST")
     monkeypatch.setattr(
@@ -31,6 +31,9 @@ def sdk_stub(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         obs_sdk, "head_object", lambda *a, **kw: {"size": state["head_size"], "etag": "e"}
     )
+    # complete 前 list_parts 核验实际字节数、失败时 abort，都要桩掉，避免打真实 OBS。
+    monkeypatch.setattr(obs_sdk, "list_parts", lambda *a, **kw: state["listed"])
+    monkeypatch.setattr(obs_sdk, "abort_multipart", lambda *a, **kw: True)
     return state
 
 
@@ -128,6 +131,18 @@ def test_complete_rejects_when_head_size_missing(client: TestClient, sdk_stub) -
     """HEAD 读不到大小时必须拒绝（审计中危项）：旧逻辑 actual is None 会跳过比较。"""
     data = _init(client)
     sdk_stub["head_size"] = None
+    resp = client.post(f"/api/uploads/{data['upload_id']}/complete", json={
+        "parts": [{"partNumber": 1, "etag": "e1"}, {"partNumber": 2, "etag": "e2"}],
+    })
+    assert resp.status_code == 409, resp.text
+
+
+def test_complete_rejects_listed_size_mismatch(client: TestClient, sdk_stub) -> None:
+    """complete 前 ListParts 核验：已上传分片总字节与声明不符必须 409（防少传/伪造）。"""
+    size = 16 * 1024 * 1024
+    data = _init(client, size)
+    sdk_stub["head_size"] = size
+    sdk_stub["listed"] = [{"partNumber": 1, "size": 1024}, {"partNumber": 2, "size": 1024}]
     resp = client.post(f"/api/uploads/{data['upload_id']}/complete", json={
         "parts": [{"partNumber": 1, "etag": "e1"}, {"partNumber": 2, "etag": "e2"}],
     })
