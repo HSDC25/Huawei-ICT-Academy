@@ -755,7 +755,16 @@ async def harden_response(request: Request, call_next):
 
 
 @app.post("/api/session", response_model=SessionResponse)
-async def create_session(payload: SessionRequest) -> SessionResponse:
+async def create_session(payload: SessionRequest, request: Request) -> SessionResponse:
+    # 登录限流（审计低危项）：集体口令可被暴力猜测，按来源 IP 滑动窗口限频。
+    # 键只用 IP，不把提交的口令当 key（否则限流字典随尝试次数无限膨胀）。
+    _allowed, _retry_after = planner_limiter.allow(f"session:{_client_key(request)}", 10, 60)
+    if not _allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="登录尝试过于频繁，请稍后重试。",
+            headers={"Retry-After": str(_retry_after)},
+        )
     if not settings.download_secret:
         raise HTTPException(status_code=503, detail="登录票据功能未配置。")
     if payload.access_token:
@@ -967,6 +976,19 @@ def _drop_upload_session(upload_id: str) -> None:
 def _prune_upload_sessions() -> None:
     cutoff = monotonic() - 6 * 3600
     for key in [k for k, v in _upload_sessions.items() if v.get("created", 0) < cutoff]:
+        session = _upload_sessions.get(key)
+        # 直传模式：过期会话必须终止 OBS 上未完成的多段上传（审计高危项）。
+        # 否则已上传的分段长期滞留并产生存储费用，而本地只清了内存与磁盘。
+        if session and session.get("mode") == "obs_direct" and session.get("obs_upload_id"):
+            from . import obs_sdk
+
+            # 网络调用丢给有界线程池，prune 本身不阻塞事件循环
+            _UPLOAD_EXECUTOR.submit(
+                obs_sdk.abort_multipart,
+                session["obs_key"],
+                session["obs_upload_id"],
+                bucket=settings.obs_bucket_upload,
+            )
         _drop_upload_session(key)
         # M-2: 会话过期时同步删除磁盘目录，避免只清内存不释放磁盘。
         shutil.rmtree(settings.upload_dir / key, ignore_errors=True)
@@ -1041,16 +1063,33 @@ def _complete_direct_upload(upload_id: str, session: dict, payload: dict) -> JSO
     if expected_parts and len(parts) != expected_parts:
         raise HTTPException(status_code=400, detail="分段数量与声明大小不匹配，请重试。")
 
-    # 1. 合并多段（CompleteMultipartUpload）
+    # 1. complete 前用 ListParts 核验**实际**上传的总字节数。
+    #    预签名 URL 只绑定段号/uploadId，并不限制浏览器实际 PUT 多少字节；
+    #    只有在合并前拦住，才能避免超限字节产生 OBS 存储费用。
+    listed = obs_sdk.list_parts(object_key, obs_upload_id, bucket=settings.obs_bucket_upload)
+    if listed is not None and expected_size:
+        actual_total = sum(int(p.get("size") or 0) for p in listed)
+        if actual_total != expected_size:
+            obs_sdk.abort_multipart(object_key, obs_upload_id, bucket=settings.obs_bucket_upload)
+            raise HTTPException(status_code=409, detail="实际上传大小与声明不一致，请重新上传。")
+
+    # 2. 合并多段（CompleteMultipartUpload）；失败即终止多段，回收已传分段，防 OBS 滞留
     if not obs_sdk.complete_multipart(object_key, obs_upload_id, parts, bucket=settings.obs_bucket_upload):
+        obs_sdk.abort_multipart(object_key, obs_upload_id, bucket=settings.obs_bucket_upload)
         raise HTTPException(status_code=409, detail="云端合并失败，请重试。")
 
-    # 2. HEAD 核验：对象必须存在且大小与 init 声明一致，挡住伪造 upload_id / 少传
+    # 3. HEAD 核验：对象必须存在且大小与 init 声明一致，挡住伪造 upload_id / 少传
     head = obs_sdk.head_object(object_key, bucket=settings.obs_bucket_upload)
     if head is None:
         raise HTTPException(status_code=409, detail="云端对象尚未就绪，请稍后重试。")
     actual = head.get("size")
-    if expected_size and actual is not None and int(actual) != expected_size:
+    # 大小必须严格一致；读不到大小同样判失败（head_object 对非 2xx/缺 size 已返回 None）。
+    # 旧写法 `actual is not None and ...` 会在读不到大小时跳过比较，等于失败开放。
+    if expected_size and (actual is None or int(actual) != expected_size):
+        # 已合并对象与声明不符：删除，避免超限字节滞留 OBS
+        from .obs import delete_from_obs
+
+        delete_from_obs(object_key, bucket=settings.obs_bucket_upload)
         raise HTTPException(status_code=409, detail="云端文件大小与声明不一致，请重新上传。")
 
     # 3. 元数据：直传后服务端没有本地副本，无法 ffprobe。
@@ -1120,7 +1159,10 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
 
     if obs_sdk.sdk_ready():
         object_key = obs_key(upload_id, filename, "input")
-        obs_upload_id = obs_sdk.initiate_multipart(object_key, content_type=payload.content_type)
+        # OBS 网络调用放线程池：同步 SDK 若直接在事件循环里跑会阻塞全服务
+        obs_upload_id = await run_in_threadpool(
+            obs_sdk.initiate_multipart, object_key, content_type=payload.content_type
+        )
         if obs_upload_id:
             part_size = DIRECT_UPLOAD_PART_SIZE
             expected_parts = (payload.size_bytes + part_size - 1) // part_size
@@ -1180,6 +1222,9 @@ async def init_chunked_upload(payload: UploadInitRequest, request: Request) -> J
 async def put_upload_chunk(upload_id: str, index: int, request: Request) -> JSONResponse:
     """P1-d：分片 PUT 豁免全局限流，至少要限制同一素材的并发写，避免被打爆。"""
     session = _upload_sessions.get(upload_id)
+    # 归属校验（审计中危项）：先确认 upload_id 属于当前主体，再动 inflight 计数器与文件。
+    if session is not None:
+        _authorize_subject(request, session.get("owner"), what="上传会话")
     if session is not None and int(session.get("inflight", 0)) >= 4:
         raise HTTPException(status_code=429, detail="同一素材的分片并发过多，请稍后再试。")
     if session is not None:
@@ -1238,6 +1283,9 @@ async def complete_chunked_upload(upload_id: str, request: Request) -> JSONRespo
     session = _upload_sessions.get(upload_id)
     if session is None:
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期。")
+    # 归属校验（审计中危项）：complete 会推进状态/合并 OBS 对象，必须先验归属，
+    # 否则拿到他人 upload_id 就能越权合并/中断别人的上传。
+    _authorize_subject(request, session.get("owner"), what="上传会话")
     if session.get("state") != "uploading":
         raise HTTPException(status_code=409, detail="上传会话状态异常。")
 
@@ -1250,7 +1298,8 @@ async def complete_chunked_upload(upload_id: str, request: Request) -> JSONRespo
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
-        return _complete_direct_upload(upload_id, session, payload)
+        # 整个合并 + HEAD 核验含多次同步 OBS 调用，放线程池，避免阻塞事件循环
+        return await run_in_threadpool(_complete_direct_upload, upload_id, session, payload)
 
     upload_dir = settings.upload_dir / upload_id
     chunk_dir = upload_dir / "chunks"

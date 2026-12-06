@@ -102,3 +102,33 @@ def test_init_falls_back_when_sdk_not_ready(client: TestClient, monkeypatch: pyt
     assert "mode" not in data or data.get("mode") != "obs_direct", data
     assert "parts" not in data, data
     assert data["chunk_size"] == 2 * 1024 * 1024, data
+
+
+def test_complete_rejects_other_owner(client: TestClient, sdk_stub) -> None:
+    """归属校验（审计中危项）：他人 upload_id 不能被当前主体 complete。"""
+    size = 16 * 1024 * 1024
+    resp = client.post(
+        "/api/uploads/init",
+        json={"filename": "video.mp4", "size_bytes": size, "content_type": "video/mp4"},
+        headers={"X-Access-Token": "token-A"},
+    )
+    assert resp.status_code == 200, resp.text
+    upload_id = resp.json()["upload_id"]
+    sdk_stub["head_size"] = size
+    # 另一个主体尝试 complete：归属不符 → 404（不暴露对象是否存在）
+    resp2 = client.post(
+        f"/api/uploads/{upload_id}/complete",
+        json={"parts": [{"partNumber": 1, "etag": "e1"}, {"partNumber": 2, "etag": "e2"}]},
+        headers={"X-Access-Token": "token-B"},
+    )
+    assert resp2.status_code == 404, resp2.text
+
+
+def test_complete_rejects_when_head_size_missing(client: TestClient, sdk_stub) -> None:
+    """HEAD 读不到大小时必须拒绝（审计中危项）：旧逻辑 actual is None 会跳过比较。"""
+    data = _init(client)
+    sdk_stub["head_size"] = None
+    resp = client.post(f"/api/uploads/{data['upload_id']}/complete", json={
+        "parts": [{"partNumber": 1, "etag": "e1"}, {"partNumber": 2, "etag": "e2"}],
+    })
+    assert resp.status_code == 409, resp.text
