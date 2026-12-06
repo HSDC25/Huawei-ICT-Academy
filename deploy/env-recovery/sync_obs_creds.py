@@ -16,17 +16,25 @@ VAULT = "/root/.config/huaweicloud/credentials.json"
 PROJ = "/root/job-envs/sandboxes/codearts-1792833111/bukaopu"
 
 
-def main() -> int:
+def _load_creds():
+    # 优先环境注入的 HW_*（平台刷新的最新 STS）；vault 文件可能停在旧快照，作兜底。
+    eak = (os.environ.get("HW_ACCESS_KEY") or "").strip()
+    esk = (os.environ.get("HW_SECRET_KEY") or "").strip()
+    etk = (os.environ.get("HW_SECURITY_TOKEN") or "").strip()
+    if eak and esk:
+        return eak, esk, etk, "env"
     try:
         d = json.load(open(VAULT, encoding="utf-8"))
     except Exception as exc:  # vault 缺失/损坏：不阻断启动
         print(f"[sync_obs_creds] vault 读取失败: {exc}")
-        return 0
-    ak = str(d.get("ak") or "")
-    sk = str(d.get("sk") or "")
-    tk = str(d.get("securityToken") or "")
+        return "", "", "", "none"
+    return str(d.get("ak") or ""), str(d.get("sk") or ""), str(d.get("securityToken") or ""), "vault"
+
+
+def main() -> int:
+    ak, sk, tk, src = _load_creds()
     if not ak or not sk:
-        print("[sync_obs_creds] vault 缺 ak/sk，跳过")
+        print("[sync_obs_creds] 缺 ak/sk，跳过")
         return 0
 
     # 1) /tmp/hw_creds.sh（0600，原子替换）
@@ -59,7 +67,7 @@ def main() -> int:
                 out.append(f"{k}={v}")
         env.write_text("\n".join(out) + "\n", encoding="utf-8")
 
-    print(f"[sync_obs_creds] 已写入 hw_creds.sh 并同步 .env, ak={ak[:8]}...")
+    print(f"[sync_obs_creds] 已写入 hw_creds.sh 并同步 .env, 源={src}, ak={ak[:8]}...")
     return 0
 
 
