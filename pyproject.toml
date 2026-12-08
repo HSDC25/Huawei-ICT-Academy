@@ -14,6 +14,8 @@ dependencies = [
     "esdk-obs-python>=3.26.6",
     "opencv-python-headless>=5.1.0.95",
     "pillow>=13.0.0",
+    "aiofiles>=25.1.0",
+    "itsdangerous>=2.2.0",
 ]
 
 [dependency-groups]
