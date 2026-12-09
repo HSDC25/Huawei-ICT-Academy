@@ -1,7 +1,7 @@
 # 项目记忆（AGENTS.md）
 
 > 本文件记录这个项目的环境事实与协作约定，供后续会话直接使用。
-> 最近更新：2026-12-06（CODE-02 三层存活判定 + janitor + 门禁变异测试验证）。
+> 最近更新：2026-12-10（评审整改：MP4 音轨只留 AAC、组合需求不再丢意图、口令墙失败不再报成功）。
 >
 > **入库说明（2026-12-06）**：本文件已从 `.gitignore` 移出并入库。仓库是 public 的，
 > 因此**环境事实表只保留协作所需的结构信息，不含可定位到具体机器的值**：
@@ -53,7 +53,7 @@
 - `README.md` / `TECHNICAL_REPORT.md` 已按 `main` @ `4570f5a` 重写：主链路是真实 FFmpeg + OBS，`/api/jobs` 才是模拟；旧「未接 OBS / DevBridge」口径已清除。
 - 本机 `.env` 只有 LLM + `DOWNLOAD_SECRET`，**缺 ACCESS_TOKEN 与 OBS 凭证**，跑不了真实上传/转码；补齐前不要误判为代码 bug。
 - 部署模板已统一（2026-12-01）：`deploy/` 只剩 `bukaopu.service`（`User=Group=ubuntu`）与 `Caddyfile.129`；`yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径统一为 bukaopu。**仅模板层修改，服务器现网未动**，启用前需在目标机验证并 reload。
-- 测试基线：全量 **475 passed / 6 skipped**（2026-12-06）；少量用例因未入库的大文件样本跳过。
+- 测试基线：全量 **569 passed / 6 skipped**（2026-12-10）；少量用例因未入库的大文件样本跳过。
 - `uvx ruff@0.14.4 check .` 已**清零**（2026-12-06 修掉 `9c2a236` 引入的 2 个 S110：把两处 `except Exception: pass` 改为记 warning）。新增 `try`/`except` 时不要静默吞异常——预估长期偏保守这类问题查不出原因就是因为它。
 - 已知缺陷（**2026-12-06 已修复，经过三轮**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。三轮分别是——
   1. **接线**：在 `start_transcode` 的登记入口（`_idem_lock` 内）调用。
@@ -98,7 +98,29 @@
 - **安全红线**：直传后服务端无本地副本，元数据标 `probe_status=client` 仅供展示；转码时 `transcode()` 仍重新 `probe_metadata` 覆盖，不得弱化。
 - **待实测**：真实桶 attachment 行为、多段 PUT 的 CORS、沙箱出方向到 129 连通性（需凭证与环境）。
 - 测试：`test_obs_sdk.py` / `test_obs_direct_upload.py` / `test_transcode_callback.py`；全量 511 passed / 6 skipped。
-- **2026-12-05 运维脚本加固（D-1）**：`deploy/env-recovery/obs_sync_to_129.sh` 原先把 OBS 凭证拼进 SSH 远程 `sed` 命令、且 `StrictHostKeyChecking=no`。已改为：凭证经 SSH **stdin** 传 3 行（ak/sk/token），远端跑固定 `python3 -c` 脚本（不含凭证、只用双引号且无 `$`）；SSH 改 `accept-new` + 默认持久 `known_hosts`。验证：提取脚本 heredoc 内 REMOTE_PY 用 python 模拟（替换/新增/保留键、文件缺失创建、空 sk 拒绝、特殊字符原样写入）全过；`bash -n` 语法通过。**真实 SSH 推送需目标环境，未在本地执行。** 当前全量基线 514 passed / 6 skipped。
+- **2026-12-05 运维脚本加固（D-1）**：`deploy/env-recovery/obs_sync_to_129.sh` 原先把 OBS 凭证拼进 SSH 远程 `sed` 命令、且 `StrictHostKeyChecking=no`。已改为：凭证经 SSH **stdin** 传 3 行（ak/sk/token），远端跑固定 `python3 -c` 脚本（不含凭证、只用双引号且无 `$`）；SSH 改 `accept-new` + 默认持久 `known_hosts`。验证：提取脚本 heredoc 内 REMOTE_PY 用 python 模拟（替换/新增/保留键、文件缺失创建、空 sk 拒绝、特殊字符原样写入）全过；`bash -n` 语法通过。**真实 SSH 推送需目标环境，未在本地执行。**
+
+## 九、2026-12-10 评审整改（音频 / 组合计划 / 口令墙）
+
+评审报告：`靠谱的不靠谱工坊-参赛作品评审报告.docx`（外部，只读，未改动）。与音频审计合并处理。
+
+- **MP4/MOV 音轨只留 AAC（硬规则）**：AC3 / E-AC3 / ALAC（以及 MP2）能写进 MP4 容器，但 **Chrome 实测解码不出声**，表现为"画面正常、没有声音"。旧实现的 `_AUDIO_MP4_OK = {aac, mp3, ac3, eac3, alac, mp2}` 白名单正是这个 bug 的来源。现在：
+  - 政策集中在 `_audio_args_for_container(container, src_audio_codec)` 一处，`_build_transcode_args` / `_build_remux_args` / `clip_video` 全部复用；
+  - **多音轨逐条决策**（`-c:a:0 copy` / `-c:a:1 aac`），不为修一条坏轨把已经兼容的 AAC 轨再压一遍；空列表表示确认无音轨，`None` 表示探测失败（此时保守全转 AAC）；
+  - 成品不再"假设有声"：`probe_metadata` 新增 `audio_codecs`，`_audio_output_problem()` 在"源有音轨但成品没有"或"成品含非 AAC 音轨"时中止并删除坏产物；
+  - 快速裁剪原先 `-c copy` 整条流，会把不兼容音轨原样带进 MP4，现在同样走政策。
+  - 门禁 `tests/test_audio_container_compat.py` 27 条，含 5 条真实 FFmpeg 端到端（AC3→MP4 的换容器/快速裁剪/精确裁剪都必须产出 aac）。**改音频参数必须跑这个文件。**
+- **组合需求不再丢意图（`app/fallback.py`）**：片段/高光分支原先直接 `return`，同句里的"压到 10MB、加文字水印、顺便提取 MP3"只在 warnings 里提一句就丢了。现在片段降级为链上一步（排最前，其余动作基于片段做），与压缩/水印/音频/动图/逐帧合成一条任务链。
+  - "音频用 AAC"这类**编码要求**不得判成"只导出音频"：`_extract_audio_request()` 先找显式动词/短语，再看格式词；"转成 mp3"在已点名视频格式时不算提取。
+  - 点名目标容器即视为转码诉求——即使目标与源同格式（`_video_target` 被清空）也保留 `format=""` 的转码步骤，否则"转成 MP4 并提取 MP3"只剩音频。
+  - `media.frames` 已覆盖的 complete 截帧不再挂重复 `thumbnail`。
+  - 门禁 `tests/test_media_intent.py`（20 条）。
+- **口令墙失败不再报成功（`static/js/session-exchange.js`）**：`/api/session` 的语义是 401/403 拒绝、429 限流、400 缺参数、503 未配置 `DOWNLOAD_SECRET`。旧实现把"除 401/403 外的一切"当成"后端不支持兑换 → 存原口令 → 提示登录成功"，429 也会走进这个分支，用户随后每个请求都 401 却以为已登录。
+  - `classifySessionExchange(status)` 与 `resolveSessionExchange(status, {exchangedToken, fallbackToken})` 是唯一判定来源；`main.js`（链接 `#token=` / `#access=`）与 `access.js`（手动输入）都复用它，**不要再写第二份状态码表**。
+  - 放行只有两条路：换票成功，或 `unsupported` 且手里有原口令可回退。票据路径没有可回退口令，`unsupported` 也算失败。
+  - 门禁 `tests/test_frontend_a11y.py`，其中口令判定用 **node 真实加载模块验行为**（`data:`/`file:` 动态 import）；源码字符串断言只作接线补充——旧字符串门禁在变异测试里漏过"口令被拒仍存原 token"。
+- **前端其余**：语义状态标签中文化（READY/QUEUED/DONE/SERVER OUTPUT 等）；动态弹窗补 `aria-labelledby`；预估弹窗改 DOM 构建，不再 `innerHTML` 拼接口数据；`media.audio` 计入可执行步骤；扩展名徽标认不出时不写死 MP4；转动图能力由"下一阶段"改"已就绪"。
+- **验证**：全量 569 passed / 6 skipped；Ruff 清零；6 处变异（401/403→unsupported、429→unsupported、失败回退原口令、unsupported 忽略回退口令、main.js 忽略判定、access.js 恢复内联状态表）全部被检出。
 
 ## 六、常用验证
 
@@ -120,7 +142,7 @@
 - **CSS 括号必须配平（2026-12-04 教训）**：`styles.css` 曾有一个多余的 `}`，提前闭合了 `@media (max-width: 900px)`，造成三重后果：① 5 条窄屏规则泄漏成全局生效（1440px 桌面端也在用窄屏布局）② 悬空闭合吃掉紧随其后的 `@media (max-width: 590px)` 整块 ③ 该块内 `.brand-copy small { display: none }` 从未生效，窄屏副标题溢出 135.7px。**改完 CSS 用脚本核对大括号深度全程 ≥0 且末尾归零**，光看渲染结果发现不了——被吃掉的整块不会有任何报错。
 - **阈值单一来源（2026-12-04）**：`IMAGE_MAX_MB` / `GIF_MAX_COUNT` / `GIF_MAX_LENGTH` 收进 `app/limits.py`（该模块不 import 任何项目模块，避免 `config` / `models` 循环导入）。`GifBuildRequest` 的约束引用其常量，`/api/health` 的 `limits` 字段下发，前端 `main.js` 用 `applyLimits()` 覆盖兜底。**改这三个值只动 `app/limits.py` 一处**；`tests/test_limits_single_source.py` 会拦住前端再写裸常量或兜底值漂移。
 - **首次使用引导（2026-12-04）**：`static/js/onboarding.js` 承载两件事——三步路径提示（`#pathHint`，**仅首次聚焦输入框时出现**，可关闭，写 `localStorage` 键 `bukaopu-onboard-seen`）与结果区空状态（`#resultEmpty`，与 `#resultSection` 互斥，常驻不记已见）。**刻意不做全屏多页引导**——工具型单页应用强制引导是负担。`tests/test_onboarding.py` 拦住"改回全屏蒙层"与"默认不隐藏"。
-- **静态资源版本号**：全站统一 `20261205a`，且所有 ES module import 必须与 `index.html` 的 `app.js` 入口同号（`tests/test_static_modules.py` 门禁）。改任何 js/css 都要递增。**两个例外**：字体 ttf 固定 `20261127a`（合计 15.7MB，递增会强制全量重下，由 `test_font_version_is_pinned` 守护）；HTML `<script src>` 直接引的非 ES module 脚本（`boot-guard.js`）由 `test_html_script_tags_share_entry_version` 守护——这两个门禁是 2026-12-04 补的，此前 `boot-guard.js` 停在 `20261118a` 无人管。
+- **静态资源版本号**：全站统一 `20261210a`，且所有 ES module import 必须与 `index.html` 的 `app.js` 入口同号（`tests/test_static_modules.py` 门禁）。改任何 js/css 都要递增。**两个例外**：字体 ttf 固定 `20261127a`（合计 15.7MB，递增会强制全量重下，由 `test_font_version_is_pinned` 守护）；HTML `<script src>` 直接引的非 ES module 脚本（`boot-guard.js`）由 `test_html_script_tags_share_entry_version` 守护——这两个门禁是 2026-12-04 补的，此前 `boot-guard.js` 停在 `20261118a` 无人管。
 - **fail2ban 曾实际失效**：jail 读的日志路径与 Caddy 写入路径不一致、filter 名与模板文件名不符，已修。改日志路径时必须同时改 jail。
 - **品牌残留的有意保留项**：`theme.js` 与 `privacy.html` 里的旧键名（迁移必需）、若干"旧实现为 …"的历史注释。复扫时不要把它们当遗漏。
 - **括号体例（2026-12-01 已定）**：**UI 文案用鸿蒙体例**（半角括号 + 括号外半角空格，如 `图片水印素材 (可选)`），**协议/许可正文用国标**（全角，如 `（以下简称"本服务"）`）。改文案时按此分层，不要全站一刀切；`app/fallback.py:178` 的 `strip("（）()…")` 是解析逻辑，**不要动**。
