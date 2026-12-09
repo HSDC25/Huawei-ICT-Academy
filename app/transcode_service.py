@@ -3309,6 +3309,30 @@ def transcode(
                     result["status"] = "failed"
                     result["error"] = f"FFmpeg 转码失败: {msg}"
                     return result
+                # P1-1 体积达标：设了目标体积且首遍明显超标时，按比例反算码率再编一遍（仅一次），修"目标3MB实出3.51MB超17%"。
+                if target_mb and output_path.exists():
+                    _sz_first = round(output_path.stat().st_size / 1024 / 1024, 2)
+                    if _sz_first > target_mb * 1.03:
+                        _retry_target = max(0.5, round(target_mb * (target_mb / _sz_first) * 0.95, 3))
+                        _log.info(f"[Transcode] 体积超标 {_sz_first}MB > 目标 {target_mb}MB，按 {_retry_target}MB 重编码一次")
+                        _rargs = _build_transcode_args(
+                            encode_source, output_path, _retry_target, encode_duration, source_size_mb,
+                            watermark_path, _wm_pos, _wm_text, width, height,
+                            is_hdr=is_hdr, color_meta=meta, preserve_hdr=preserve_hdr,
+                            target_height=target_height, wm_style=wm_style, wm_opacity=wm_opacity,
+                            wm_extra=wm_extra, container=video_container,
+                            src_audio_codec=str((meta.get("audio_codec") or "")),
+                        )
+                        _ok2, _msg2 = _run_ffmpeg_progress(
+                            _rargs, min(1800, max(60, int(deadline - time.monotonic()))),
+                            encode_duration, lambda p: report(16 + p * 0.66, "转码中(体积重试)"))
+                        if _ok2 and output_path.exists():
+                            _sz_retry = round(output_path.stat().st_size / 1024 / 1024, 2)
+                            result["size_retry"] = True
+                            _tail = "仍略超（素材复杂，已尽力）" if _sz_retry > target_mb * 1.03 else "已达标"
+                            result["warnings"] = result.get("warnings", []) + [
+                                f"目标 {target_mb}MB，已按体积重编码一次，实际 {_sz_retry}MB，{_tail}。"
+                            ]
             # 2c. 杜比视界：重编码不会自动带 RPU/dvvC，必须显式抽注 + 补盒
             if meta.get("dolby_vision"):
                 _dv_ok = False

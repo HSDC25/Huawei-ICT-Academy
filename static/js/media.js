@@ -58,7 +58,11 @@ export function applyMedia(media) {
     // 图片没有 video 元数据，尺寸由 <img> 的 load 事件补（见 main.js）
     dom.sourceSpec.textContent = "图片 · 尺寸待读取";
   } else {
-    dom.sourceSpec.textContent = media.codec ? `${media.codec} · 元数据待读取` : "元数据未知";
+    const _specParts = [];
+    if (media.codec) _specParts.push(String(media.codec).toUpperCase());
+    if (media.size_mb) _specParts.push(`${formatSize(media.size_mb)} MB`);
+    if (media.duration_seconds) _specParts.push(formatDuration(media.duration_seconds));
+    dom.sourceSpec.textContent = _specParts.length ? _specParts.join(" · ") : "规格元数据待探测";
   }
   if (dom.sourceHdr) {
     if (media.is_hdr === true) {

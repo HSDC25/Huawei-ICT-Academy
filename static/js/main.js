@@ -407,6 +407,10 @@ async function selectFile(file) {
 
   dom.fileCard.classList.remove("is-hidden");
   dom.fileName.textContent = file.name;
+  if (dom.fileExtBadge) {
+    const _ext = (file.name.split(".").pop() || "mp4").toUpperCase();
+    dom.fileExtBadge.textContent = /^[A-Z0-9]{2,5}$/.test(_ext) ? _ext : "MP4";
+  }
   dom.fileMeta.textContent = `${formatSize(file.size / 1024 / 1024)} MB · 上传中…`;
   setComposerState("uploading");
   applyMedia({

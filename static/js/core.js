@@ -98,6 +98,7 @@ export const dom = {
   fileCard: $("#fileCard"),
   fileName: $("#fileName"),
   fileMeta: $("#fileMeta"),
+  fileExtBadge: $("#fileExtBadge"),
   fileRetry: $("#fileRetry"),
   fileRemove: $("#fileRemove"),
   // 多图合成 GIF：胶片带 + 结果卡（一次选中 ≥2 张图片时出现）
