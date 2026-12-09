@@ -560,8 +560,25 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
 
     # ── 视频片段操作（裁剪 / 高光）：作为独立主任务，优先于常规转码链 ──
     clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
-    wants_highlight = ("高光" in compact or ("精彩" in compact and "片段" in compact) or "最精彩的" in compact)
+    # P0-1 修复：仅当"高光/精彩/集锦"且伴随剪辑动作词时判定高光裁剪；否则（"高光录像…压2MB加水印截封面"这种描述性"高光"）不短路，落常规链保住压缩/水印/截帧。
+    _clip_verbs = ("剪", "裁", "截取", "挑出", "选出", "剪辑", "抽出", "提取", "片段")
+    wants_highlight = (
+        ("高光" in compact or "精彩" in compact or "集锦" in compact or "最精彩的" in compact)
+        and any(v in compact for v in _clip_verbs)
+    )
     if clip_range or wants_highlight:
+        # P0-1 诚实降级：片段是独立主任务；若同时提了压缩/水印/截帧，本计划不覆盖，如实提示并降置信度（不再固定 0.86）。
+        _extra_intents: list[str] = []
+        if ("压" in compact or "体积" in compact or "大小" in compact) and re.search(r"\d", compact):
+            _extra_intents.append("压缩到目标体积")
+        if "水印" in compact:
+            _extra_intents.append("加水印")
+        if "截" in compact and any(k in compact for k in ("帧", "封面", "截图")):
+            _extra_intents.append("截帧/封面")
+        _clip_conf = 0.86
+        if _extra_intents:
+            _clip_conf = 0.70
+            warnings.append("本次为片段处理计划，以下要求未被包含：" + "、".join(_extra_intents) + "；如需一并处理请拆分为单独请求。")
         if wants_highlight and not clip_range:
             main_step = ActionStep(
                 id="highlight",
@@ -587,7 +604,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             title=title,
             summary=f"识别出片段操作意图，服务端 FFmpeg 将从 OBS 拉取源视频，{'识别高光' if wants_highlight and not clip_range else '按指定时间窗'}裁剪后传回 OBS。",
             preset="clip",
-            confidence=0.86,
+            confidence=_clip_conf,
             pipeline=[
                 ActionStep(id="inspect", tool="video.inspect", title="读取源视频",
                            description="确认时长与 HDR 信息，用于裁剪范围校验。",

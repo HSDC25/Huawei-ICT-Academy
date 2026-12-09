@@ -16,7 +16,7 @@ IMPORT_RE = re.compile(r"""["'](?:\./js/|\./|/static/js/|/js/)([a-z-]+\.js)\?v=(
 ENTRY_RE = re.compile(r"/static/app\.js\?v=([0-9a-z]+)")
 # 2026-12-04 复核 D-01：index.html 用 <script src> 直接引的普通脚本（非 ES module）
 # 原先完全不在门禁内，boot-guard.js 的版本号自 20261118a 起就没人管过。
-# 只约束 /static/js/ 下的脚本；字体 ttf 有意保持独立版本号（见 test_font_version_is_pinned）。
+# 只约束 /static/js/ 下的脚本；字体已改系统字栈、不再加载大 TTF（见 test_font_version_is_pinned）。
 HTML_SCRIPT_RE = re.compile(r"""<script[^>]+src=["'](/static/js/([a-z-]+\.js))\?v=([0-9a-z]+)["']""")
 # 字体刻意不跟随主版本号：两个 ttf 合计约 15.7MB，递增会强制全量重下。
 FONT_RE = re.compile(r"""url\(["']/static/fonts/[^"')]+\?v=([0-9a-z]+)["']\)""")
@@ -68,15 +68,15 @@ def test_html_script_tags_share_entry_version() -> None:
 
 
 def test_font_version_is_pinned() -> None:
-    """字体版本号被有意固定，不随主版本号递增。
+    """P1-2 字体优化守卫（评审报告：首屏 41.5s 主因是两个 ~8MB 的 HarmonyOS TTF）。
 
-    两个 HarmonyOS Sans ttf 合计约 15.7MB；若跟着主版本号走，每次改 CSS/JS
-    都会让所有访客重新下载字体。这里只要求"两处一致且非空"，不要求等于入口版本。
+    已改用系统中文字体栈、移除大 TTF 加载。此测试守卫两点，避免日后又拉回 15.7MB 字体：
+      1) styles.css 不再引用 /static/fonts/*.ttf；
+      2) --font-sans 含系统字体栈兜底。
     """
     css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
-    versions = set(FONT_RE.findall(css))
-    assert versions, "styles.css 里没找到带版本号的字体引用"
-    assert len(versions) == 1, f"字体版本号不一致：{sorted(versions)}"
+    assert not re.search(r"""/static/fonts/[^"')]+\.ttf""", css), "styles.css 仍在加载大体积 TTF（首屏会卡）"
+    assert "--font-sans" in css and "sans-serif" in css, "--font-sans 缺少系统字体栈兜底"
 
 
 def test_upload_guard_blocks_concurrent_uploads() -> None:

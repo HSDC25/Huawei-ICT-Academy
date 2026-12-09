@@ -969,6 +969,7 @@ def probe_metadata(path: Path) -> dict[str, Any]:
         return {}
     streams = raw.get("streams", [])
     vs = next((s for s in streams if s.get("codec_type") == "video"), None)
+    as_ = next((s for s in streams if s.get("codec_type") == "audio"), None)
     fmt = raw.get("format", {})
     if not vs:
         return {}
@@ -1014,6 +1015,7 @@ def probe_metadata(path: Path) -> dict[str, Any]:
         "fps": round(fps, 3) if fps > 0 else None,
         "total_frames": total_frames or None,
         "codec": str(vs.get("codec_name") or "")[:24] or None,
+        "audio_codec": ((str(as_.get("codec_name") or "")[:24]) or None) if as_ else None,
         "is_hdr": hdr_info["is_hdr"],
         "dv_profile": hdr_info["dv_profile"],
         "dv_level": hdr_info["dv_level"],
@@ -1109,6 +1111,7 @@ def _build_transcode_args(
     wm_opacity: float = 1.0,
     wm_extra: dict | None = None,
     container: str = "mp4",
+    src_audio_codec: str = "",
 ) -> list[str]:
     """构建 ffmpeg 参数。
 
@@ -1130,6 +1133,12 @@ def _build_transcode_args(
     # QuickTime / Safari 靠这个 tag 认 HEVC，缺了会直接拒播或黑屏。
     # （2026-11-28 修正：上一版写成 container == "mp4"，把 mov 也误伤了。）
     _is_mov_family = str(container or "mp4").lower() in ("mp4", "mov")
+
+    # P0-2 修复：webm(Opus/Vorbis) → mp4 不能 -c:a copy（mp4 不解 Opus/Vorbis → 无声）；
+    # 目标 mp4/mov 且源音频非 mp4 原生编码时强制转 AAC，其余容器保持流拷贝。
+    _AUDIO_MP4_OK = {"aac", "mp3", "ac3", "eac3", "alac", "mp2"}
+    _need_aac = _is_mov_family and str(src_audio_codec or "").lower() not in _AUDIO_MP4_OK
+    audio_args = ["-c:a", "aac", "-b:a", "128k"] if _need_aac else ["-c:a", "copy"]
 
     # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
     scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
@@ -1244,7 +1253,7 @@ def _build_transcode_args(
             f"colorprim={prim}:transfer={trc}:colormatrix={matrix}:range=limited",
             "-color_primaries", prim, "-color_trc", trc, "-colorspace", matrix,
             "-color_range", "tv",
-            "-c:a", "copy",
+            *audio_args,
             "-fps_mode", "passthrough",
         ])
         if _is_mov_family:
@@ -1272,7 +1281,7 @@ def _build_transcode_args(
             "-pix_fmt", "yuv420p",
             "-color_primaries", "bt709", "-color_trc", "bt709",
             "-colorspace", "bt709", "-color_range", "tv",
-            "-c:a", "copy",
+            *audio_args,
             "-fps_mode", "passthrough",
         ])
         if _is_mov_family:
@@ -3283,6 +3292,7 @@ def transcode(
                     wm_opacity=wm_opacity,
                     wm_extra=wm_extra,
                     container=video_container,
+                    src_audio_codec=str((meta.get("audio_codec") or "")),
                 )
                 # 日志措辞必须分清两条路：preserve_hdr 下是原样搬运色彩元数据（不 tonemap），
                 # 只有 preserve_hdr=False 才真做 HLG→SDR 转换。以前一律写 "tone mapping"，
@@ -3349,11 +3359,14 @@ def transcode(
                         result["data_tracks_preserved"] = moved["tracks"]
                         _log.info(f"[DataTrack] 补回 {moved['tracks']} 条数据轨")
                     if moved.get("reason"):
-                        result["warnings"] = result.get("warnings", []) + [str(moved["reason"])]
+                        _log.info(f"[DataTrack] {moved['reason']}")
+                        result["warnings"] = result.get("warnings", []) + [
+                            "本机未随成品保留相机的辅助数据轨（不影响画面与声音）。"
+                        ]
                 except Exception as exc:  # 搬运是增值能力，不能拖垮整条转码
                     _log.info(f"[DataTrack] skipped: {exc!r}")
                     result["warnings"] = result.get("warnings", []) + [
-                        f"数据轨未保留 ({exc})，成品可正常播放。"
+                        "本机未随成品保留相机的辅助数据轨（不影响画面与声音）。"
                     ]
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap

@@ -1,10 +1,4 @@
-@font-face {
-  font-family: "HarmonyOS Sans SC Web";
-  src: url("/static/fonts/HarmonyOS_Sans_SC_Regular.ttf?v=20261127a") format("truetype");
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
+/* 字体优化（评审 P1-2）：移除 2×~8MB TTF 下载（首屏曾 41.5s），改用系统中文字体栈。如需品牌字体请改 WOFF2 + 按实际用字子集化（≤200KB）。 */
 
 /* HarmonyOS Symbol Icons */
 .hmos {
@@ -32,13 +26,7 @@
 .file-remove .hmos, .file-retry .hmos { width: 16px; height: 16px; }
 .run-arrow .hmos { width: 1.3em; height: 1.3em; }
 .report-check .hmos { width: 1.2em; height: 1.2em; filter: invert(1) brightness(1.3); }
-@font-face {
-  font-family: "HarmonyOS Sans SC Web";
-  src: url("/static/fonts/HarmonyOS_Sans_SC_Bold.ttf?v=20261127a") format("truetype");
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
+
 
 :root {
   /* ⚠️ 命名与常见习惯相反，改动前务必看清：
@@ -73,8 +61,8 @@
   --coral-soft: rgba(255, 118, 80, 0.14);
   --warn: #f0b64a;
   --blue: #a8b9ff;
-  --font-sans: "HarmonyOS Sans SC Web", "HarmonyOS Sans SC", "HarmonyOS Sans", "Aptos", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-serif: "HarmonyOS Sans SC Web", "HarmonyOS Sans SC", "Aptos", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-sans: "HarmonyOS Sans SC", "HarmonyOS Sans", "Aptos", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-serif: "HarmonyOS Sans SC", "Aptos", "PingFang SC", "Microsoft YaHei", "Noto Serif CJK SC", serif;
   --font-mono: "Cascadia Code", "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
   --radius-lg: 28px;
   --radius-md: 18px;
