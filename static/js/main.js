@@ -9,15 +9,19 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261205b";
-import { bindAccessTrigger } from "./access.js?v=20261205b";
-import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261205b";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261205b";
-import { setupVideoPlayers } from "./player.js?v=20261205b";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261205b";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261205b";
-import { installTicketDownloads } from "./download.js?v=20261205b";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261205b";
+} from "./core.js?v=20261210a";
+import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20261210a";
+import {
+  SESSION_EXCHANGE_MESSAGES,
+  resolveSessionExchange,
+} from "./session-exchange.js?v=20261210a";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261210a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261210a";
+import { setupVideoPlayers } from "./player.js?v=20261210a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261210a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261210a";
+import { installTicketDownloads } from "./download.js?v=20261210a";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261210a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -408,8 +412,10 @@ async function selectFile(file) {
   dom.fileCard.classList.remove("is-hidden");
   dom.fileName.textContent = file.name;
   if (dom.fileExtBadge) {
-    const _ext = (file.name.split(".").pop() || "mp4").toUpperCase();
-    dom.fileExtBadge.textContent = /^[A-Z0-9]{2,5}$/.test(_ext) ? _ext : "MP4";
+    // 只认真正带点的扩展名；认不出时不能写死 MP4，用户会以为系统确认过格式
+    const _dot = file.name.lastIndexOf(".");
+    const _ext = _dot > 0 ? file.name.slice(_dot + 1).toUpperCase() : "";
+    dom.fileExtBadge.textContent = /^[A-Z0-9]{2,5}$/.test(_ext) ? _ext : "文件";
   }
   dom.fileMeta.textContent = `${formatSize(file.size / 1024 / 1024)} MB · 上传中…`;
   setComposerState("uploading");
@@ -1142,50 +1148,87 @@ async function copyRequestJson() {
   }
 }
 
+/** 写入本次会话的访问令牌；隐私模式等场景下 storage 不可用时静默降级为仅本次请求有效。 */
+function storeAccessToken(token) {
+  try {
+    window.sessionStorage.setItem(ACCESS_KEY, token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 链接登录失败时不要只弹一句 toast 就把用户留在 401 循环里：
+ * 主动打开口令对话框，让用户能直接重输。
+ */
+async function promptForTokenAfterFailure(reason) {
+  toast(reason);
+  try {
+    const token = await requestAccessToken(reason);
+    if (token) toast("口令已更新，可继续操作。");
+  } catch (error) {
+    console.warn("access dialog failed", error);
+  }
+}
+
 async function bootstrapAccess() {
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const directToken = hash.get("token");
   if (directToken) {
-    // P1-a：链接里带的可能是集体口令——先换成独立 session token；
-    // 若后端不支持兑换、或它本身就是 session token，则原样使用。
-    let token = directToken;
+    // 令牌不能留在地址栏/浏览器历史里（审计 S2-16）：先清地址栏，再换票。
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    // P1-a：链接里带的可能是集体口令——先换成独立 session token。
+    // 放行与否全部交给 resolveSessionExchange：旧实现把 429/400 也当成
+    // "后端不支持 → 存原 token → 提示登录成功"，用户随后每个请求都 401。
+    let result;
     try {
       const response = await fetch("/api/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ access_token: directToken }),
       });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.token) token = data.token;
-      }
+      const data = response.ok ? await response.json().catch(() => ({})) : {};
+      result = resolveSessionExchange(response.status, {
+        exchangedToken: data.token || "",
+        fallbackToken: directToken,
+      });
     } catch {
-      // 网络异常时仍按原 token 使用，由后续请求决定是否 401
+      // 网络异常时仍按原口令使用，由后续请求决定是否 401
+      result = { token: directToken, message: "" };
     }
-    window.sessionStorage.setItem(ACCESS_KEY, token);
-    // 令牌不能留在地址栏/浏览器历史里（审计 S2-16）
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    toast("登录成功，本次会话 12 小时内有效。");
+    if (!result.token) {
+      await promptForTokenAfterFailure(result.message || SESSION_EXCHANGE_MESSAGES.failed);
+      return;
+    }
+    const stored = storeAccessToken(result.token);
+    toast(stored
+      ? "登录成功，本次会话 12 小时内有效。"
+      : "登录成功；当前浏览器禁止保存会话，刷新页面后需要重新输入口令。");
     return;
   }
   const ticket = hash.get("access");
   if (!ticket) return;
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  let ticketResult;
   try {
     const response = await fetch("/api/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ticket }),
     });
-    if (!response.ok) {
-      throw new Error("登录链接无效或已过期");
-    }
-    const data = await response.json();
-    window.sessionStorage.setItem(ACCESS_KEY, data.token);
-    toast("登录成功，本次标签页已获得临时访问权限。");
-  } catch (error) {
-    toast(error instanceof Error ? error.message : "登录链接无效或已过期");
+    const data = response.ok ? await response.json().catch(() => ({})) : {};
+    // 票据没有可回退的原口令：后端不支持兑换时同样算失败
+    ticketResult = resolveSessionExchange(response.status, { exchangedToken: data.token || "" });
+  } catch {
+    ticketResult = { token: "", message: "登录服务不可达，请手动输入口令。" };
   }
+  if (!ticketResult.token) {
+    await promptForTokenAfterFailure(ticketResult.message || SESSION_EXCHANGE_MESSAGES.failed);
+    return;
+  }
+  storeAccessToken(ticketResult.token);
+  toast("登录成功，本次标签页已获得临时访问权限。");
 }
 
 /** 页面里是否存在只存活于本标签页、离开就会消失的东西 */

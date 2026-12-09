@@ -111,15 +111,20 @@ def get_logger(name: str) -> _CompatLogger:
     return _CompatLogger(name)
 
 
+def public_error_detail(detail: object, *, where: str = "处理") -> str:
+    """把内部错误细节记入日志，只向客户端返回结论与关联 ID。"""
+    import uuid
+
+    error_id = uuid.uuid4().hex[:8]
+    logging.getLogger("app.error").error(
+        "%s", sanitize(f"[{where}] error_id={error_id}: {detail}")
+    )
+    return f"{where}失败 (错误码 {error_id})。如持续出现请提供该错误码给运维排查。"
+
+
 def public_error(exc: BaseException, *, where: str = "处理") -> str:
     """给客户端看的错误文案：只说结论 + 关联 ID，细节进服务端日志（S2-17）。
 
     旧实现把原始异常（含本地临时路径、OBS 对象键、FFmpeg stderr）直接回显。
     """
-    import uuid
-
-    error_id = uuid.uuid4().hex[:8]
-    logging.getLogger("app.error").error(
-        "%s", sanitize(f"[{where}] error_id={error_id}: {type(exc).__name__}: {exc}")
-    )
-    return f"{where}失败 (错误码 {error_id})。如持续出现请提供该错误码给运维排查。"
+    return public_error_detail(f"{type(exc).__name__}: {exc}", where=where)

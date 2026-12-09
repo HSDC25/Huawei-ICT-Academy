@@ -5,7 +5,11 @@
  * 而且页面一加载就强制弹窗对「只想看看」的用户很不友好（WCAG 2.4.3 / 3.3.1 / 3.3.2）。
  * 现在改成：按需触发（接口 401 或用户点「访问口令」），带 label、错误提示与焦点管理。
  */
-import { ACCESS_KEY } from "./core.js?v=20261205b";
+import { ACCESS_KEY } from "./core.js?v=20261210a";
+import {
+  SESSION_EXCHANGE_MESSAGES,
+  classifySessionExchange,
+} from "./session-exchange.js?v=20261210a";
 
 let dialogEl = null;
 let inputEl = null;
@@ -24,7 +28,7 @@ export function hasAccessToken() {
 /**
  * 用集体口令换独立 session token。
  * 返回 null 表示后端没有兑换能力（未配置 DOWNLOAD_SECRET 等），调用方回退口令直连；
- * 口令错误或服务不可用则抛错，由调用方提示并允许重试。
+ * 口令错误、限流或服务不可用则抛错，由调用方提示并允许重试。
  */
 async function exchangeForSession(secret) {
   let response;
@@ -37,11 +41,11 @@ async function exchangeForSession(secret) {
   } catch {
     return null; // 网络都不可达时不要堵住本地开发
   }
-  if (response.status === 503 || response.status === 404 || response.status === 405) {
-    return null;
-  }
-  if (!response.ok) {
-    throw new Error("口令不正确，请重试。");
+  // 状态码语义只有一处定义：限流不能报成"口令不正确"，否则用户会反复重试。
+  const outcome = classifySessionExchange(response.status);
+  if (outcome === "unsupported") return null;
+  if (outcome !== "exchanged") {
+    throw new Error(SESSION_EXCHANGE_MESSAGES[outcome] || SESSION_EXCHANGE_MESSAGES.failed);
   }
   const data = await response.json();
   return data.token || null;

@@ -1,7 +1,7 @@
-import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261205b";
-import { applyMedia, captureFrames } from "./media.js?v=20261205b";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261205b";
-import { syncResultEmpty } from "./onboarding.js?v=20261205b";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261210a";
+import { applyMedia, captureFrames } from "./media.js?v=20261210a";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261210a";
+import { syncResultEmpty } from "./onboarding.js?v=20261210a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -11,7 +11,7 @@ export function showThinking() {
     box.append(element("div", "thinking-line"));
   }
   dom.timeline.append(box);
-  dom.timelineFooter.textContent = "SERVER / 正在读取素材并生成计划";
+  dom.timelineFooter.textContent = "服务端 / 正在读取素材并生成计划";
   dom.confidenceBar.value = 0;
   dom.confidenceValue.textContent = "—";
 }
@@ -19,11 +19,11 @@ export function showThinking() {
 export function showError(message) {
   dom.timeline.replaceChildren();
   const box = element("div", "run-error");
-  box.append(element("p", "micro-label", "RUN FAILED"));
+  box.append(element("p", "micro-label", "执行失败"));
   box.append(element("h3", "", "这次没有跑起来"));
   box.append(element("p", "", message));
   dom.timeline.append(box);
-  dom.timelineFooter.textContent = "ERROR / 未产生任务计划";
+  dom.timelineFooter.textContent = "出错 / 未产生任务计划";
 }
 
 export async function renderRun(job) {
@@ -46,7 +46,7 @@ export async function renderRun(job) {
   dom.plannerMode.textContent = `${planner.label} · ${planner.mode.toUpperCase()}`;
   dom.plannerMode.classList.toggle("is-llm", planner.mode === "llm");
   dom.plannerMode.classList.toggle("is-fallback", planner.mode === "fallback");
-  setAgentStatus("RUNNING", "is-running");
+  setAgentStatus("执行中", "is-running");
 
   const confidencePercent = Math.round(plan.confidence * 100);
   dom.confidenceValue.textContent = `${confidencePercent}%`;
@@ -67,7 +67,7 @@ export async function renderRun(job) {
     const titleGroup = element("div");
     titleGroup.append(element("strong", "", stage.title));
     titleGroup.append(element("span", "stage-tool", stage.tool.toUpperCase()));
-    const stateLabel = element("span", "stage-state", "QUEUED");
+    const stateLabel = element("span", "stage-state", "排队中");
     topline.append(titleGroup, stateLabel);
     const detail = element("p", "stage-detail", stage.description);
     card.append(topline, detail);
@@ -84,25 +84,25 @@ export async function renderRun(job) {
     return { item, stateLabel, detail };
   });
 
-  dom.timelineFooter.textContent = `PLAN RECEIVED / ${stageViews.length} STEPS`;
+  dom.timelineFooter.textContent = `已收到计划 / 共 ${stageViews.length} 步`;
   await wait(260);
 
   for (let index = 0; index < stageViews.length; index += 1) {
     const view = stageViews[index];
     const stage = plan.pipeline[index];
     view.item.classList.add("is-visible", "is-active");
-    view.stateLabel.textContent = "READY";
+    view.stateLabel.textContent = "就绪";
     view.detail.classList.add("is-running");
-    dom.timelineFooter.textContent = `STEP ${String(index + 1).padStart(2, "0")} / ${stage.tool.toUpperCase()}`;
+    dom.timelineFooter.textContent = `第 ${String(index + 1).padStart(2, "0")} 步 / ${stage.tool.toUpperCase()}`;
     await wait(400);
     view.detail.classList.remove("is-running");
     view.item.classList.remove("is-active");
     view.item.classList.add("is-succeeded");
-    view.stateLabel.textContent = "OK";
+    view.stateLabel.textContent = "完成";
   }
 
-  setAgentStatus("DONE", null);
-  dom.timelineFooter.textContent = `PLAN READY / ${plan.pipeline.length} STEPS`;
+  setAgentStatus("已完成", null);
+  dom.timelineFooter.textContent = `计划就绪 / 共 ${plan.pipeline.length} 步`;
   renderResult(job);
 }
 
@@ -129,19 +129,21 @@ async function renderResult(job) {
   const resizeStep = plan.pipeline.find((step) => step.tool === "media.resize");
   const clipStep = plan.pipeline.find((step) => step.tool === "media.clip");
   const highlightStep = plan.pipeline.find((step) => step.tool === "media.highlight");
+  const audioStep = plan.pipeline.find((step) => step.tool === "media.audio");
   // 截帧数：thumbnail 或 media.frames 都算
   const shotCount = Number(thumbnailStep?.params?.count || framesStep?.params?.count || 0);
   const targetMb = transcodeStep?.params?.max_size_mb;
   const elapsedSeconds = state.planElapsedMs ? state.planElapsedMs / 1000 : null;
 
   // 按操作类型设定计划阶段的标签
-  const hasMediaOp = gifStep || framesStep || resizeStep || clipStep || highlightStep;
+  const hasMediaOp = gifStep || framesStep || resizeStep || clipStep || highlightStep || audioStep;
   const opLabel = transcodeStep ? "待转码"
     : gifStep ? "待生成 GIF"
     : framesStep ? "待逐帧导出"
     : resizeStep ? "待缩放图片"
     : clipStep ? "待裁剪视频"
     : highlightStep ? "待提取高光"
+    : audioStep ? "待提取音频"
     : "保持原码率";
   const outputLabel = transcodeStep ? "待服务端转码"
     : gifStep ? "待生成 GIF 动图"
@@ -149,6 +151,7 @@ async function renderResult(job) {
     : resizeStep ? "待缩放输出图片"
     : clipStep ? "待裁剪输出片段"
     : highlightStep ? "待提取高光片段"
+    : audioStep ? "待提取音频文件"
     : "原视频 (仅水印/截帧)";
 
   dom.resultSection.classList.remove("is-hidden");

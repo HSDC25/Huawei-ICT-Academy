@@ -35,7 +35,7 @@ from .obs import (
 )
 from .planner import plan_fingerprint, sanitize_font_color
 from .dv_meta import patch_mp4_dovi
-from .logging_utils import get_logger
+from .logging_utils import get_logger, public_error_detail
 from . import estimate_calibration
 
 _log = get_logger(__name__)
@@ -115,6 +115,77 @@ def extract_gif_frames(gif: Path, out_dir: Path, fmt: str = "png") -> dict[str, 
     return {"frames": len(frames), "format": ext, "paths": frames}
 
 
+_MOV_FAMILY_CONTAINERS = {"mp4", "mov"}
+_AAC_BITRATE = "128k"
+
+
+def _audio_codec_list(src_audio_codec: str | list[str] | tuple[str, ...] | None) -> list[str] | None:
+    """归一化源音轨编码；None 表示探测失败，[] 表示确认没有音轨。"""
+    if src_audio_codec is None:
+        return None
+    if isinstance(src_audio_codec, str):
+        codec = src_audio_codec.strip().lower()
+        return [codec] if codec else None
+    return [str(codec or "").strip().lower() for codec in src_audio_codec]
+
+
+def _audio_args_for_container(
+    container: str, src_audio_codec: str | list[str] | tuple[str, ...] | None
+) -> list[str]:
+    """按目标容器给全部音轨选择编码参数。
+
+    MP4/MOV 成品只保留 AAC：AC3/E-AC3/ALAC 虽能写入容器，但 Chrome 实测无法解码，
+    会表现为“画面正常但没有声音”。多音轨逐条决策，避免为了修一条坏轨把已经
+    兼容的 AAC 轨再压一遍。
+    """
+    if str(container or "").lower() not in _MOV_FAMILY_CONTAINERS:
+        return ["-c:a", "copy"]
+    codecs = _audio_codec_list(src_audio_codec)
+    if codecs is None:
+        return ["-c:a", "aac", "-b:a", _AAC_BITRATE]
+    if not codecs:
+        return ["-c:a", "copy"]
+    args: list[str] = []
+    for index, codec in enumerate(codecs):
+        if codec == "aac":
+            args += [f"-c:a:{index}", "copy"]
+        else:
+            args += [f"-c:a:{index}", "aac", f"-b:a:{index}", _AAC_BITRATE]
+    return args
+
+
+def _audio_output_problem(
+    source_audio_codec: str | list[str] | tuple[str, ...] | None,
+    output_meta: dict[str, Any],
+    container: str,
+) -> str | None:
+    """返回会破坏“成品有声且可播放”的硬问题；仅提示项由调用方写 warnings。"""
+    if not output_meta or "audio_codecs" not in output_meta:
+        return "无法确认成品音轨，任务已中止。"
+    output_codecs = _audio_codec_list(output_meta.get("audio_codecs")) or []
+    source_codecs = _audio_codec_list(source_audio_codec)
+    if source_codecs and not output_codecs:
+        return "源视频含音轨，但成品未保留音轨，任务已中止。"
+    if str(container or "").lower() in _MOV_FAMILY_CONTAINERS:
+        incompatible = [codec or "未知" for codec in output_codecs if codec != "aac"]
+        if incompatible:
+            return "成品音轨编码不兼容浏览器播放，任务已中止。"
+    return None
+
+
+def _audio_output_warnings(
+    source_audio_codec: str | list[str] | tuple[str, ...] | None,
+    output_meta: dict[str, Any],
+) -> list[str]:
+    source_codecs = _audio_codec_list(source_audio_codec)
+    output_codecs = _audio_codec_list(output_meta.get("audio_codecs")) or []
+    if source_codecs == []:
+        return ["源视频没有音轨，成品无声属于源素材特性。"]
+    if source_codecs and len(output_codecs) < len(source_codecs):
+        return [f"源视频有 {len(source_codecs)} 条音轨，成品保留了 {len(output_codecs)} 条。"]
+    return []
+
+
 def clip_video(
     src: Path, out: Path, start: float, end: float = 0, duration: float = 0,
     precise: bool = False, is_hdr: bool = False, color_meta: dict | None = None,
@@ -128,25 +199,41 @@ def clip_video(
         return {"error": "需指定 end 或 duration。"}
     if start < 0 or dur <= 0:
         return {"error": "时间范围非法。"}
+    source_meta = probe_metadata(src)
+    source_audio_codecs = source_meta.get("audio_codecs") if source_meta else None
+    container = out.suffix.lstrip(".").lower() or "mp4"
     if precise:
         args = _build_transcode_args(
             src, out, None, dur, 0, None, "BottomRight", "",
             (color_meta or {}).get("width", 0) or 640,
             is_hdr=is_hdr, color_meta=color_meta, preserve_hdr=True, target_height=0,
+            container=container, src_audio_codec=source_audio_codecs,
         )
         args = ["-ss", f"{start:.3f}"] + args
         idx = args.index("-y")
         args = args[:idx] + ["-t", f"{dur:.3f}"] + args[idx:]
     else:
-        args = ["-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
-                "-c", "copy", "-avoid_negative_ts", "make_zero", "-y", str(out)]
+        args = [
+            "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+            "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?",
+            "-c:v", "copy", *_audio_args_for_container(container, source_audio_codecs),
+            "-c:s", "copy", "-avoid_negative_ts", "make_zero",
+        ]
+        if container in _MOV_FAMILY_CONTAINERS:
+            args += ["-movflags", "+faststart"]
+        args += ["-y", str(out)]
     ok, msg = _run_ffmpeg(args, timeout=900)
     if not ok or not out.exists():
-        return {"error": f"裁剪失败: {msg[-250:]}"}
+        return {"error": public_error_detail(msg, where="视频裁剪")}
     info = probe_metadata(out)
+    problem = _audio_output_problem(source_audio_codecs, info, container)
+    if problem:
+        out.unlink(missing_ok=True)
+        return {"error": problem}
     return {"width": info.get("width"), "height": info.get("height"),
             "duration_seconds": info.get("duration_seconds"),
             "is_hdr": info.get("is_hdr"), "color_transfer": info.get("color_transfer"),
+            "audio_codecs": info.get("audio_codecs") or [],
             "bytes": out.stat().st_size}
 
 
@@ -969,7 +1056,8 @@ def probe_metadata(path: Path) -> dict[str, Any]:
         return {}
     streams = raw.get("streams", [])
     vs = next((s for s in streams if s.get("codec_type") == "video"), None)
-    as_ = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    as_ = audio_streams[0] if audio_streams else None
     fmt = raw.get("format", {})
     if not vs:
         return {}
@@ -1016,6 +1104,7 @@ def probe_metadata(path: Path) -> dict[str, Any]:
         "total_frames": total_frames or None,
         "codec": str(vs.get("codec_name") or "")[:24] or None,
         "audio_codec": ((str(as_.get("codec_name") or "")[:24]) or None) if as_ else None,
+        "audio_codecs": [str(s.get("codec_name") or "").strip().lower() for s in audio_streams],
         "is_hdr": hdr_info["is_hdr"],
         "dv_profile": hdr_info["dv_profile"],
         "dv_level": hdr_info["dv_level"],
@@ -1111,7 +1200,7 @@ def _build_transcode_args(
     wm_opacity: float = 1.0,
     wm_extra: dict | None = None,
     container: str = "mp4",
-    src_audio_codec: str = "",
+    src_audio_codec: str | list[str] | tuple[str, ...] | None = "",
 ) -> list[str]:
     """构建 ffmpeg 参数。
 
@@ -1132,13 +1221,8 @@ def _build_transcode_args(
     # **mov 也支持**，只有 matroska 两个都不认。hvc1 对 HDR 尤其关键：
     # QuickTime / Safari 靠这个 tag 认 HEVC，缺了会直接拒播或黑屏。
     # （2026-11-28 修正：上一版写成 container == "mp4"，把 mov 也误伤了。）
-    _is_mov_family = str(container or "mp4").lower() in ("mp4", "mov")
-
-    # P0-2 修复：webm(Opus/Vorbis) → mp4 不能 -c:a copy（mp4 不解 Opus/Vorbis → 无声）；
-    # 目标 mp4/mov 且源音频非 mp4 原生编码时强制转 AAC，其余容器保持流拷贝。
-    _AUDIO_MP4_OK = {"aac", "mp3", "ac3", "eac3", "alac", "mp2"}
-    _need_aac = _is_mov_family and str(src_audio_codec or "").lower() not in _AUDIO_MP4_OK
-    audio_args = ["-c:a", "aac", "-b:a", "128k"] if _need_aac else ["-c:a", "copy"]
+    _is_mov_family = str(container or "mp4").lower() in _MOV_FAMILY_CONTAINERS
+    audio_args = _audio_args_for_container(container, src_audio_codec)
 
     # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
     scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
@@ -2231,25 +2315,27 @@ def _watermark_variant_label(style: str, position: str) -> str:
     return pos or "水印"
 
 
-def _build_remux_args(src: Path, dst: Path, container: str, src_audio_codec: str = "") -> list[str]:
-    """纯换容器参数。mp4/mov 目标且源音频非 mp4 原生编码（如 Opus/Vorbis）时：
-    视频流 copy、音频转 AAC。否则 -c copy 会把 Opus/Vorbis 塞进 mp4，
-    文件能生成但多数播放器解不出声（与评审 P0-2「转 mp4 丢音」同类）。"""
-    _AUDIO_MP4_OK = {"aac", "mp3", "ac3", "eac3", "alac", "mp2"}
-    _mov = str(container).lower() in ("mp4", "mov")
-    _ac = str(src_audio_codec or "").strip().lower()
-    if _mov and _ac and _ac not in _AUDIO_MP4_OK:
-        args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-c:s", "copy"]
+def _build_remux_args(
+    src: Path, dst: Path, container: str,
+    src_audio_codec: str | list[str] | tuple[str, ...] | None = "",
+) -> list[str]:
+    """纯换容器参数。MP4/MOV 成品只保留 AAC 音轨，其余音轨逐条转码。"""
+    _mov = str(container).lower() in _MOV_FAMILY_CONTAINERS
+    args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?"]
+    if _mov:
+        args += ["-c:v", "copy", *_audio_args_for_container(container, src_audio_codec), "-c:s", "copy"]
     else:
-        args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c", "copy"]
+        args += ["-c", "copy"]
     if _mov:
         args += ["-movflags", "+faststart"]
     args += ["-y", str(dst)]
     return args
 
 
-def remux_to_container(src: Path, dst: Path, container: str, src_audio_codec: str = "") -> tuple[bool, str]:
+def remux_to_container(
+    src: Path, dst: Path, container: str,
+    src_audio_codec: str | list[str] | tuple[str, ...] | None = "",
+) -> tuple[bool, str]:
     """只换容器、不重编码（`-c copy` 直通）。
 
     对齐 MyApplication2 主页 `shouldStreamCopy()` 的语义：用户说「转成 MKV」时，
@@ -2379,7 +2465,7 @@ def _run_media_ops(
             output_path = out_dir / output_filename
             gi = build_gif(imgs, output_path, fps=fps, max_length=ml)
             if "error" in gi:
-                raise _MediaOpFailed(gi["error"])
+                raise _MediaOpFailed(public_error_detail(gi["error"], where="GIF 合成"))
             media_artifact = "gif"
             op_outputs.append(("gif", output_path, output_filename))
         if frames_step:
@@ -2420,7 +2506,7 @@ def _run_media_ops(
                 ext = fmt if fmt in ("png", "jpg", "jpeg") else "png"
                 fr = extract_gif_frames(source_path, seq2, fmt=ext)
                 if "error" in fr:
-                    raise _MediaOpFailed(fr["error"])
+                    raise _MediaOpFailed(public_error_detail(fr["error"], where="逐帧导出"))
                 frame_files = sorted(seq2.glob(f"frame_*.{ext}"))
             elif want_hdr_frames:
                 # HDR 逐帧：走 _extract_thumbnails 的 HDR 路径；
@@ -2535,7 +2621,7 @@ def _run_media_ops(
                     is_hdr=is_hdr, want_hdr=True, max_length=0, color_meta=meta,
                     mode="count", deadline=deadline)
                 if "error" in fr_result:
-                    raise _MediaOpFailed(fr_result["error"])
+                    raise _MediaOpFailed(public_error_detail(fr_result["error"], where="HDR 首帧提取"))
                 # 找到产出的 HDR 文件作为缩放源
                 hdr_src = sorted(list(seq_r.glob("*.avif")) + list(seq_r.glob("*.jxl")) + list(seq_r.glob("*.jpg")))
                 if not hdr_src:
@@ -2553,7 +2639,7 @@ def _run_media_ops(
             ri = resize_image(frame, output_path, width=rw, max_length=rml,
                               percent=rpct, fmt=rfmt)
             if "error" in ri:
-                raise _MediaOpFailed(ri["error"])
+                raise _MediaOpFailed(public_error_detail(ri["error"], where="图片缩放"))
             if ri.get("warnings"):
                 result["warnings"] = result.get("warnings", []) + list(ri["warnings"])
             media_artifact = "resize"
@@ -2569,13 +2655,16 @@ def _run_media_ops(
             aext = "m4a" if afmt == "m4a" else afmt
             output_filename = f"{stem}.{aext}"
             output_path = out_dir / output_filename
-            _aargs = ["-i", str(source_path), "-vn", "-c:a", _acodec]
+            if _audio_codec_list(meta.get("audio_codecs") if meta else None) == []:
+                raise _MediaOpFailed("源视频没有音轨，无法提取音频。")
+            _aargs = ["-i", str(source_path), "-vn", "-map", "0:a:0?",
+                      "-c:a", _acodec]
             if afmt not in ("wav", "flac"):
                 _aargs += ["-b:a", abit]
             _aargs += ["-y", str(output_path)]
             _aok, _aerr = _run_ffmpeg(_aargs, timeout=600)
             if not _aok or not output_path.exists():
-                raise _MediaOpFailed(f"音频提取失败 (源视频可能没有音轨)：{str(_aerr)[:150]}")
+                raise _MediaOpFailed(public_error_detail(_aerr, where="音频提取"))
             media_artifact = "audio"
             op_outputs.append(("audio", output_path, output_filename))
         if op_outputs:
@@ -2787,7 +2876,9 @@ def transcode(
         source_path = download_from_obs(source_key, tmp / "source", bucket=settings.obs_bucket_upload)
         if not source_path:
             result["status"] = "failed"
-            result["error"] = f"从 OBS 下载源文件失败: {source_key}"
+            result["error"] = public_error_detail(
+                f"从 OBS 下载源文件失败: {source_key}", where="读取源文件"
+            )
             return result
 
         report(13, "读取源视频元数据")
@@ -3041,13 +3132,23 @@ def transcode(
         # 绝不退回"未裁剪"的成品冒充成功。
         encode_source = source_path
         encode_duration = duration
-        if media_op and (watermark_step or transcode_step):
+        media_meta = meta
+        media_duration = duration
+        clip_prepared = False
+        has_encode_step = bool(watermark_step or transcode_step)
+        has_secondary_step = bool(gif_step or frames_step or resize_step or audio_step or thumbnail_step)
+        if media_op and (has_encode_step or has_secondary_step):
             if is_still_source:
                 result["warnings"] = result.get("warnings", []) + [
                     "裁剪仅支持视频源，本次为图片源，已跳过裁剪。"
                 ]
             else:
-                clipped = tmp / "clip" / f"{stem}_clipped.mp4"
+                if has_encode_step:
+                    clipped = tmp / "clip" / f"{stem}_clipped.mp4"
+                else:
+                    output_filename = f"{stem}_clip.mp4"
+                    output_path = tmp / "output" / output_filename
+                    clipped = output_path
                 clipped.parent.mkdir(parents=True, exist_ok=True)
                 ci = clip_video(
                     source_path, clipped, media_op[1]["start"], end=media_op[1]["end"],
@@ -3055,17 +3156,20 @@ def transcode(
                 )
                 if "error" in ci or not clipped.exists():
                     result["status"] = "failed"
-                    result["error"] = "裁剪失败 (与水印/转码组合时): " + str(
-                        ci.get("error") or "未生成片段文件"
-                    )
+                    result["error"] = "裁剪失败: " + str(ci.get("error") or "未生成片段文件")
                     return result
                 encode_source = clipped
-                # 码率按裁剪后的真实时长算，否则整片时长会把片段码率压得过低。
-                encode_duration = float(ci.get("duration_seconds") or 0) or duration
+                media_meta = probe_metadata(clipped) or meta
+                media_duration = float(ci.get("duration_seconds") or 0) or duration
+                encode_duration = media_duration
                 result["clip_applied_before_encode"] = True
-                result["warnings"] = result.get("warnings", []) + [
-                    "裁剪已作为前置步骤执行，水印/转码作用于裁剪后的片段。"
-                ]
+                if has_encode_step:
+                    result["warnings"] = result.get("warnings", []) + [
+                        "裁剪已作为前置步骤执行，水印/转码作用于裁剪后的片段。"
+                    ]
+                else:
+                    clip_prepared = True
+                    frames_source = clipped
         # 图片/动图生成（视频源 → GIF / 逐帧 ZIP / 首帧缩放图）
         # 与转码/水印不再互斥：产物各自独立，统一进入 result["artifacts"]。
         # 单帧签名链接与预览清单：frames/thumbnail 两条分支都要往里写，必须提前初始化
@@ -3086,12 +3190,12 @@ def transcode(
                 frames_step=frames_step,
                 resize_step=resize_step,
                 audio_step=audio_step,
-                source_path=source_path,
-                duration=duration,
-                meta=meta,
-                is_hdr=is_hdr,
-                width=width,
-                height=height,
+                source_path=encode_source,
+                duration=media_duration,
+                meta=media_meta,
+                is_hdr=bool(media_meta.get("is_hdr", is_hdr)),
+                width=int(media_meta.get("width") or width),
+                height=int(media_meta.get("height") or height),
                 stem=stem,
                 tmp=tmp,
                 upload_id=upload_id,
@@ -3113,16 +3217,17 @@ def transcode(
             frames_source = media_frames_source
 
         if media_op and needs_video_encode and not (watermark_step or transcode_step):
-            # 无常规转码需求：直接裁剪生成主输出
-            output_filename = f"{stem}_clip.mp4"
-            output_path = tmp / "output" / output_filename
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            ci = clip_video(source_path, output_path, media_op[1]["start"], end=media_op[1]["end"],
-                            precise=media_op[1]["precise"], is_hdr=is_hdr, color_meta=meta)
-            if "error" in ci:
-                result["status"] = "failed"
-                result["error"] = ci["error"]
-                return result
+            # 无常规转码需求：直接裁剪生成主输出。组合任务已在前置步骤裁好时直接复用。
+            if not clip_prepared:
+                output_filename = f"{stem}_clip.mp4"
+                output_path = tmp / "output" / output_filename
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                ci = clip_video(source_path, output_path, media_op[1]["start"], end=media_op[1]["end"],
+                                precise=media_op[1]["precise"], is_hdr=is_hdr, color_meta=meta)
+                if "error" in ci:
+                    result["status"] = "failed"
+                    result["error"] = ci["error"]
+                    return result
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = output_path  # 从裁剪结果截帧
             report(70, "片段裁剪完成")
@@ -3224,7 +3329,7 @@ def transcode(
                 )
                 if "error" in wi:
                     result["status"] = "failed"
-                    result["error"] = wi["error"]
+                    result["error"] = public_error_detail(wi["error"], where="图片水印")
                     return result
                 if wi.get("warnings"):
                     result["warnings"] = result.get("warnings", []) + list(wi["warnings"])
@@ -3271,6 +3376,7 @@ def transcode(
             # 这是 App 主页 shouldStreamCopy() 的等价逻辑：只有"改封装"这一个诉求时
             # 不该付出重编码的代价。remux 失败不致命，退回常规编码路径。
             _remuxed = False
+            _source_audio_codecs = meta.get("audio_codecs") if meta else None
             if _can_remux_container(
                 source_ext=src_ext,
                 container=video_container,
@@ -3280,7 +3386,9 @@ def transcode(
                 codec_change=codec_change,
             ):
                 _log.info(f"[Transcode] 仅换容器 {src_ext} -> {video_container}，走 -c copy")
-                _rok, _rmsg = remux_to_container(source_path, output_path, video_container, str(meta.get("audio_codec") or ""))
+                _rok, _rmsg = remux_to_container(
+                    source_path, output_path, video_container, _source_audio_codecs
+                )
                 if _rok and output_path.exists():
                     _remuxed = True
                     result["remuxed"] = True
@@ -3305,7 +3413,7 @@ def transcode(
                     wm_opacity=wm_opacity,
                     wm_extra=wm_extra,
                     container=video_container,
-                    src_audio_codec=str((meta.get("audio_codec") or "")),
+                    src_audio_codec=_source_audio_codecs,
                 )
                 # 日志措辞必须分清两条路：preserve_hdr 下是原样搬运色彩元数据（不 tonemap），
                 # 只有 preserve_hdr=False 才真做 HLG→SDR 转换。以前一律写 "tone mapping"，
@@ -3320,7 +3428,7 @@ def transcode(
                     encode_duration, lambda p: report(16 + p * 0.66, "转码中"))
                 if not ok:
                     result["status"] = "failed"
-                    result["error"] = f"FFmpeg 转码失败: {msg}"
+                    result["error"] = public_error_detail(msg, where="视频转码")
                     return result
                 # P1-1 体积达标：设了目标体积且首遍明显超标时，按比例反算码率再编一遍（仅一次），修"目标3MB实出3.51MB超17%"。
                 if target_mb and output_path.exists():
@@ -3334,7 +3442,7 @@ def transcode(
                             is_hdr=is_hdr, color_meta=meta, preserve_hdr=preserve_hdr,
                             target_height=target_height, wm_style=wm_style, wm_opacity=wm_opacity,
                             wm_extra=wm_extra, container=video_container,
-                            src_audio_codec=str((meta.get("audio_codec") or "")),
+                            src_audio_codec=_source_audio_codecs,
                         )
                         _ok2, _msg2 = _run_ffmpeg_progress(
                             _rargs, min(1800, max(60, int(deadline - time.monotonic()))),
@@ -3379,8 +3487,20 @@ def transcode(
                 or not out_meta.get("is_10bit")
             ):
                 result["status"] = "failed"
-                result["error"] = f"HDR 元数据未保留：output={ {k: out_meta.get(k) for k in ('pix_fmt','color_primaries','color_transfer','is_10bit')} }"
+                result["error"] = public_error_detail(
+                    "HDR 色彩元数据未保留: "
+                    + repr({k: out_meta.get(k) for k in ("pix_fmt", "color_primaries", "color_transfer", "is_10bit")}),
+                    where="HDR 校验",
+                )
                 return result
+            audio_problem = _audio_output_problem(_source_audio_codecs, out_meta, video_container)
+            if audio_problem:
+                result["status"] = "failed"
+                result["error"] = audio_problem
+                return result
+            result["warnings"] = result.get("warnings", []) + _audio_output_warnings(
+                _source_audio_codecs, out_meta
+            )
             # 3b. 补回 FFmpeg 写不出的数据轨（鸿蒙/Android 相机的 mett EIS 元数据等）
             # mp4 复用器对 codec=none 的轨直接报 "Could not find tag for codec none"，
             # -tag:d / -strict -2 / +use_metadata_tags 全部救不回来，只能字节级搬 trak。
@@ -3406,7 +3526,7 @@ def transcode(
                         "本机未随成品保留相机的辅助数据轨（不影响画面与声音）。"
                     ]
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
-            frames_source = source_path  # 从源截帧，避免二次解码/二次 tonemap
+            frames_source = encode_source  # 无裁剪时即源片；裁剪组合时取裁剪后的片段
             if watermark_step:
                 # 视频链只并了第一层，计数按实际生效的层数写，不能跟着计划写 6
                 result["watermarks"] = [{
@@ -3432,23 +3552,29 @@ def transcode(
             want_hdr = shot_fmt in ("hdr", "avif", "jxl", "hdr10")
             frames_dir = tmp / "frames"
             max_len = int(thumbnail_step.get("params", {}).get("max_length") or 1920)
-            _log.info(f"[Frames] format={shot_fmt} want_hdr={want_hdr} src_hdr={is_hdr}")
+            thumbnail_meta = media_meta
+            thumbnail_duration = media_duration
+            thumbnail_is_hdr = bool(thumbnail_meta.get("is_hdr", is_hdr))
+            thumbnail_width = int(thumbnail_meta.get("width") or width or 1920)
+            thumbnail_height = int(thumbnail_meta.get("height") or height or 1080)
+            _log.info(f"[Frames] format={shot_fmt} want_hdr={want_hdr} src_hdr={thumbnail_is_hdr}")
             shot_cap, shot_cap_reason = 0, ""
             if shot_mode == "complete":
-                shot_total = int(meta.get("total_frames") or 0) or int(
-                    duration * float(meta.get("fps") or 30.0))
-                src_w = max(1, int(width or 1920))
+                shot_total = int(thumbnail_meta.get("total_frames") or 0) or int(
+                    thumbnail_duration * float(thumbnail_meta.get("fps") or 30.0))
+                src_w = max(1, thumbnail_width)
                 out_w = min(max_len, src_w)
-                out_h = max(1, int(round((height or 1080) * out_w / src_w)))
+                out_h = max(1, int(round(thumbnail_height * out_w / src_w)))
                 shot_cap, shot_cap_reason = _plan_frame_cap(
                     shot_total, out_w, out_h,
                     "avif" if want_hdr else "jpg", frames_dir,
                     max_bytes=quota_available)
                 result["frame_budget"] = shot_cap_reason
             frames = _extract_thumbnails(
-                frames_source, frames_dir, shot_count, duration,
-                is_hdr=is_hdr, want_hdr=want_hdr, max_length=max_len, color_meta=meta,
-                mode=shot_mode, fps_value=shot_fps, max_frames=shot_cap, deadline=deadline,
+                frames_source, frames_dir, shot_count, thumbnail_duration,
+                is_hdr=thumbnail_is_hdr, want_hdr=want_hdr, max_length=max_len,
+                color_meta=thumbnail_meta, mode=shot_mode, fps_value=shot_fps,
+                max_frames=shot_cap, deadline=deadline,
             )
             # 帧数 = 去重后的帧号数量（同帧号可能多后缀：count 有 avif+jxl+jpg；
             # 批量 HDR 有 jxl+jpg；SDR 仅 jpg），按 stem 去重才是真实帧数
@@ -3462,14 +3588,14 @@ def transcode(
             _log.info(f"[Frames] total: {len(frames)} files = {screenshot_count} frames")
             # 逐帧产物的实际分辨率与 CICP 写进报告，外部可直接用 ffprobe 对照核对
             _out_long = max(64, int(max_len or 1920))
-            _src_w = max(1, int(width or meta.get("width") or 1920))
+            _src_w = max(1, thumbnail_width)
             _out_w = min(_out_long, _src_w)
-            _out_h = max(1, int(round((height or meta.get("height") or 1080) * _out_w / _src_w)))
+            _out_h = max(1, int(round(thumbnail_height * _out_w / _src_w)))
             result["frame_resolution"] = f"{_out_w}x{_out_h}"
             result["output_color"] = {
-                "primaries": str(meta.get("color_primaries") or ("bt2020" if is_hdr else "bt709")),
-                "transfer": str(meta.get("color_transfer") or ("arib-std-b67" if is_hdr else "bt709")),
-                "matrix": str(meta.get("color_space") or ("bt2020nc" if is_hdr else "bt709")),
+                "primaries": str(thumbnail_meta.get("color_primaries") or ("bt2020" if thumbnail_is_hdr else "bt709")),
+                "transfer": str(thumbnail_meta.get("color_transfer") or ("arib-std-b67" if thumbnail_is_hdr else "bt709")),
+                "matrix": str(thumbnail_meta.get("color_space") or ("bt2020nc" if thumbnail_is_hdr else "bt709")),
                 "range": "tv",
                 "bit_depth": 10 if want_hdr else 8,
             }

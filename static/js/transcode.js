@@ -1,7 +1,7 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261205b";
-import { fetchJson } from "./api.js?v=20261205b";
-import { paintPreview } from "./media.js?v=20261205b";
-import { syncResultEmpty } from "./onboarding.js?v=20261205b";
+import { dom, formatSize, state, toast } from "./core.js?v=20261210a";
+import { fetchJson } from "./api.js?v=20261210a";
+import { paintPreview } from "./media.js?v=20261210a";
+import { syncResultEmpty } from "./onboarding.js?v=20261210a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -26,7 +26,7 @@ function syncTranscodeButton() {
     dom.transcodeButton.textContent = "开始服务端转码";
   }
   if (!done && !failed) {
-    dom.transcodeStatus.textContent = "READY / 点击开始服务端转码";
+    dom.transcodeStatus.textContent = "就绪 / 点击开始服务端转码";
   }
 }
 
@@ -60,14 +60,14 @@ export function resetTranscode() {
   dom.transcodeButton.textContent = "开始服务端转码";
   dom.transcodeMeter.style.width = "0%";
   dom.transcodeProgress.setAttribute("aria-valuenow", "0");
-  dom.transcodeStatus.textContent = "IDLE / 等待计划";
+  dom.transcodeStatus.textContent = "待命 / 等待计划";
   dom.transcodeNote.textContent = "视频已上传至 OBS；点击转码后服务端 FFmpeg 处理，结果传回 OBS。";
   dom.transcodeTitle.textContent = "服务端 FFmpeg 转码";
   dom.downloadOutput.classList.add("is-hidden");
   dom.downloadOutput.removeAttribute("href");
   dom.simulationChip.classList.remove("is-success");
   dom.resultOverlay.classList.remove("is-success");
-  dom.resultOverlayLabel.textContent = "SERVER OUTPUT";
+  dom.resultOverlayLabel.textContent = "服务端产物";
   dom.resultOverlayNote.textContent = "服务端转码 · 结果存入 OBS";
   // 清理图片预览：上一次可能是图片产物，只退出图片模式，不动 video 的 src
   // （此处 resultSection 已隐藏，重新 load demo.mp4 是白费一次请求）
@@ -103,7 +103,8 @@ export function configureTranscode(plan, media) {
     item.tool === "media.gif" ||
     item.tool === "media.frames" ||
     item.tool === "media.resize" ||
-    item.tool === "media.highlight"
+    item.tool === "media.highlight" ||
+    item.tool === "media.audio"
   );
   state.transcodeStep = step || (hasExecutable ? plan.pipeline.find((item) => !item.tool.endsWith(".inspect") && !item.tool.endsWith(".report")) : null);
   state.transcodeMedia = media || null;
@@ -113,7 +114,7 @@ export function configureTranscode(plan, media) {
     dom.transcodeButton.disabled = true;
     dom.transcodeTitle.textContent = "当前计划没有可执行步骤";
     dom.transcodeNote.textContent = "当前计划没有可执行步骤。";
-    dom.transcodeStatus.textContent = "SKIP / 当前计划不含可执行步骤";
+    dom.transcodeStatus.textContent = "跳过 / 当前计划不含可执行步骤";
     return;
   }
 
@@ -123,7 +124,7 @@ export function configureTranscode(plan, media) {
     const actionName = actionStep ? actionStep.title || actionStep.tool : "媒体操作";
     dom.transcodeTitle.textContent = actionName;
     dom.transcodeNote.textContent = "点击开始执行，服务端 FFmpeg 处理后传回 OBS。";
-    dom.transcodeStatus.textContent = "READY / 点击开始执行";
+    dom.transcodeStatus.textContent = "就绪 / 点击开始执行";
     syncTranscodeButton();
     return;
   }
@@ -151,7 +152,7 @@ export function scheduleEnginePreload() {
   // 服务端模式不需要预加载引擎
   if (dom.localEngine) {
     dom.localEngine.dataset.state = "ready";
-    dom.localEngineCopy.textContent = "服务端 FFmpeg · READY";
+    dom.localEngineCopy.textContent = "服务端 FFmpeg · 就绪";
     dom.localEngineMeter.style.width = "100%";
   }
 }
@@ -167,17 +168,23 @@ function _fmtDuration(sec) {
 
 // 需要用户确认的破坏性提示（当前用于透明图转 JPG）。
 // 返回 "lossless"（自动改用 PNG/WebP）或 "jpg"（确认合成白底）。
+// 动态弹窗标题要能被读屏软件念出来：<dialog> 没有可访问名称时，
+// 屏幕阅读器只会报「对话框」，用户不知道这里要他确认什么。
+let _dialogSeq = 0;
+
 function showLossyWarningDialog(warnings, suggestedFormat) {
   return new Promise((resolve) => {
     const dlg = document.createElement("dialog");
     dlg.className = "access-dialog";
+    const titleId = `lossyDialogTitle-${++_dialogSeq}`;
+    dlg.setAttribute("aria-labelledby", titleId);
     dlg.innerHTML = `
       <form method="dialog" class="access-dialog-form">
-        <h2>⚠ 会丢失透明背景</h2>
+        <h2 id="${titleId}">⚠ 会丢失透明背景</h2>
         <ul data-role="tips" style="margin:0;padding-left:18px;line-height:1.7;"></ul>
         <p style="opacity:.85;">JPG 输出不保留透明通道 (缺少 avifenc 时 AVIF 亦然)。推荐自动改用无损格式 (系统按源图选 PNG/WebP)，透明背景完整保留。</p>
         <div class="access-actions">
-          <button type="button" data-act="lossless" class="download-button">改用无损格式 (自动 ${(suggestedFormat || "png").toUpperCase()})</button>
+          <button type="button" data-act="lossless" class="download-button">改用无损格式 (自动 <span data-role="fmt"></span>)</button>
           <button type="button" data-act="ok" class="download-button">仍然转 JPG (合成白底)</button>
         </div>
       </form>`;
@@ -187,6 +194,9 @@ function showLossyWarningDialog(warnings, suggestedFormat) {
       li.textContent = w.message || String(w);
       list.append(li);
     }
+    // 服务端给的目标格式只走 textContent，不拼进 innerHTML
+    dlg.querySelector('[data-role="fmt"]').textContent =
+      String(suggestedFormat || "png").toUpperCase();
     document.body.append(dlg);
     const done = (val) => { try { dlg.close(); } catch (_) {} dlg.remove(); resolve(val); };
     dlg.querySelector('[data-act="lossless"]').addEventListener("click", () => done("lossless"));
@@ -204,26 +214,63 @@ function showEstimateDialog(est) {
     dlg.className = "access-dialog";
     const opts = est.options;
     const defId = (opts.find((o) => o.id === "balanced") || opts[0]).id;
-    const rows = opts.map((o) => `
-      <label style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--control-line,#3a3a3a);border-radius:12px;cursor:pointer;">
-        <input type="radio" name="est-quality" value="${o.id}" ${o.id === defId ? "checked" : ""}>
-        <span style="flex:1;font-weight:600;">${o.label}</span>
-        <span style="font-variant-numeric:tabular-nums;opacity:.85;">${_fmtDuration(o.est_seconds)}</span>
-      </label>`).join("");
-    dlg.innerHTML = `
-      <form method="dialog" class="access-dialog-form">
-        <h2>⏱ 这个操作可能耗时较长</h2>
-        <p>本次预计导出 <b>${est.frames}</b> 帧。画质越高越慢，可按需选择：</p>
-        <div style="display:grid;gap:8px;margin:2px 0 4px;">${rows}</div>
-        <div class="access-actions">
-          <button type="button" data-act="cancel" class="download-button">取消</button>
-          <button type="button" data-act="ok" class="download-button">按此画质开始</button>
-        </div>
-      </form>`;
+    const titleId = `estimateDialogTitle-${++_dialogSeq}`;
+    dlg.setAttribute("aria-labelledby", titleId);
+
+    const form = document.createElement("form");
+    form.method = "dialog";
+    form.className = "access-dialog-form";
+
+    const heading = document.createElement("h2");
+    heading.id = titleId;
+    heading.textContent = "⏱ 这个操作可能耗时较长";
+
+    const lead = document.createElement("p");
+    lead.append("本次预计导出 ");
+    const frames = document.createElement("b");
+    frames.textContent = String(est.frames ?? "");
+    lead.append(frames, " 帧。画质越高越慢，可按需选择：");
+
+    const list = document.createElement("div");
+    list.style.cssText = "display:grid;gap:8px;margin:2px 0 4px;";
+    for (const o of opts) {
+      const label = document.createElement("label");
+      label.style.cssText = "display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--control-line,#3a3a3a);border-radius:12px;cursor:pointer;";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "est-quality";
+      radio.value = String(o.id);
+      radio.checked = o.id === defId;
+      const name = document.createElement("span");
+      name.style.cssText = "flex:1;font-weight:600;";
+      name.textContent = String(o.label ?? "");
+      const cost = document.createElement("span");
+      cost.style.cssText = "font-variant-numeric:tabular-nums;opacity:.85;";
+      cost.textContent = _fmtDuration(o.est_seconds);
+      label.append(radio, name, cost);
+      list.append(label);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "access-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.dataset.act = "cancel";
+    cancelBtn.className = "download-button";
+    cancelBtn.textContent = "取消";
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.dataset.act = "ok";
+    okBtn.className = "download-button";
+    okBtn.textContent = "按此画质开始";
+    actions.append(cancelBtn, okBtn);
+
+    form.append(heading, lead, list, actions);
+    dlg.append(form);
     document.body.append(dlg);
     const done = (val) => { try { dlg.close(); } catch (_) {} dlg.remove(); resolve(val); };
-    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => done(null));
-    dlg.querySelector('[data-act="ok"]').addEventListener("click", () => {
+    cancelBtn.addEventListener("click", () => done(null));
+    okBtn.addEventListener("click", () => {
       const sel = dlg.querySelector('input[name="est-quality"]:checked');
       done(sel ? sel.value : defId);
     });
@@ -289,7 +336,7 @@ export async function runTranscode() {
   dom.transcodePanel.classList.add("is-running");
   dom.transcodeProgress.setAttribute("aria-valuenow", "0");
   dom.transcodeMeter.style.width = "2%";
-  dom.transcodeStatus.textContent = "PREPARE / 从 OBS 拉取源文件…";
+  dom.transcodeStatus.textContent = "准备 / 从 OBS 拉取源文件…";
   dom.localEngineCopy.textContent = "服务端 FFmpeg · 处理中…";
 
   try {
@@ -299,7 +346,7 @@ export async function runTranscode() {
       throw new Error("缺少 upload_id，请先上传视频。");
     }
 
-    setTranscodeProgress(5, "DOWNLOAD / 从 OBS 拉取源文件…");
+    setTranscodeProgress(5, "下载 / 从 OBS 拉取源文件…");
 
     // 构建转码请求（只带 plan_id，计划本体在服务端）
     const transcodePayload = {
@@ -317,7 +364,7 @@ export async function runTranscode() {
       },
     };
 
-    setTranscodeProgress(15, "TRANSCODE / 服务端 FFmpeg 转码中，请稍候…");
+    setTranscodeProgress(15, "转码 / 服务端 FFmpeg 转码中，请稍候…");
 
     // 执行前预检：破坏性操作（透明图转 JPG）必须先确认，服务端也会二次拦截
     const preflight = await fetchJson("/api/transcode/preflight", {
@@ -362,8 +409,8 @@ export async function runTranscode() {
       setTranscodeProgress(
         pct,
         jobStatus.stage
-          ? `TRANSCODE / ${jobStatus.stage} · ${pct.toFixed(0)}%`
-          : `TRANSCODE / 服务端 FFmpeg 处理中… ${pct.toFixed(0)}%`,
+          ? `转码 / ${jobStatus.stage} · ${pct.toFixed(0)}%`
+          : `转码 / 服务端 FFmpeg 处理中… ${pct.toFixed(0)}%`,
       );
       if (jobStatus.status === "succeeded") {
         result = jobStatus.result;
@@ -387,7 +434,7 @@ export async function runTranscode() {
     const outputFilename = result.output_filename || `${stem}_bukaopu.mp4`;
 
     // 展示结果
-    setTranscodeProgress(90, "UPLOAD / 结果已传回 OBS，生成下载链接…");
+    setTranscodeProgress(90, "回传 / 结果已传回 OBS，生成下载链接…");
 
     const downloadUrl = result.download_url;
     // 同源下载优先：OBS 签名 URL 跨域，`download` 属性会被浏览器忽略，点击变成
@@ -487,42 +534,42 @@ export async function runTranscode() {
     // 操作类型元数据：标签、按钮文案、overlay 文本
     const opMeta = isGif ? {
         label: "GIF 动图", verb: "生成", button: "重新生成 GIF",
-        overlay: "GIF OUTPUT", chip: "服务端 GIF 生成",
+        overlay: "GIF 产物", chip: "服务端 GIF 生成",
         compressionLabel: "GIF 体积", sizesLabel: "源视频 → GIF",
         shotsLabel: "GIF 帧数", dlText: "下载 GIF",
     } : isFrames ? {
         label: "逐帧图集", verb: "导出", button: "重新逐帧导出",
-        overlay: "FRAMES OUTPUT", chip: "服务端逐帧导出",
+        overlay: "逐帧产物", chip: "服务端逐帧导出",
         compressionLabel: "图片总数", sizesLabel: "源视频 → 图集",
         shotsLabel: "已展示", dlText: "下载图集",
     } : isResize ? {
         label: "缩放图片", verb: "生成", button: "重新缩放",
-        overlay: "IMAGE OUTPUT", chip: "服务端图片缩放",
+        overlay: "图片产物", chip: "服务端图片缩放",
         compressionLabel: "输出尺寸", sizesLabel: "源帧 → 缩放",
         shotsLabel: "图片数", dlText: "下载图片",
     } : isAudio ? {
         label: "音频", verb: "提取", button: "重新提取音频",
-        overlay: "AUDIO OUTPUT", chip: "视频转音频",
+        overlay: "音频产物", chip: "视频转音频",
         compressionLabel: "音频大小", sizesLabel: "源视频 → 音频",
         shotsLabel: "—", dlText: "下载音频",
     } : isImageOutput ? {
         label: "图片处理", verb: "处理", button: "重新处理图片",
-        overlay: "IMAGE OUTPUT", chip: "服务端图片处理",
+        overlay: "图片产物", chip: "服务端图片处理",
         compressionLabel: "输出体积", sizesLabel: "源图 → 输出",
         shotsLabel: "输出图片", dlText: "下载图片",
     } : isClip ? {
         label: "裁剪片段", verb: "生成", button: "重新裁剪",
-        overlay: "CLIP OUTPUT", chip: "服务端视频裁剪",
+        overlay: "片段产物", chip: "服务端视频裁剪",
         compressionLabel: "裁剪输出", sizesLabel: "源视频 → 片段",
         shotsLabel: "截帧预览", dlText: "下载片段",
     } : isHighlight ? {
         label: "高光片段", verb: "生成", button: "重新提取高光",
-        overlay: "HIGHLIGHT OUTPUT", chip: "服务端高光提取",
+        overlay: "高光产物", chip: "服务端高光提取",
         compressionLabel: "高光输出", sizesLabel: "源视频 → 高光",
         shotsLabel: "截帧预览", dlText: "下载高光片段包",
     } : {
         label: "转码", verb: "转码", button: "重新转码",
-        overlay: "SERVER OUTPUT", chip: "服务端真实转码",
+        overlay: "服务端产物", chip: "服务端真实转码",
         compressionLabel: "转码输出", sizesLabel: "源文件",
         shotsLabel: "服务端截帧", dlText: "下载文件",
     };
@@ -632,7 +679,7 @@ export async function runTranscode() {
         link.setAttribute("download", a.filename || "artifact");
         const icon = document.createElement("img");
         icon.className = "hmos";
-        icon.src = "/static/icons/download.svg?v=20261205b";
+        icon.src = "/static/icons/download.svg?v=20261210a";
         icon.alt = "";
         link.append(icon);
         const hlReason = a.kind === "highlight" && a.reason
@@ -721,10 +768,10 @@ export async function runTranscode() {
         : "免责声明：高光片段由视觉模型按抽样帧自动挑选，仅代表模型判断，不保证符合您的预期；"
           + "请在发布前自行复核。识别过程会上传抽样画面帧至模型服务。";
       dom.transcodeNote.after(tip);
-      if (failed) dom.transcodeStatus.textContent = "WARN / 未生成高光片段";
+      if (failed) dom.transcodeStatus.textContent = "提醒 / 未生成高光片段";
     }
-    setTranscodeProgress(100, `DONE / ${elapsedSec}s · ${formatSize(outputMb)} MB`);
-    dom.localEngineCopy.textContent = `服务端 FFmpeg · DONE · ${formatSize(outputMb)} MB`;
+    setTranscodeProgress(100, `完成 / ${elapsedSec}s · ${formatSize(outputMb)} MB`);
+    dom.localEngineCopy.textContent = `服务端 FFmpeg · 完成 · ${formatSize(outputMb)} MB`;
     dom.localEngineMeter.style.width = "100%";
     completed = true;
     // 结果级警告（例如 PNG→JPG 透明区域合成白底）必须让用户看得到
@@ -738,7 +785,7 @@ export async function runTranscode() {
     console.error("server transcode failed", error);
     dom.transcodePanel.classList.remove("is-running");
     dom.transcodePanel.classList.add("is-error");
-    dom.transcodeStatus.textContent = `ERROR / ${error instanceof Error ? error.message : "处理失败"}`;
+    dom.transcodeStatus.textContent = `出错 / ${error instanceof Error ? error.message : "处理失败"}`;
     dom.transcodeButton.textContent = "重试";
     dom.localEngineCopy.textContent = "服务端 FFmpeg · 处理失败，可重试";
     toast("服务端处理失败，请查看错误信息。");

@@ -90,3 +90,70 @@ def test_resize_intent() -> None:
     p = build_fallback_plan("缩放图片到800px", media(), mode="local")
     r = next((s for s in p.pipeline if s.tool == "media.resize"), None)
     assert r is not None and r.params["width"] == 800
+
+
+# ── 音频提取意图：只认"另存一份音频"，不认"音频用某编码" ──────────────
+def test_audio_extract_intent() -> None:
+    p = build_fallback_plan("把这段视频提取音频", media(), mode="local")
+    a = next((s for s in p.pipeline if s.tool == "media.audio"), None)
+    assert a is not None and a.params["format"] == "mp3"
+
+
+def test_audio_extract_respects_requested_format() -> None:
+    p = build_fallback_plan("导出音频为 FLAC", media(), mode="local")
+    a = next(s for s in p.pipeline if s.tool == "media.audio")
+    assert a.params["format"] == "flac"
+
+
+def test_codec_mention_is_not_audio_extraction() -> None:
+    """「音频用 AAC / 音轨保持 MP3」是转码参数，不是"只要音频"。"""
+    for prompt in (
+        "把视频转成 MP4，音频用 AAC",
+        "转成 MKV，音轨保持 MP3",
+        "转成 MOV，视频编码 H264，音频 AAC",
+    ):
+        t = tools(prompt)
+        assert "media.audio" not in t, prompt
+        assert any(x.endswith(".transcode") for x in t), prompt
+
+
+def test_video_conversion_plus_audio_extraction() -> None:
+    t = tools("把视频转成 MP4 并提取 MP3")
+    assert any(x.endswith(".transcode") for x in t)
+    assert "media.audio" in t
+
+
+def test_audio_extraction_plus_compression() -> None:
+    t = tools("提取 MP3 并压到 50MB")
+    assert any(x.endswith(".transcode") for x in t)
+    assert "media.audio" in t
+
+
+# ── 组合诉求：片段不再短路丢弃同一句里的其它要求 ──────────────────────
+def test_clip_plus_audio_extraction_composes() -> None:
+    t = tools("裁剪第5到第12秒并提取MP3")
+    assert "media.clip" in t and "media.audio" in t
+
+
+def test_clip_plus_compression_composes() -> None:
+    t = tools("裁剪第5到第12秒并压到20MB")
+    assert "media.clip" in t
+    assert any(x.endswith(".transcode") for x in t)
+
+
+def test_composite_plan_no_longer_warns_about_dropped_intents() -> None:
+    p = build_fallback_plan("裁剪第5到第12秒并压到20MB", media(), mode="local")
+    assert not any("未被包含" in w for w in p.warnings), p.warnings
+
+
+def test_frames_request_does_not_duplicate_thumbnail() -> None:
+    """「逐帧截图」已由 media.frames 覆盖，不能再挂一个 thumbnail 产出重复图集。"""
+    t = tools("视频逐帧截图导出")
+    assert "media.frames" in t
+    assert not any(x.endswith(".thumbnail") for x in t)
+
+
+def test_frames_plus_compression_keeps_both() -> None:
+    t = tools("逐帧截图并压到 20MB")
+    assert "media.frames" in t
+    assert any(x.endswith(".transcode") for x in t)

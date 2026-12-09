@@ -9,7 +9,7 @@
  * 且 blob 方式在某些浏览器/隧道环境下静默失败（不弹下载框）。
  * 不带 attachment 的旧跨域签名 URL 仍保留 probe + blob 兜底。
  */
-import { toast } from "./core.js?v=20261205b";
+import { toast } from "./core.js?v=20261210a";
 
 // 超过这个体积就不再整块读进内存，交回浏览器
 const BLOB_LIMIT_BYTES = 48 * 1024 * 1024;

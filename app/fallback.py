@@ -428,6 +428,36 @@ def _extract_target_format(prompt: str, allowed: tuple[str, ...]) -> str:
     return ""
 
 
+_AUDIO_FORMATS = ("flac", "wav", "m4a", "mp3", "aac", "ogg")
+_AUDIO_EXTRACT_PHRASES = (
+    "视频转音频", "提取音频", "导出音频", "转音频", "音频提取", "提取声音",
+    "只要声音", "只要音频", "要音频", "要声音", "纯音频", "去掉视频", "去掉画面",
+    "转成音频",
+)
+
+
+def _extract_audio_request(prompt: str, video_target: str = "") -> tuple[bool, str]:
+    """识别“另存一份音频”的诉求，避免把“音频用 AAC”误判成只导出音频。"""
+    tight = re.sub(r"\s+", "", str(prompt or "").lower())
+    explicit = any(phrase in tight for phrase in _AUDIO_EXTRACT_PHRASES)
+    format_match = re.search(
+        r"(提取|导出|另存(?:为)?|保存(?:成|为)?|输出(?:成|为)?|"
+        r"转(?:成|为|换)?|转换(?:成|为)?)\s*(?:音频|声音|音轨)?\s*(?:成|为)?\s*"
+        r"(flac|wav|m4a|mp3|aac|ogg)",
+        tight,
+    )
+    if not explicit and not format_match:
+        return False, "mp3"
+    if format_match and video_target and not explicit:
+        verb = format_match.group(1)
+        if verb.startswith(("转", "转换")):
+            return False, "mp3"
+    for fmt in _AUDIO_FORMATS:
+        if fmt in tight:
+            return True, fmt
+    return True, "mp3"
+
+
 def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
     local_mode = mode == "local"
     tool_prefix = "local" if local_mode else "mpc"
@@ -558,7 +588,91 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             ],
         )
 
-    # ── 视频片段操作（裁剪 / 高光）：作为独立主任务，优先于常规转码链 ──
+    # 视频需求先统一解析，避免片段/音频分支提前返回时漏掉同一句里的其它要求。
+    target_mb = _extract_target_mb(compact)
+    shot_cfg = _extract_screenshot_config(compact)
+    shot_count = shot_cfg["count"]
+    resolution = _extract_resolution(compact)
+    watermark_specs, watermark_warnings = _extract_watermarks(compact)
+    warnings.extend(watermark_warnings)
+    watermark_text = watermark_specs[0]["text"] if watermark_specs else ""
+    _video_target = _extract_target_format(compact, VIDEO_OUTPUT_FORMATS)
+    # 用户点名了目标容器就算提了转码诉求；即使目标与源同格式（_video_target 被清空），
+    # 也仍要保留一条 format="" 的转码步骤，否则"转成 MP4 并提取 MP3"会只剩音频。
+    _format_requested = bool(_video_target)
+    _src_video_ext = media.filename.rsplit(".", 1)[-1].lower() if "." in media.filename else ""
+    if _video_target and _video_target == _src_video_ext:
+        _video_target = ""
+    _requested_codec = _detect_requested_codec(compact)
+    wants_transcode = any(
+        word in compact
+        for word in ("压缩", "微信", "码率", "转码", "体积", "大小", "分辨率", "mp4", "4k", "高清", "超清")
+    )
+    if (
+        _video_target or _format_requested or target_mb is not None
+        or resolution or _requested_codec or watermark_specs
+    ):
+        wants_transcode = True
+
+    tight = re.sub(r"\s+", "", prompt.lower())
+    _wants_gif = any(kw in tight for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图"))
+    _wants_frames = any(kw in tight for kw in (
+        "逐帧截图", "逐帧导出", "拆成图片", "逐帧图片",
+        "完整逐帧", "每一帧", "所有帧", "全部帧", "全片逐帧", "整段逐帧", "截完",
+    )) and "高光" not in tight
+    _wants_resize = any(kw in tight for kw in (
+        "缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到",
+        "缩小一半", "放大一半", "缩小视频", "放大视频", "视频缩放", "缩放视频",
+    )) or ("缩放" in tight and "截图" not in tight and "转码" not in tight)
+    _wants_audio, _audio_format = _extract_audio_request(compact, _video_target)
+    # "逐帧截图/完整逐帧"同时命中截帧配置与 media.frames；已由 frames 步骤覆盖的
+    # complete 截帧不再额外挂 thumbnail，否则用户会拿到两份重复的图集。
+    _shot_covered_by_frames = _wants_frames and shot_cfg["mode"] == "complete"
+    shot_requested = (shot_cfg["mode"] != "count" or shot_count > 0) and not _shot_covered_by_frames
+    media_steps: list[ActionStep] = []
+    if _wants_gif:
+        media_steps.append(ActionStep(
+            id="gif", tool="media.gif", title="视频转成 GIF 动图",
+            description="从视频指定位置连续截取一段，合成 GIF 动图。",
+            params={"fps": 2, "max_length": 480, "frames": 12, "start": 0},
+        ))
+    if _wants_frames:
+        _frames_hdr = any(kw in tight for kw in (
+            "hdr截图", "hdr截帧", "保留hdr", "hdrexport", "hdr导出",
+            "avif截", "jxl截", "avif导出", "jxl导出", "10bit", "10位", "高动态范围截图",
+        )) or "hdr" in tight
+        _frames_complete = "完整" in compact or "截完" in compact or "每一帧" in compact
+        media_steps.append(ActionStep(
+            id="frames", tool="media.frames", title="视频逐帧导出图片",
+            description="将视频逐帧拆解为图片序列并打包。"
+                        + ("HDR 10-bit 输出。" if _frames_hdr else "")
+                        + ("完整模式：截取每一帧。" if _frames_complete else ""),
+            params={"count": 0 if _frames_complete else 12, "fmt": "hdr" if _frames_hdr else "png",
+                    "mode": "complete" if _frames_complete else "count"},
+        ))
+    if _wants_resize:
+        _resize_match = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
+        _resize_hdr = any(kw in tight for kw in (
+            "hdr截图", "hdr截帧", "保留hdr", "hdrexport", "avif截", "jxl截", "10bit", "10位",
+        ))
+        media_steps.append(ActionStep(
+            id="resize", tool="media.resize", title="提取并缩放图片",
+            description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
+            params={"width": int(_resize_match.group(1)) if _resize_match else 640,
+                    "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"},
+        ))
+    if _wants_audio:
+        media_steps.append(ActionStep(
+            id="audio", tool="media.audio", title="视频转音频",
+            description=f"从视频默认音轨提取音频，输出 {_audio_format.upper()} 音频文件。",
+            params={"format": _audio_format, "bitrate": "192k"},
+        ))
+    regular_requested = bool(
+        wants_transcode or shot_requested or watermark_specs or resolution or _requested_codec
+    )
+    bundle_requested = _wants_bundle(compact)
+
+    # ── 视频片段操作（裁剪 / 高光）：纯片段保持独立，组合需求进入统一任务链 ──
     clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
     # P0-1 修复：仅当"高光/精彩/集锦"且伴随剪辑动作词时判定高光裁剪；否则（"高光录像…压2MB加水印截封面"这种描述性"高光"）不短路，落常规链保住压缩/水印/截帧。
     _clip_verbs = ("剪", "裁", "截取", "挑出", "选出", "剪辑", "抽出", "提取", "片段")
@@ -566,21 +680,11 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
         ("高光" in compact or "精彩" in compact or "集锦" in compact or "最精彩的" in compact)
         and any(v in compact for v in _clip_verbs)
     )
+    clip_step: ActionStep | None = None
+    clip_title = ""
     if clip_range or wants_highlight:
-        # P0-1 诚实降级：片段是独立主任务；若同时提了压缩/水印/截帧，本计划不覆盖，如实提示并降置信度（不再固定 0.86）。
-        _extra_intents: list[str] = []
-        if ("压" in compact or "体积" in compact or "大小" in compact) and re.search(r"\d", compact):
-            _extra_intents.append("压缩到目标体积")
-        if "水印" in compact:
-            _extra_intents.append("加水印")
-        if "截" in compact and any(k in compact for k in ("帧", "封面", "截图")):
-            _extra_intents.append("截帧/封面")
-        _clip_conf = 0.86
-        if _extra_intents:
-            _clip_conf = 0.70
-            warnings.append("本次为片段处理计划，以下要求未被包含：" + "、".join(_extra_intents) + "；如需一并处理请拆分为单独请求。")
         if wants_highlight and not clip_range:
-            main_step = ActionStep(
+            clip_step = ActionStep(
                 id="highlight",
                 tool="media.highlight",
                 title="智能识别高光并裁剪",
@@ -588,29 +692,33 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
                 params={"interval": 10, "top_k": 2,
                         "instruction": "指出最精彩、最值得保留的片段。"},
             )
-            title = "智能高光裁剪"
+            clip_title = "智能高光裁剪"
         else:
             s, e = clip_range
             precise = "精确" in compact or "逐帧" in compact
-            main_step = ActionStep(
+            clip_step = ActionStep(
                 id="clip",
                 tool="media.clip",
                 title=f"裁剪片段 {s:g}-{e:g} 秒",
                 description=f"按用户指定的时间窗裁剪视频 ({'精确重编码' if precise else '快速无损'}模式)。",
                 params={"start": s, "end": e, "precise": precise},
             )
-            title = f"视频裁剪 {s:g}-{e:g} 秒"
+            clip_title = f"视频裁剪 {s:g}-{e:g} 秒"
+
+    # 片段是唯一诉求时保持独立计划；与压缩/水印/音频/动图等并存时合成一条任务链，
+    # 旧实现直接短路返回，会把同句里的其它要求悄悄丢掉。
+    if clip_step is not None and not (regular_requested or bundle_requested or media_steps):
         return AgentPlan(
-            title=title,
+            title=clip_title,
             summary=f"识别出片段操作意图，服务端 FFmpeg 将从 OBS 拉取源视频，{'识别高光' if wants_highlight and not clip_range else '按指定时间窗'}裁剪后传回 OBS。",
             preset="clip",
-            confidence=_clip_conf,
+            confidence=0.86,
             pipeline=[
                 ActionStep(id="inspect", tool="video.inspect", title="读取源视频",
                            description="确认时长与 HDR 信息，用于裁剪范围校验。",
                            params={"filename": media.filename,
                                    "duration_seconds": media.duration_seconds}),
-                main_step,
+                clip_step,
                 ActionStep(id="report", tool=f"{tool_prefix}.report", title="生成处理报告",
                            description="输出裁剪片段与时间窗信息。",
                            params={"include": ["size", "duration", "screenshots"]}),
@@ -619,108 +727,39 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             assumptions=["裁剪基于已上传视频的时长范围，越界时间将自动收敛到视频末尾。"],
         )
 
-    # ── 图片/动图生成（视频源 → GIF / 逐帧图集 / 首帧缩放图）──
-    # 关键词匹配用"去掉全部空白"的版本：中文里常写成「做成 GIF 动图」，
-    # compact 只把连续空白压成一个空格，直接匹配 "做成gif" 会漏掉。
-    tight = re.sub(r"\s+", "", prompt.lower())
-    _wants_gif = any(kw in tight for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图"))
-    _wants_frames = any(kw in tight for kw in (
-        "逐帧截图", "逐帧导出", "拆成图片", "逐帧图片",
-        "完整逐帧", "每一帧", "所有帧", "全部帧", "全片逐帧", "整段逐帧", "截完",
-    )) and "高光" not in tight
-    _wants_resize = any(kw in tight for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半", "缩小视频", "放大视频", "视频缩放", "缩放视频")) or (
-        "缩放" in tight and "截图" not in tight and "转码" not in tight)
-    _audio_direct = any(kw in tight for kw in (
-        "视频转音频", "提取音频", "导出音频", "转音频", "音频提取", "提取声音",
-        "只要声音", "只要音频", "要音频", "要声音", "纯音频", "去掉视频", "去掉画面",
-        "转成音频", "转mp3", "转成mp3", "mp3", "wav", "aac", "m4a", "flac",
-    ))
-    _audio_ctx = any(x in tight for x in ("音频", "声音", "音轨")) and any(
-        x in tight for x in ("提取", "导出", "转", "只要", "要", "去掉"))
-    _wants_audio = (_audio_direct or _audio_ctx) and not any(
-        kw in tight for kw in ("水印", "逐帧", "gif", "截图", "缩放"))
-    if _wants_gif or _wants_frames or _wants_resize or _wants_audio:
-        if _wants_gif:
-            main_step = ActionStep(id="gif", tool="media.gif", title="视频转成 GIF 动图",
-                description="从视频指定位置连续截取一段，合成 GIF 动图。",
-                params={"fps": 2, "max_length": 480, "frames": 12, "start": 0})
-            title = "视频转 GIF 动图"
-        elif _wants_frames:
-            _frames_hdr = any(kw in tight for kw in (
-                "hdr截图", "hdr截帧",
-                "保留hdr", "hdrexport", "hdr导出",
-                "avif截", "jxl截", "avif导出", "jxl导出",
-                "10bit", "10位", "高动态范围截图",
-            )) or "hdr" in tight  # "截图要HDR""HDR 逐帧"这类语序不再漏判
-            _frames_complete = "完整" in compact or "截完" in compact or "每一帧" in compact
-            _frames_count = 0 if _frames_complete else 12
-            main_step = ActionStep(id="frames", tool="media.frames", title="视频逐帧导出图片",
-                description="将视频逐帧拆解为图片序列并打包。" + ("HDR 10-bit 输出。" if _frames_hdr else "") + ("完整模式：截取每一帧。" if _frames_complete else ""),
-                params={"count": _frames_count, "fmt": "hdr" if _frames_hdr else "png", "mode": "complete" if _frames_complete else "count"})
-            title = "视频逐帧图集" + (" (HDR)" if _frames_hdr else "") + (" (完整)" if _frames_complete else "")
-        elif _wants_resize:
-            m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
-            w = int(m.group(1)) if m else 640
-            _resize_hdr = any(kw in tight for kw in (
-                "hdr截图", "hdr截帧", "保留hdr", "hdrexport",
-                "avif截", "jxl截", "10bit", "10位",
-            ))
-            main_step = ActionStep(id="resize", tool="media.resize", title="提取并缩放图片",
-                description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
-                params={"width": w, "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"})
-            title = "图片缩放" + (" (HDR)" if _resize_hdr else "")
-        elif _wants_audio:
-            _afmt = "mp3"
-            for _f in ("flac", "wav", "aac", "m4a", "mp3", "ogg"):
-                if _f in tight:
-                    _afmt = _f
-                    break
-            main_step = ActionStep(id="audio", tool="media.audio", title="视频转音频",
-                description=f"从视频中提取音轨，输出 {_afmt.upper()} 音频文件。",
-                params={"format": _afmt, "bitrate": "192k"})
-            title = "视频转音频"
-        # 检测水印意图（逐帧/GIF/缩放分支也支持水印，且支持多份叠加）
-        _wm_specs, _wm_warnings = _extract_watermarks(compact)
-        _wm_steps = []
-        for _i, _spec in enumerate(_wm_specs, 1):
-            _label = _WM_STYLE_LABEL.get(_spec.get("style", "text"), "")
-            _wm_steps.append(ActionStep(
-                id=f"watermark-{_i}",
-                tool=f"{tool_prefix}.watermark",
-                title=f"叠加{_label}水印 ({_spec.get('position', 'BottomRight')})",
-                description=f'第 {_i} 层水印：{_label}，位置 {_spec.get("position", "BottomRight")}。',
-                params=_spec,
-            ))
+    # ── 图片/动图/音频生成：只有这些诉求时独立返回，组合诉求落到下面的统一任务链 ──
+    if media_steps and not (clip_step is not None or regular_requested or bundle_requested):
+        _media_title = media_steps[0].title
         return AgentPlan(
-            title=title,
-            summary=f"识别出图片/动图生成意图，服务端 FFmpeg 将从 OBS 拉取源视频，{title}后传回 OBS。",
+            title=_media_title,
+            summary=f"识别出图片/动图/音频生成意图，服务端 FFmpeg 将从 OBS 拉取源视频，{_media_title}后传回 OBS。",
             preset="media",
             confidence=0.82,
             pipeline=[
                 ActionStep(id="inspect", tool="video.inspect", title="读取源视频",
                            description="确认时长与尺寸，用于抽帧。",
                            params={"filename": media.filename, "duration_seconds": media.duration_seconds}),
-                *_wm_steps,
-                main_step,
+                *media_steps,
                 ActionStep(id="report", tool=f"{tool_prefix}.report", title="生成处理报告",
                            description="输出媒体文件与参数信息。",
                            params={"include": ["size", "duration"]}),
             ],
-            warnings=_wm_warnings + (
-                [] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"]
-            ),
+            warnings=[] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"],
             assumptions=["图片/动图基于已上传视频的代表帧生成。"],
         )
 
-    target_mb = _extract_target_mb(compact)
-    shot_cfg = _extract_screenshot_config(compact)
-    shot_count = shot_cfg["count"]
-    resolution = _extract_resolution(compact)
-    watermark_specs, watermark_warnings = _extract_watermarks(compact)
-    warnings.extend(watermark_warnings)
-    watermark_text = watermark_specs[0]["text"] if watermark_specs else ""
-    # 样式/位置不再单独取一份：视频侧的告警与执行都直接看 watermark_specs 全量
-    # （多层只叠第一层时也要能说清是哪一层），单独留副本只会变成死变量。
+    if target_mb is not None and target_mb < 5:
+        warnings.append("目标体积小于 5 MB，可能明显损伤画质；建议先以 10 MB 以上做画质基线。")
+    if target_mb is not None and media.size_mb > 0 and target_mb >= media.size_mb * 0.95:
+        warnings.append(
+            f"源片约 {media.size_mb:.1f} MB，已低于 {target_mb:g} MB 目标；"
+            "本次体积压缩空间有限，主要演示兼容转码、水印与截帧链路。"
+        )
+
+    if watermark_text:
+        wants_transcode = True
+        assumptions.append("文字水印随转码任务一并下发，避免重复编码。")
+
     # 静图判定：单图源叠隐形水印是支持的，别给它挂"视频不会叠加"的告警
     _is_still = media.kind == "image" or str(media.content_type or "").startswith("image/")
     if (
@@ -734,37 +773,10 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             "隐形水印仅支持图片：本次视频不会叠加隐形水印，可改用文字水印或全屏斜纹。"
         )
 
-    # 目标容器（2026-11-28）先于意图判定算出：既是转码意图的来源，也要进标题。
-    # 用户说"转成 MKV/MOV"时完全可以没有体积/分辨率关键词，漏这一条会让计划
-    # 落到"默认压缩"分支，悄悄改掉用户没要求的画质。
-    _video_target = _extract_target_format(compact, VIDEO_OUTPUT_FORMATS)
-    _src_video_ext = media.filename.rsplit(".", 1)[-1].lower() if "." in media.filename else ""
-    if _video_target and _video_target == _src_video_ext:
-        _video_target = ""  # 目标与源同格式：不折腾，既不重编码也不换容器
-    wants_transcode = any(
-        word in compact
-        for word in ("压缩", "微信", "码率", "转码", "体积", "大小", "分辨率", "mp4", "4k", "高清", "超清")
-    )
-    if _video_target:
-        wants_transcode = True
-    if target_mb is not None:
-        wants_transcode = True
-    if target_mb is not None and target_mb < 5:
-        warnings.append("目标体积小于 5 MB，可能明显损伤画质；建议先以 10 MB 以上做画质基线。")
-    if target_mb is not None and media.size_mb > 0 and target_mb >= media.size_mb * 0.95:
-        warnings.append(
-            f"源片约 {media.size_mb:.1f} MB，已低于 {target_mb:g} MB 目标；"
-            "本次体积压缩空间有限，主要演示兼容转码、水印与截帧链路。"
-        )
-
-    if watermark_text:
-        wants_transcode = True
-        assumptions.append("文字水印随转码任务一并下发，避免重复编码。")
-
     lower = compact.lower()
     if "webm" in lower:
         warnings.append("当前版本输出固定为 MP4；WebM 已从本次执行计划中移除。")
-    if "gif" in lower or "动图" in lower:
+    if ("gif" in lower or "动图" in lower) and not _wants_gif:
         warnings.append("转动图暂列为下一阶段能力，本版不阻塞转码、水印与截图主链路。")
     if "指纹" in compact or "版权" in compact:
         warnings.append("视频指纹属于差异化扩展，本版只展示入口，不发起实际版权任务。")
@@ -772,7 +784,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     if media.kind == "sample" or not media.upload_id:
         warnings.append("当前未上传源视频，使用示例素材元数据；真实转码需要已上传的视频。")
 
-    if not any((wants_transcode, shot_count, watermark_text)):
+    if not any((wants_transcode, shot_requested, watermark_text, clip_step, media_steps)):
         wants_transcode = True
         assumptions.append("需求中没有明确媒体参数，默认先做一次微信分享友好的压缩。")
 
@@ -793,6 +805,10 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             },
         )
     ]
+
+    # 片段要排在转码/水印之前：执行侧先把源裁成片段，其余动作都基于片段做。
+    if clip_step is not None:
+        actions.append(clip_step)
 
     if wants_transcode:
         # 目标容器上面已算好（_video_target），这里只决定体积与标题措辞。
@@ -853,7 +869,10 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             )
         )
 
-    if _wants_bundle(compact):
+    # 动图/逐帧/缩放/音频排在打包与截帧之前：它们是本次的产物主体。
+    actions.extend(media_steps)
+
+    if bundle_requested:
         actions.append(
             ActionStep(
                 id="bundle",
@@ -864,7 +883,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             )
         )
 
-    if shot_cfg["mode"] != "count" or shot_count > 0:
+    if shot_requested:
         mode_label = {
             "complete": "完整逐帧截取",
             "fps": f"每 {int(shot_cfg['fps_value'])} 帧截一帧",
@@ -904,6 +923,8 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     )
 
     title_parts = []
+    if clip_step is not None:
+        title_parts.append(clip_title)
     if wants_transcode:
         if _video_target:
             title_parts.append(f"转换为 {_video_target.upper()}")
@@ -911,12 +932,17 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             title_parts.append("微信适配" if "微信" in compact else "视频转码")
     if watermark_text:
         title_parts.append("文字水印")
+    for _step in media_steps:
+        title_parts.append(_step.title)
     if shot_count:
         title_parts.append(f"{shot_count} 帧封面")
     title = " · ".join(title_parts) or "智能媒体处理"
 
     preset = "wechat" if "微信" in compact or target_mb == 50.0 else "cover" if shot_count else "custom"
-    confidence = 0.84 if any((target_mb, shot_count, watermark_text, resolution, _video_target)) else 0.63
+    confidence = 0.84 if any(
+        (target_mb, shot_count, watermark_text, resolution, _video_target,
+         clip_step is not None, media_steps)
+    ) else 0.63
     summary = (
         f"从一句自然语言中识别出 {len(actions) - 2} 个媒体动作，"
         "校验后合并为一条服务端 FFmpeg 任务链，结果传回 OBS 并生成可追溯的执行报告。"

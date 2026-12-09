@@ -78,7 +78,7 @@ from .transcode_service import (
     resize_image,
     transcode,
 )
-from .logging_utils import get_logger, public_error
+from .logging_utils import get_logger, public_error, public_error_detail
 
 _log = get_logger(__name__)
 
@@ -1638,7 +1638,10 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
             interval *= 2
             degraded = True
         if err or not highlights:
-            raise HTTPException(status_code=502, detail=f"高光识别失败: {err or '无结果'}")
+            raise HTTPException(
+                status_code=502,
+                detail=public_error_detail(err or "无结果", where="高光识别"),
+            )
 
         # 裁剪每段高光
         results = []
