@@ -26,6 +26,15 @@ case "$GV" in
     ;;
 esac
 
+# 1b) 确保默认 git 指向源码版 2.56（/usr/local 重置后重建软链 + profile.d）
+NEWGIT=/root/git-src/git-master/bin-wrappers/git
+if [ -x "$NEWGIT" ]; then
+  mkdir -p /usr/local/bin
+  [ "$(readlink -f /usr/local/bin/git 2>/dev/null)" = "$(readlink -f "$NEWGIT")" ] || { ln -sf "$NEWGIT" /usr/local/bin/git; log "默认 git 软链到 2.56"; }
+  printf 'case ":$PATH:" in *":/root/git-src/git-master/bin-wrappers:"*) ;; *) export PATH="/root/git-src/git-master/bin-wrappers:$PATH";; esac\n' > /etc/profile.d/git-newer.sh 2>/dev/null || true
+  hash -r 2>/dev/null || true
+fi
+
 # 2) SSH 私钥权限（平台会反复把 0600 重置成 0750，导致 ssh/提交签名失败）
 chmod 600 /root/.ssh/bukaopu_ed25519 /root/.ssh/bukaopu_team_ed25519 2>/dev/null || true
 
