@@ -2231,7 +2231,25 @@ def _watermark_variant_label(style: str, position: str) -> str:
     return pos or "水印"
 
 
-def remux_to_container(src: Path, dst: Path, container: str) -> tuple[bool, str]:
+def _build_remux_args(src: Path, dst: Path, container: str, src_audio_codec: str = "") -> list[str]:
+    """纯换容器参数。mp4/mov 目标且源音频非 mp4 原生编码（如 Opus/Vorbis）时：
+    视频流 copy、音频转 AAC。否则 -c copy 会把 Opus/Vorbis 塞进 mp4，
+    文件能生成但多数播放器解不出声（与评审 P0-2「转 mp4 丢音」同类）。"""
+    _AUDIO_MP4_OK = {"aac", "mp3", "ac3", "eac3", "alac", "mp2"}
+    _mov = str(container).lower() in ("mp4", "mov")
+    _ac = str(src_audio_codec or "").strip().lower()
+    if _mov and _ac and _ac not in _AUDIO_MP4_OK:
+        args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-c:s", "copy"]
+    else:
+        args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c", "copy"]
+    if _mov:
+        args += ["-movflags", "+faststart"]
+    args += ["-y", str(dst)]
+    return args
+
+
+def remux_to_container(src: Path, dst: Path, container: str, src_audio_codec: str = "") -> tuple[bool, str]:
     """只换容器、不重编码（`-c copy` 直通）。
 
     对齐 MyApplication2 主页 `shouldStreamCopy()` 的语义：用户说「转成 MKV」时，
@@ -2242,12 +2260,7 @@ def remux_to_container(src: Path, dst: Path, container: str) -> tuple[bool, str]
     而 matroska 复用器认不出 codec=none 的轨，会直接把整单任务报错。
     mp4 目标的数据轨由调用方用 mp4_tracks 补回。
     """
-    args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c", "copy"]
-    if str(container).lower() == "mp4":
-        # mp4 目标补 faststart，让网页能边下边播
-        args += ["-movflags", "+faststart"]
-    args += ["-y", str(dst)]
-    return _run_ffmpeg(args, timeout=1800)
+    return _run_ffmpeg(_build_remux_args(src, dst, container, src_audio_codec), timeout=1800)
 
 
 def _norm_codec(name) -> str:
@@ -3267,7 +3280,7 @@ def transcode(
                 codec_change=codec_change,
             ):
                 _log.info(f"[Transcode] 仅换容器 {src_ext} -> {video_container}，走 -c copy")
-                _rok, _rmsg = remux_to_container(source_path, output_path, video_container)
+                _rok, _rmsg = remux_to_container(source_path, output_path, video_container, str(meta.get("audio_codec") or ""))
                 if _rok and output_path.exists():
                     _remuxed = True
                     result["remuxed"] = True
