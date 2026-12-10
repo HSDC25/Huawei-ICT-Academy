@@ -85,6 +85,15 @@
 - 本机 GitHub 通道优先用 **SSH**（`git@github.com`，密钥 `github_ed25519`），已验证可用；HTTPS 走 GCM 会因 `~/.gitconfig` 里带空格路径报 `C:/Program: No such file or directory`，且 `schannel` 易提前断连。临时绕过：`git -c credential.helper= -c credential.helper=manager`。
 - 仓库已转 public；已启用 Secret Scanning + Push Protection + Dependabot；main 分支保护设置为禁止 force push / 删除。
 - `git filter-repo` 会删除 origin remote，改写后必须重新添加。
+- **⚠️ 上述"全历史扫描干净"的结论口径不足（2026-12-10 发现）**：那次扫描只覆盖了密钥/token/邮箱，**没有覆盖公网 IP、内网/沙箱绝对路径、运维主机邮箱**。实际存在明文泄露（均在 public 仓库、且从初始提交 `8234492` 起就在历史中）：
+  - `app/config.py` — `PUBLIC_BASE_URL` 默认值写死 129 公网 IP（代码本身支持用同名环境变量覆盖）
+  - `deploy/Caddyfile.129` — `email` 与 `default_sni`
+  - `deploy/env-recovery/obs_sync_to_129.sh` — `HOST` / `KEY`（私钥**路径**，内容未入库）/ `ENV`（沙箱绝对路径）
+  - `deploy/fail2ban-jail.local` — `ignoreip` 里的两个公网 IP
+  - `docs/OBS_DIRECT_UPLOAD_PLAN.md` — 多处回调/CORS 示例
+  - 泄露面是「机器地址 + 邮箱 + 目录结构 + 私钥文件名」，**凭证内容未入库**。
+  - **2026-12-10 决定：先不动，只记录**（比赛/演示结束后再处理）。届时推荐顺序：先只清理当前文件（改环境变量 + 占位符，安全可逆），历史改写（`git filter-repo` + 强推，需显式授权）单独决策。
+  - **以后写扫描规则时把 IP、绝对路径、运维邮箱加进去**，不要只看密钥。
 
 ## 八、2026-12-05 OBS 直传直链改造
 
