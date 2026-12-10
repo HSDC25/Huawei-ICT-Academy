@@ -1,10 +1,14 @@
+# 部署模板：把下面两处 <...> 占位符替换成实际的主机地址与 ACME 通知邮箱。
+#   - PUBLIC_HOST：站点对外地址（IP 或域名），HTTPS 证书就签给它
+#   - ACME_EMAIL：证书到期/异常通知邮箱（可整行删掉，Caddy 不强制）
+# 模板本身不含任何真实地址，避免公网仓库泄露可定位到具体机器的信息。
 {
-	email admin@hsdc.cloud
-	default_sni 129.204.17.193
+	email <ACME_EMAIL>
+	default_sni <PUBLIC_HOST>
 }
 
 # IP 直连 + Let's Encrypt 短期证书（IP 证书必须使用 shortlived profile）
-https://129.204.17.193 {
+https://<PUBLIC_HOST> {
 	encode zstd gzip
 
 	tls {

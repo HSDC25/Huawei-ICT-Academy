@@ -5,8 +5,14 @@
 set -u
 LOG=/tmp/watchdog.log
 INTERVAL="${WATCHDOG_INTERVAL:-60}"
-PROJ=/root/job-envs/sandboxes/codearts-1792833111/bukaopu
+# 项目绝对路径由环境注入，不硬编码沙箱实例路径
+PROJ="${BUKAOPU_PROJ:-}"
 PIDF=/tmp/watchdog.pid
+
+if [ -z "$PROJ" ]; then
+  echo "BUKAOPU_PROJ 未设置，watchdog 无事可做，退出。" >>"$LOG"
+  exit 0
+fi
 
 if [ -f "$PIDF" ]; then
   old=$(cat "$PIDF" 2>/dev/null || true)

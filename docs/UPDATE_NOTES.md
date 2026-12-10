@@ -39,7 +39,7 @@
 - 建议：暂不接入。缩略图/水印仍由服务端 FFmpeg 处理已稳定；若后续确需，可考虑**单独一个仅放缩略图的公开读桶**用 `x-image-process` 实时缩放。
 
 ## 6. 运行/部署注意事项
-- 本沙箱为**恢复环境**：`scripts/start_all.sh` 与 `Caddyfile` 中默认的 `/workspace/yanlian`、`/usr/local/python3.14` **均不存在**；当前项目实际位于 `/root/job-envs/sandboxes/codearts-1792833111/bukaopu`。正式部署前需修正这两处路径，并用仓库 `runtime/python-3.14.10` + `uv sync` 准备带依赖的虚拟环境。
+- 本沙箱为**恢复环境**：`scripts/start_all.sh` 与 `Caddyfile` 中默认的 `/workspace/yanlian`、`/usr/local/python3.14` **均不存在**；当前项目实际位于 `<沙箱项目目录>`。正式部署前需修正这两处路径，并用仓库 `runtime/python-3.14.10` + `uv sync` 准备带依赖的虚拟环境。
 - `tests/` 中 `test_api.py` / `test_planner.py` 针对旧版，当前会失败，需后续重写。
 
 ## 7. 新增/变更配置项

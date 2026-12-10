@@ -3,8 +3,12 @@
 # 触发：容器启动时 process_dir/start.sh -> source /root/runtime/codearts/env-setup.sh；
 #       以及登录/交互 shell（.bashrc / /etc/profile.d）。
 # 说明：本文件与备份源都在 /root/persistent（跨重启持久），不依赖会被清空的 /tmp 或容器层 /usr/local。
+#
+# 部署前设置（不硬编码沙箱实例路径，避免公网仓库泄露）：
+#   BUKAOPU_PROJ    项目在沙箱里的绝对路径（未设置则跳过服务自启）
+#   DEBRIDGE_HOST   DevBridge 隧道主机标识（未设置则跳过隧道启动）
 set -u
-PROJ=/root/job-envs/sandboxes/codearts-1792833111/bukaopu
+PROJ="${BUKAOPU_PROJ:-}"
 PERSIST=/root/persistent
 LOG=/tmp/ensure_env.log
 
@@ -58,10 +62,10 @@ if [ -d "$PROJ" ]; then
         >/tmp/caddy.log 2>&1 </dev/null 9>&- 8>&- & )
     log "已启动 caddy(8080)"
   fi
-  if ! ps -eo args | grep -q "[d]evbridge host tufztzkq"; then
-    setsid bash -c 'echo $$ > /root/runtime/tunnel.pid; exec /root/runtime/devbridge/devbridge host tufztzkq' \
-      </dev/null >/tmp/devbridge_tuf.log 2>&1 9>&- 8>&- &
-    log "已启动隧道 tufztzkq"
+  if [ -n "${DEBRIDGE_HOST:-}" ] && ! ps -eo args | grep -q "[d]evbridge host ${DEBRIDGE_HOST}"; then
+    setsid bash -c "echo \$\$ > /root/runtime/tunnel.pid; exec /root/runtime/devbridge/devbridge host '${DEBRIDGE_HOST}'" \
+      </dev/null >/tmp/devbridge.log 2>&1 9>&- 8>&- &
+    log "已启动隧道 ${DEBRIDGE_HOST}"
   fi
 fi
 

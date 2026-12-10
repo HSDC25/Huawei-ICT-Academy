@@ -216,13 +216,13 @@ class Settings:
     download_secret: str = field(
         default_factory=lambda: os.getenv("DOWNLOAD_SECRET", "").strip()
     )
-    # 沙箱→129 转码回调：共享密钥（129 与沙箱配同一个值，各自从环境变量读，不入库）。
+    # 沙箱→服务端 转码回调：共享密钥（服务端与沙箱配同一个值，各自从环境变量读，不入库）。
     # 为空时回调端点直接 404（不暴露），沙箱侧也不会发起回调。
     callback_secret: str = field(
         default_factory=lambda: os.getenv("CALLBACK_SECRET", "").strip()
     )
-    # 沙箱侧：转码完成后回调 129 的地址（如 https://129.204.17.193）。
-    # 为空表示本机转码或未启用回调（129 自己不设这个值）。
+    # 沙箱侧：转码完成后回调本服务（服务端主机地址）的地址，如 https://<你的域名或IP>。
+    # 为空表示本机转码或未启用回调（服务端主机自身不设这个值）。
     transcode_callback_url: str = field(
         default_factory=lambda: os.getenv("TRANSCODE_CALLBACK_URL", "").strip().rstrip("/")
     )
@@ -277,8 +277,11 @@ class Settings:
     session_ttl_seconds: int = field(
         default_factory=lambda: max(300, min(86400, _env_int("SESSION_TTL_SECONDS", 43200)))
     )
+    # 对外可访问的服务地址（用于生成访问邮件里的绝对链接）。
+    # 必须由部署方通过 PUBLIC_BASE_URL 显式配置；留空时发信脚本会明确报错，
+    # 而不是拼出一个指向错误主机的链接。
     public_base_url: str = field(
-        default_factory=lambda: os.getenv("PUBLIC_BASE_URL", "https://129.204.17.193").rstrip("/")
+        default_factory=lambda: os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
     )
     smtp_host: str = field(default_factory=lambda: os.getenv("SMTP_HOST", "").strip())
     smtp_port: int = field(default_factory=lambda: max(1, _env_int("SMTP_PORT", 465)))

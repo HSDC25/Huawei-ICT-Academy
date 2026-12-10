@@ -1,19 +1,25 @@
 #!/bin/bash
-# OBS 临时凭证自动同步：沙箱 vault → 本地刷新 → 推送 129（变化时才推）并重载。
-# 背景：vault 只在沙箱(平台刷新)，129 无 vault，故由沙箱定期把新 STS 推给 129。
+# OBS 临时凭证自动同步：沙箱 vault → 本地刷新 → 推送目标机（变化时才推）并重载。
+# 背景：vault 只在沙箱(平台刷新)，目标机无 vault，故由沙箱定期把新 STS 推过去。
 # 用法: obs_sync_to_129.sh [once|loop]   (默认 loop)；INTERVAL 默认 1200s。
 # 安全加固(2026-12-05)：凭证一律经 SSH stdin 传递，绝不拼进远程命令行；SSH 用 accept-new 校验主机。
+#
+# 部署前必须设置（不硬编码任何主机/路径，避免公网仓库泄露）：
+#   OBS_SYNC_HOST  目标机 SSH 地址，形如 user@host
+#   OBS_SYNC_KEY   登录用私钥的绝对路径（须 0600）
+#   OBS_SYNC_ENV   目标机上 bukaopu 的 .env 绝对路径
+# 可选：OBS_SYNC_INTERVAL 轮询秒数（默认 1200）
 set -u
 LOG=/tmp/obs_sync_129.log
-KEY=/root/.ssh/huawei-ai-devspace
-HOST=ubuntu@129.204.17.193
-ENV=/root/job-envs/sandboxes/codearts-1792833111/bukaopu/.env
+KEY="${OBS_SYNC_KEY:?请设置 OBS_SYNC_KEY（私钥绝对路径）}"
+HOST="${OBS_SYNC_HOST:?请设置 OBS_SYNC_HOST（user@host）}"
+ENV="${OBS_SYNC_ENV:?请设置 OBS_SYNC_ENV（目标机 .env 绝对路径）}"
 INTERVAL="${OBS_SYNC_INTERVAL:-1200}"
 PIDF=/tmp/obs_sync_129.pid
 SSHOPTS="-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -i $KEY"
 log(){ echo "$(date '+%F %T') $*" >>"$LOG"; }
 
-# 远端固定脚本（不含任何凭证）：从 stdin 读 3 行 ak/sk/token，幂等更新 129 的 .env。
+# 远端固定脚本（不含任何凭证）：从 stdin 读 3 行 ak/sk/token，幂等更新目标机的 .env。
 # 以 python3 -c '<脚本>' 下发；脚本内只用双引号、不含单引号与 $，避免与远端单引号包裹/本地展开冲突。
 read -r -d '' REMOTE_PY <<'PYEOF' || true
 import sys, pathlib
@@ -49,13 +55,13 @@ do_sync(){
   TK=$(grep '^OBS_TOKEN=' "$ENV" 2>/dev/null | cut -d= -f2-)
   [ -z "$AK" ] && { log "本地无 AK，跳过"; return 1; }
   RUN=$(ssh $SSHOPTS "$HOST" 'grep "^OBS_AK=" ~/bukaopu/.env 2>/dev/null | cut -d= -f2-' 2>/dev/null)
-  if [ "$AK" = "$RUN" ]; then log "129 凭证已最新，跳过 (ak=${AK:0:8})"; return 0; fi
+  if [ "$AK" = "$RUN" ]; then log "目标机凭证已最新，跳过 (ak=${AK:0:8})"; return 0; fi
   # 凭证经 stdin 传递（3 行），远端脚本固定、不含凭证；随后重启使新凭证生效
   if printf '%s\n%s\n%s\n' "$AK" "$SK" "$TK" | ssh $SSHOPTS "$HOST" "python3 -c '$REMOTE_PY'" >>"$LOG" 2>&1 \
      && ssh $SSHOPTS "$HOST" 'sudo -n systemctl restart bukaopu && sleep 3 && systemctl is-active bukaopu' >>"$LOG" 2>&1; then
-    log "已推送新 OBS 凭证到 129 并重启 (ak=${AK:0:8})"
+    log "已推送新 OBS 凭证到目标机并重启 (ak=${AK:0:8})"
   else
-    log "推送 129 失败"
+    log "推送目标机失败"
   fi
 }
 

@@ -1,7 +1,7 @@
 # 扩展能力计划书：图片合成 GIF / GIF 逐帧 / 视频裁剪 / 多模态高光分析
 
 > 状态：**已实现并验收** —— GIF 合成/逐帧、视频裁剪（A 直述时间 / B LLM 高光）、独立图片缩放均已落地，
-> 且已接入「一句话 → /api/plans → /api/transcode」核心链路（media.* 工具步骤）。验收见文末与 /root/hdr_acceptance/。
+> 且已接入「一句话 → /api/plans → /api/transcode」核心链路（media.* 工具步骤）。验收见文末与 <本地验收素材目录>/。
 > 调研日期：2026-11-16。所有 FFmpeg 能力均在本机 ffmpeg n9.0.2 实测验证。
 
 ---
@@ -161,5 +161,5 @@ ffmpeg -i in.gif -fps_mode passthrough frame_%03d.png
 ---
 
 ## 7. 素材处理约定
-- 所有测试素材（mp4 / gif / png / zip / avif / jxl）**不入库**，仅保留在本地 `/root/hdr_acceptance/` 等工作目录。
+- 所有测试素材（mp4 / gif / png / zip / avif / jxl）**不入库**，仅保留在本地 `<本地验收素材目录>/` 等工作目录。
 - 建议在 `.gitignore` 补充 `*.gif *.avif *.jxl *.mp4 *.mov *.png *.jpg *.jpeg *.webp`，防止误提交大文件（`static/demo.mp4` 为既有跟踪文件，需单独确认是否保留）。

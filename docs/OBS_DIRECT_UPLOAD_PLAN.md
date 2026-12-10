@@ -133,7 +133,7 @@
 
 ```text
 沙箱转码完成/失败
-  → POST https://129.204.17.193/api/internal/jobs/{job_id}/callback
+  → POST https://<公网主机地址>/api/internal/jobs/{job_id}/callback
      Body: { job_id, status, progress, result{...}, error?, ts, nonce }
      Header: X-Bukaopu-Timestamp / X-Bukaopu-Signature（HMAC-SHA256 签名）
   → 129 校验签名 + 时间窗 + nonce 去重 → 写入 _transcode_jobs[job_id]
@@ -157,7 +157,7 @@
 沙箱写 `output/{job_id}/status.json`，129 在前端轮询时按需拉取该文件。
 代价是增加 OBS 请求量与秒级延迟，且要区分"文件不存在 = 还在跑"与"真失败"。**仅在回调不可用时启用**。
 
-**实施第一步要实测的事**：沙箱能否 `curl https://129.204.17.193/api/health` 通。这决定走回调还是走 OBS 状态文件。
+**实施第一步要实测的事**：沙箱能否 `curl https://<公网主机地址>/api/health` 通。这决定走回调还是走 OBS 状态文件。
 
 ---
 
@@ -205,7 +205,7 @@
 | 前端 `media.js` | 上传阶段补 `<video>`/`<img>` 元数据读取（现状部分已有，需对齐字段） |
 | `deploy/Caddyfile.129` | 129 只托管静态 + 小 JSON API；`/api/uploads*` 的 8 MB body 限制可以大幅下调（媒体不再经过它） |
 | CSP | 现有 `connect-src 'self' https://*.myhuaweicloud.com`、`img-src`/`media-src` 已含 OBS 域，预计无需改动，但需实测 PUT 是否被拦 |
-| OBS 桶 CORS | **必须配置**：允许 `https://129.204.17.193` 的 PUT/GET/HEAD/POST，`ExposeHeaders` 至少含 `ETag`、`Content-Length`、`x-obs-*` |
+| OBS 桶 CORS | **必须配置**：允许 `https://<公网主机地址>` 的 PUT/GET/HEAD/POST，`ExposeHeaders` 至少含 `ETag`、`Content-Length`、`x-obs-*` |
 | 协议文案 | `privacy.html` / `terms.html` 中"上传至 OBS""经 Caddy 反代"等描述需要按新链路核对修订（数据流向变了，协议要跟着改） |
 
 ---
@@ -236,7 +236,7 @@
 
 **仍需在实施时实测确认（不阻塞计划，阻塞上线）**：
 
-1. 沙箱出方向能否直连 `https://129.204.17.193`（决定走回调还是 OBS 状态文件）。
+1. 沙箱出方向能否直连 `https://<公网主机地址>`（决定走回调还是 OBS 状态文件）。
 2. OBS 是否接受 `response-content-disposition` 参与签名并正确返回 `Content-Disposition: attachment`（下载方案 A 成立的前提）。
 3. OBS 桶 CORS 放行后，浏览器多段 PUT 是否被 CSP 的 `connect-src` 放行。
 
@@ -253,12 +253,12 @@
 
 ## 附录 A：OBS 桶 CORS 配置项（Q5，由您在桶管理侧执行）
 
-浏览器直传/直链是**跨域**请求（页面源 `https://129.204.17.193` → `https://<bucket>.obs.cn-south-1.myhuaweicloud.com`），必须在**上传桶与成品桶**上都配置 CORS，否则浏览器会在预检（OPTIONS）阶段就拦截。
+浏览器直传/直链是**跨域**请求（页面源 `https://<公网主机地址>` → `https://<bucket>.obs.cn-south-1.myhuaweicloud.com`），必须在**上传桶与成品桶**上都配置 CORS，否则浏览器会在预检（OPTIONS）阶段就拦截。
 
 ```xml
 <CORSConfiguration>
   <CORSRule>
-    <AllowedOrigin>https://129.204.17.193</AllowedOrigin>
+    <AllowedOrigin>https://<公网主机地址></AllowedOrigin>
     <AllowedMethod>PUT</AllowedMethod>
     <AllowedMethod>GET</AllowedMethod>
     <AllowedMethod>HEAD</AllowedMethod>

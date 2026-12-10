@@ -1,7 +1,7 @@
 # 项目记忆（AGENTS.md）
 
 > 本文件记录这个项目的环境事实与协作约定，供后续会话直接使用。
-> 最近更新：2026-12-10（评审整改：MP4 音轨只留 AAC、组合需求不再丢意图、口令墙失败不再报成功）。
+> 最近更新：2026-12-10（评审整改 + 部署模板脱敏：IP/邮箱/实例路径改为占位符与环境变量注入）。
 >
 > **入库说明（2026-12-06）**：本文件已从 `.gitignore` 移出并入库。仓库是 public 的，
 > 因此**环境事实表只保留协作所需的结构信息，不含可定位到具体机器的值**：
@@ -53,7 +53,7 @@
 - `README.md` / `TECHNICAL_REPORT.md` 已按 `main` @ `4570f5a` 重写：主链路是真实 FFmpeg + OBS，`/api/jobs` 才是模拟；旧「未接 OBS / DevBridge」口径已清除。
 - 本机 `.env` 只有 LLM + `DOWNLOAD_SECRET`，**缺 ACCESS_TOKEN 与 OBS 凭证**，跑不了真实上传/转码；补齐前不要误判为代码 bug。
 - 部署模板已统一（2026-12-01）：`deploy/` 只剩 `bukaopu.service`（`User=Group=ubuntu`）与 `Caddyfile.129`；`yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径统一为 bukaopu。**仅模板层修改，服务器现网未动**，启用前需在目标机验证并 reload。
-- 测试基线：全量 **569 passed / 6 skipped**（2026-12-10）；少量用例因未入库的大文件样本跳过。
+- 测试基线：全量 **572 passed / 6 skipped**（2026-12-10）；少量用例因未入库的大文件样本跳过。
 - `uvx ruff@0.14.4 check .` 已**清零**（2026-12-06 修掉 `9c2a236` 引入的 2 个 S110：把两处 `except Exception: pass` 改为记 warning）。新增 `try`/`except` 时不要静默吞异常——预估长期偏保守这类问题查不出原因就是因为它。
 - 已知缺陷（**2026-12-06 已修复，经过三轮**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。三轮分别是——
   1. **接线**：在 `start_transcode` 的登记入口（`_idem_lock` 内）调用。
@@ -92,7 +92,15 @@
   - `deploy/fail2ban-jail.local` — `ignoreip` 里的两个公网 IP
   - `docs/OBS_DIRECT_UPLOAD_PLAN.md` — 多处回调/CORS 示例
   - 泄露面是「机器地址 + 邮箱 + 目录结构 + 私钥文件名」，**凭证内容未入库**。
-  - **2026-12-10 决定：先不动，只记录**（比赛/演示结束后再处理）。届时推荐顺序：先只清理当前文件（改环境变量 + 占位符，安全可逆），历史改写（`git filter-repo` + 强推，需显式授权）单独决策。
+  - **2026-12-10 处置**：用户要求「当前改掉、历史不管」（服务器即将到期并迁移）。已清理**工作区全部入库文件**：
+    - `app/config.py`：`PUBLIC_BASE_URL` 默认值改为空串；未配置时 `scripts/send_access_email.py` 明确报错，不再拼错误链接。**部署新机时必须在 `.env` 配 `PUBLIC_BASE_URL`，否则发信功能不可用。**
+    - `deploy/Caddyfile.129`：改为 `<PUBLIC_HOST>` / `<ACME_EMAIL>` 占位符，文件头写明要替换。
+    - `deploy/fail2ban-jail.local`：`ignoreip` 改为 `<维护者固定出口IP>` 占位符。
+    - `deploy/env-recovery/` 四个脚本：沙箱实例路径改由 `BUKAOPU_PROJ` 注入（空值安全跳过）、同步脚本主机/私钥/`.env` 路径改由 `OBS_SYNC_HOST` / `OBS_SYNC_KEY` / `OBS_SYNC_ENV` 注入（`${VAR:?}` 必填）、DevBridge 主机改由 `DEBRIDGE_HOST` 注入。**迁移时先设这些变量再跑。**
+    - `docs/OBS_DIRECT_UPLOAD_PLAN.md`、`docs/UPDATE_NOTES.md`、`docs/MEDIA_EXTENSION_PLAN.md`：具体地址/路径改为 `<公网主机地址>` / `<沙箱项目目录>` / `<本地验收素材目录>`。
+    - 保留（有意）：`feedback@hsdc.cloud`（协议/隐私页的**产品公开联络邮箱**，面向用户，不是运维邮箱）；`/home/ubuntu/bukaopu`（部署目录，模板内本就保留）；`/root/persistent`、`/root/runtime/codearts/env-setup.sh`（CodeArts 平台固定约定路径，不可定位到具体机器）。
+    - **git 历史未改写**（用户明确表示不处理）。历史中仍可查到原值。
+  - **新增门禁 `tests/test_deploy_no_secrets.py`**（3 条）：扫 `deploy/`、`app/config.py`、`scripts/send_access_email.py`，禁止真实公网/私网 IP 与非 example 域邮箱；禁止 env-recovery 脚本硬编码 `codearts-` 实例 ID 与私钥文件名。允许回环、`0.0.0.0` 与 RFC 5737 示意段；`jdk-21.0.13.1+2` 这类四段版本号已排除。3 处变异全部被检出。
   - **以后写扫描规则时把 IP、绝对路径、运维邮箱加进去**，不要只看密钥。
 
 ## 八、2026-12-05 OBS 直传直链改造
@@ -129,7 +137,7 @@
   - 放行只有两条路：换票成功，或 `unsupported` 且手里有原口令可回退。票据路径没有可回退口令，`unsupported` 也算失败。
   - 门禁 `tests/test_frontend_a11y.py`，其中口令判定用 **node 真实加载模块验行为**（`data:`/`file:` 动态 import）；源码字符串断言只作接线补充——旧字符串门禁在变异测试里漏过"口令被拒仍存原 token"。
 - **前端其余**：语义状态标签中文化（READY/QUEUED/DONE/SERVER OUTPUT 等）；动态弹窗补 `aria-labelledby`；预估弹窗改 DOM 构建，不再 `innerHTML` 拼接口数据；`media.audio` 计入可执行步骤；扩展名徽标认不出时不写死 MP4；转动图能力由"下一阶段"改"已就绪"。
-- **验证**：全量 569 passed / 6 skipped；Ruff 清零；6 处变异（401/403→unsupported、429→unsupported、失败回退原口令、unsupported 忽略回退口令、main.js 忽略判定、access.js 恢复内联状态表）全部被检出。
+- **验证**：全量 572 passed / 6 skipped；Ruff 清零；6 处变异（401/403→unsupported、429→unsupported、失败回退原口令、unsupported 忽略回退口令、main.js 忽略判定、access.js 恢复内联状态表）全部被检出。
 
 ## 六、常用验证
 

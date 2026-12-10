@@ -14,6 +14,8 @@ from app.security import issue_scoped_token
 
 
 def build_link() -> str:
+    if not settings.public_base_url:
+        raise RuntimeError("PUBLIC_BASE_URL 未配置，无法生成完整的登录链接。")
     ticket = issue_scoped_token("login", settings.download_secret, settings.login_ticket_ttl_seconds)
     if not ticket:
         raise RuntimeError("DOWNLOAD_SECRET / ACCESS_TOKEN 未配置，无法签发登录票据。")

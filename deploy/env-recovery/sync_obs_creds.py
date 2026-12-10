@@ -13,7 +13,8 @@ import pathlib
 import sys
 
 VAULT = "/root/.config/huaweicloud/credentials.json"
-PROJ = "/root/job-envs/sandboxes/codearts-1792833111/bukaopu"
+# 项目绝对路径由环境注入，不硬编码沙箱实例路径；为空时只写 hw_creds.sh，不同步 .env
+PROJ = (os.environ.get("BUKAOPU_PROJ") or "").strip()
 
 
 def _load_creds():
@@ -49,7 +50,10 @@ def main() -> int:
     os.chmod(tmp, 0o600)
     os.replace(tmp, p)
 
-    # 2) 项目 .env 的 OBS_AK/OBS_SK/OBS_TOKEN
+    # 2) 项目 .env 的 OBS_AK/OBS_SK/OBS_TOKEN（未提供项目路径时跳过）
+    if not PROJ:
+        print("[sync_obs_creds] 未设置 BUKAOPU_PROJ，跳过 .env 同步（hw_creds.sh 已写入）")
+        return 0
     env = pathlib.Path(PROJ) / ".env"
     if env.exists():
         lines = env.read_text(encoding="utf-8").splitlines()

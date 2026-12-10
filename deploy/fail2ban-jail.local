@@ -1,6 +1,7 @@
 [DEFAULT]
 # Never ban localhost or the server itself.
-ignoreip = 127.0.0.1/8 ::1 129.204.17.193 113.68.220.53
+# ignoreip：本机回环 + 维护者的固定出口 IP（部署时替换成实际值，不要提交真实 IP）
+ignoreip = 127.0.0.1/8 ::1 <维护者固定出口IP>
 
 bantime = 1h
 findtime = 10m
