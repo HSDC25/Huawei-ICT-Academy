@@ -213,10 +213,17 @@ def clip_video(
         idx = args.index("-y")
         args = args[:idx] + ["-t", f"{dur:.3f}"] + args[idx:]
     else:
+        # mp4/mov 不支持 VP8/VP9 视频：webm 源切 mp4 时 `-c:v copy` 会直接失败
+        # （ffmpeg "Nothing was written ... Invalid argument"）。此时视频改重编码 H.264，
+        # 音频仍按容器策略（mp4/mov -> AAC）。与"opus 音频 copy 进 mp4 无声"同类，是视频维度的漏判。
+        _src_vcodec = str((source_meta or {}).get("codec") or "").strip().lower()
+        _vcopy_ok = not (container in _MOV_FAMILY_CONTAINERS and _src_vcodec in ("vp8", "vp9"))
+        _vargs = ["-c:v", "copy"] if _vcopy_ok else [
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
         args = [
             "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
             "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?",
-            "-c:v", "copy", *_audio_args_for_container(container, source_audio_codecs),
+            *_vargs, *_audio_args_for_container(container, source_audio_codecs),
             "-c:s", "copy", "-avoid_negative_ts", "make_zero",
         ]
         if container in _MOV_FAMILY_CONTAINERS:
