@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -1876,8 +1877,14 @@ def _job_is_alive(entry: tuple[float, dict]) -> bool:
        但业务没有前进。
     3. **未超硬墙钟上限** —— `transcode_max_seconds` + 宽限。兜底，防止
        进度回调本身也卡住导致心跳永远"新鲜"（如回调里等锁）。
+
+    转发到沙箱执行的任务（`_dispatched`）没有本地线程，上面三条信号全部失效：
+    存活与否只能看"沙箱有没有在期限内回报"，由 `_dispatch_deadline` 单独判定。
     """
     state = entry[1]
+    if state.get("_dispatched"):
+        deadline = state.get("_dispatch_deadline")
+        return deadline is None or monotonic() <= deadline
     thread = state.get("_thread")
     if thread is not None and thread.is_alive():
         # 线程活着，但要看它是不是卡住了
@@ -1912,6 +1919,7 @@ def _sweep_transcode_jobs() -> None:
     其中线程 `is_alive()` 是独立于任务自述的硬信号。
     """
     cutoff = monotonic() - settings.store_ttl_seconds
+    _expire_dispatched_jobs_locked()
     for job_id, entry in list(_transcode_jobs.items()):
         if entry[0] > cutoff:
             continue  # 未过期
@@ -1963,15 +1971,58 @@ def _janitor_loop() -> None:
             _log.warning(f"[Janitor] 清理转码任务失败（不影响主流程）：{exc!r}")
 
 
+def _settle_fingerprint_locked(fingerprint: str, result_id: str | None = None) -> None:
+    """结算幂等状态。调用方必须已持 `_idem_lock`。"""
+    _transcode_inflight.pop(fingerprint, None)
+    if result_id:
+        _transcode_done[fingerprint] = result_id
+        limit = max(64, settings.max_stored_items)
+        while len(_transcode_done) > limit:
+            _transcode_done.pop(next(iter(_transcode_done)))
+
+
 def _settle_fingerprint(fingerprint: str, result_id: str | None = None) -> None:
     """任务结束时结算幂等状态：失败只释放在飞名额，成功额外登记可复用结果。"""
     with _idem_lock:
-        _transcode_inflight.pop(fingerprint, None)
-        if result_id:
-            _transcode_done[fingerprint] = result_id
-            limit = max(64, settings.max_stored_items)
-            while len(_transcode_done) > limit:
-                _transcode_done.pop(next(iter(_transcode_done)))
+        _settle_fingerprint_locked(fingerprint, result_id)
+
+
+def _finalize_dispatched_job(state: dict, *, locked: bool = False) -> None:
+    """转发任务的收尾：结算幂等指纹 + 还并发名额，只做一次。
+
+    本机转码在 `_run_transcode_job` 的 finally 里收尾；转发任务没有本地线程，
+    收尾只能落在"收到终态回调"和"超期判失败"两处 —— 漏掉任何一处，
+    在飞名额与 `_transcode_inflight` 就永远不还，同一份计划再也提交不上去。
+    """
+    if not state.pop("_sem_held", False):
+        return
+    fingerprint = str(state.get("_fingerprint") or "")
+    result_id = str((state.get("result") or {}).get("result_id") or "") or None
+    if fingerprint:
+        if locked:
+            _settle_fingerprint_locked(fingerprint, result_id)
+        else:
+            _settle_fingerprint(fingerprint, result_id)
+    _TRANSCODE_SEM.release()
+
+
+def _expire_dispatched_jobs_locked() -> None:
+    """转发任务超期未回调 → 判失败并收尾。调用方必须已持 `_idem_lock`。"""
+    now = monotonic()
+    for job_id, entry in list(_transcode_jobs.items()):
+        state = entry[1]
+        if not state.get("_dispatched"):
+            continue
+        if state.get("status") in ("succeeded", "failed"):
+            continue
+        deadline = state.get("_dispatch_deadline")
+        if deadline is None or now <= deadline:
+            continue
+        state["status"] = "failed"
+        state["stage"] = "失败"
+        state["error"] = "转码机在限定时间内没有回报结果，任务已判失败。"
+        _log.warning(f"[Dispatch] 任务超期未回调，已判失败 job={job_id}")
+        _finalize_dispatched_job(state, locked=True)
 
 
 def _transcode_poll_interval_ms() -> int:
@@ -2006,6 +2057,7 @@ def _run_transcode_job(
             # 每次进度回调刷新心跳：这是"业务确实在前进"的证据，
             # 区别于线程存活（线程可能活着但卡在 proc.wait()）。
             current[1]["_heartbeat"] = monotonic()
+            _maybe_push_progress(job_id, current[1])
 
     result_id: str | None = None
     try:
@@ -2080,10 +2132,10 @@ def _prune_callback_nonces() -> None:
             _callback_nonces.pop(key, None)
 
 
-def _notify_transcode_callback(job_id: str, state: dict) -> None:
-    """转码结束后回调 129（沙箱侧）。TRANSCODE_CALLBACK_URL 未配置则跳过。
+def _notify_transcode_callback(job_id: str, state: dict, *, terminal: bool = True) -> None:
+    """把任务状态推回 129（沙箱侧）。TRANSCODE_CALLBACK_URL 未配置则跳过。
 
-    只推终态：进行中的进度由 129 自己的轮询展示，不需要每次进度都回调。
+    `terminal=False` 是节流后的进度回推：只带状态/进度/阶段，不带结果与错误。
     回调失败只记日志，不能拖垮转码收尾（产物已在 OBS）。
     """
     base = settings.transcode_callback_url
@@ -2094,8 +2146,8 @@ def _notify_transcode_callback(job_id: str, state: dict) -> None:
         "status": state.get("status"),
         "progress": state.get("progress", 0),
         "stage": state.get("stage", ""),
-        "result": state.get("result"),
-        "error": state.get("error", ""),
+        "result": state.get("result") if terminal else None,
+        "error": state.get("error", "") if terminal else "",
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     ts = str(int(time.time()))
@@ -2112,10 +2164,31 @@ def _notify_transcode_callback(job_id: str, state: dict) -> None:
                 "X-Bukaopu-Nonce": nonce,
                 "X-Bukaopu-Signature": signature,
             },
-            timeout=10,
+            timeout=10 if terminal else 5,
         )
     except Exception as exc:  # noqa: BLE001 - 回调失败不能拖垮转码收尾
         _log.info(f"[Callback] 转码回调失败 job={job_id}: {exc!r}")
+
+
+# 进度回推节流：逐帧导出每秒能回调几十次，不节流会把回调通道打满，
+# 也会把沙箱的转码线程拖在 HTTP 上。
+_PROGRESS_PUSH_INTERVAL_SECONDS = 5.0
+
+
+def _maybe_push_progress(job_id: str, state: dict) -> None:
+    """把进行中的进度节流后推给 129（沙箱侧）。
+
+    转发模式下 129 看不到本地线程与心跳，只能靠回调了解进展；本机转码时
+    129 自己就有线程与心跳，回推是 no-op 之外的额外开销，所以只在配了
+    TRANSCODE_CALLBACK_URL 时才推。
+    """
+    if not settings.transcode_callback_url or not settings.callback_secret:
+        return
+    now = monotonic()
+    if now - float(state.get("_last_push") or 0.0) < _PROGRESS_PUSH_INTERVAL_SECONDS:
+        return
+    state["_last_push"] = now
+    _notify_transcode_callback(job_id, state, terminal=False)
 
 
 @app.post("/api/internal/jobs/{job_id}/callback")
@@ -2161,16 +2234,239 @@ async def transcode_callback(job_id: str, request: Request) -> JSONResponse:
     # 终态单向推进：只允许 queued/running → succeeded/failed，不覆盖已有终态
     if state.get("status") in ("succeeded", "failed"):
         return JSONResponse(content={"ok": True, "already_terminal": True})
+    if status == "running":
+        # 进度回推：只更新进度与阶段，不动终态。转发模式下 129 没有本地线程，
+        # 这是前端唯一的进度来源。
+        progress = payload.get("progress")
+        if isinstance(progress, (int, float)) and not isinstance(progress, bool):
+            state["progress"] = round(min(100.0, max(0.0, float(progress))), 1)
+        stage = payload.get("stage")
+        if isinstance(stage, str) and stage:
+            state["stage"] = stage[:60]
+        state["_heartbeat"] = monotonic()
+        return JSONResponse(content={"ok": True, "progress": True})
     if status not in ("succeeded", "failed"):
         return JSONResponse(content={"ok": True, "ignored": "非终态"})
     state["status"] = status
     state["progress"] = 100 if status == "succeeded" else state.get("progress", 0)
     state["stage"] = payload.get("stage") or ("完成" if status == "succeeded" else "失败")
-    if payload.get("result"):
-        state["result"] = payload["result"]
+    result = payload.get("result")
+    if isinstance(result, dict):
+        # 归属以 129 自己的记录为准：回调里带的 owner 一律不信。
+        result = dict(result)
+        result["owner"] = str(state.get("owner") or "")
+        state["result"] = result
+        result_id = str(result.get("result_id") or "")
+        if result_id:
+            _remember(transcode_results, result_id, result)
     if status == "failed":
         state["error"] = payload.get("error") or "转码失败。"
+    # 转发任务的收尾（结算幂等指纹 + 还并发名额）在这里做，本机转码已在
+    # 线程 finally 里做过，_sem_held 不存在时本函数直接返回。
+    _finalize_dispatched_job(state)
     return JSONResponse(content={"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# 129 → 沙箱 任务转发（拆分式部署）
+# 129 出方向不受限、沙箱入方向走隧道：把整份已归一化的计划签名后 POST 给沙箱，
+# 沙箱起本地转码线程，跑完经上面的回调通道把终态推回 129。
+# 计划与任务状态留在 129（plan_id、owner、幂等指纹都在 129），沙箱只拿到
+# 「用什么素材、按哪份计划跑」—— 素材字节始终在 OBS，两边都不搬。
+# ---------------------------------------------------------------------------
+
+# 转发 nonce 去重（防重放）：nonce -> 收到时的 monotonic。与回调分开存，
+# 两个方向的 nonce 互不通用。
+_dispatch_nonces: OrderedDict[str, float] = OrderedDict()
+_DISPATCH_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
+_DISPATCH_MAX_BODY_BYTES = 262_144
+_DISPATCH_MAX_STEPS = 32
+# 沙箱受理后迟迟不回调的兜底：转码预算 + 宽限，超了直接判失败并还名额，
+# 否则记录会永远停在 running（与本机转码的"永久泄漏"是同一类问题）。
+_DISPATCH_GRACE_SECONDS = 300
+
+
+def _dispatch_signature(job_id: str, ts: str, nonce: str, body: bytes) -> str:
+    """转发签名：与回调共用 CALLBACK_SECRET，但加 purpose 前缀做域分离。
+
+    不加前缀的话，抓到一个合法回调签名就能改成"给沙箱派活"的请求 —— 方向相反、
+    后果更大（可以拿别人的素材跑任意计划）。
+    """
+    message = b".".join([b"dispatch", job_id.encode(), ts.encode(), nonce.encode(), body])
+    return hmac.new(settings.callback_secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+def _prune_dispatch_nonces() -> None:
+    cutoff = monotonic() - _CALLBACK_TS_WINDOW_SECONDS * 2
+    for key, seen in list(_dispatch_nonces.items()):
+        if seen < cutoff:
+            _dispatch_nonces.pop(key, None)
+
+
+def _dispatch_to_sandbox(
+    job_id: str,
+    upload_id: str,
+    filename: str,
+    plan: dict,
+    media: dict,
+) -> tuple[bool, str, int]:
+    """把任务签名后 POST 给沙箱（129 侧）。返回 (是否受理, 失败原因, 建议状态码)。"""
+    base = settings.transcode_sandbox_url
+    if not base:
+        return False, "未配置转码机地址。", 502
+    if not settings.callback_secret:
+        return False, "未配置 CALLBACK_SECRET，无法签名转发请求。", 502
+    body = json.dumps(
+        {
+            "job_id": job_id,
+            "upload_id": upload_id,
+            "filename": filename,
+            "plan": plan,
+            "media": media,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    ts = str(int(time.time()))
+    nonce = secrets.token_hex(8)
+    signature = _dispatch_signature(job_id, ts, nonce, body)
+    try:
+        response = httpx.post(
+            f"{base}/api/internal/jobs",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Bukaopu-Timestamp": ts,
+                "X-Bukaopu-Nonce": nonce,
+                "X-Bukaopu-Signature": signature,
+            },
+            timeout=settings.transcode_dispatch_timeout_seconds,
+        )
+    except Exception as exc:  # noqa: BLE001 - 网络异常一律按"未受理"处理
+        _log.warning(f"[Dispatch] 转发失败 job={job_id}: {exc!r}")
+        return False, "无法连接转码机，任务未开始。", 502
+    if response.status_code not in (200, 202):
+        _log.warning(
+            f"[Dispatch] 转码机拒绝受理 job={job_id} status={response.status_code}"
+        )
+        if response.status_code == 429:
+            return False, "转码机正在处理其他任务，请稍后重试。", 429
+        return False, f"转码机拒绝受理（HTTP {response.status_code}）。", 502
+    return True, "", 202
+
+
+@app.post("/api/internal/jobs")
+async def accept_dispatched_job(request: Request) -> JSONResponse:
+    """接收 129 转发过来的转码任务（沙箱侧）。
+
+    鉴权与回调同一套（共享密钥 + 时间窗 + nonce 去重），但签名带 purpose 前缀。
+    任务参数里没有会话概念：owner 由 129 记账，沙箱不认也不需要。
+    同一 job_id 重复转发（129 网络抖动重发）不重复起线程。
+    """
+    if not settings.callback_secret:
+        raise HTTPException(status_code=404, detail="Not Found")
+    body = await request.body()
+    if len(body) > _DISPATCH_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="转发体过大。")
+    ts = request.headers.get("X-Bukaopu-Timestamp", "")
+    nonce = request.headers.get("X-Bukaopu-Nonce", "")
+    signature = request.headers.get("X-Bukaopu-Signature", "")
+    try:
+        ts_val = int(ts)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="缺少或非法的时间戳。") from None
+    if abs(time.time() - ts_val) > _CALLBACK_TS_WINDOW_SECONDS:
+        raise HTTPException(status_code=401, detail="转发时间戳超出允许窗口。")
+    if not nonce or not signature:
+        raise HTTPException(status_code=400, detail="缺少 nonce 或签名。")
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="转发体不是合法 JSON。") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="转发体必须是 JSON 对象。")
+    job_id = str(payload.get("job_id") or "")
+    if not _DISPATCH_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=400, detail="job_id 非法。")
+    expected = _dispatch_signature(job_id, ts, nonce, body)
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        raise HTTPException(status_code=401, detail="转发签名校验失败。")
+    _prune_dispatch_nonces()
+    if nonce in _dispatch_nonces:
+        return JSONResponse(status_code=202, content={"job_id": job_id, "deduplicated": True})
+    _dispatch_nonces[nonce] = monotonic()
+
+    upload_id = str(payload.get("upload_id") or "")
+    filename = str(payload.get("filename") or "")
+    plan = payload.get("plan")
+    media = payload.get("media")
+    if not _DISPATCH_ID_RE.fullmatch(upload_id):
+        raise HTTPException(status_code=400, detail="upload_id 非法。")
+    if (
+        not filename
+        or len(filename) > 255
+        or "/" in filename
+        or "\\" in filename
+        or filename in {".", ".."}
+    ):
+        raise HTTPException(status_code=400, detail="filename 非法。")
+    if not isinstance(plan, dict) or not isinstance(plan.get("pipeline"), list):
+        raise HTTPException(status_code=400, detail="plan 非法。")
+    if not isinstance(media, dict):
+        raise HTTPException(status_code=400, detail="media 非法。")
+    pipeline = plan["pipeline"]
+    if not pipeline or len(pipeline) > _DISPATCH_MAX_STEPS:
+        raise HTTPException(status_code=400, detail="plan 步骤数非法。")
+    # 纵深防御：沙箱不再跑 normalize_plan（129 已归一化，重跑会改掉已告知用户的
+    # 计划），但工具名必须落在白名单里 —— 密钥万一泄露，也不能让沙箱跑未知工具。
+    from .planner import LOCAL_TOOLS
+    for item in pipeline:
+        if not isinstance(item, dict) or item.get("tool") not in LOCAL_TOOLS:
+            raise HTTPException(status_code=400, detail="plan 含未授权的工具。")
+
+    plan = dict(plan)
+    media = dict(media)
+    media["upload_id"] = upload_id
+    fingerprint = plan_fingerprint(upload_id, plan)
+
+    with _idem_lock:
+        _sweep_transcode_jobs()
+        _prune_transcode_jobs()
+        existing = _transcode_jobs.get(job_id)
+        if existing is not None:
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "job_id": job_id,
+                    "status": existing[1].get("status", "queued"),
+                    "deduplicated": True,
+                },
+            )
+        _transcode_jobs[job_id] = (
+            monotonic(),
+            {
+                "status": "queued",
+                "upload_id": upload_id,
+                "owner": "",
+                "poll_interval_ms": _transcode_poll_interval_ms(),
+                "progress": 0,
+                "stage": "排队中",
+            },
+        )
+        _transcode_inflight[fingerprint] = job_id
+
+    if not _TRANSCODE_SEM.acquire(blocking=False):
+        with _idem_lock:
+            _transcode_jobs.pop(job_id, None)
+            if _transcode_inflight.get(fingerprint) == job_id:
+                _transcode_inflight.pop(fingerprint, None)
+        raise HTTPException(status_code=429, detail="转码机并发已满，请稍后重试。")
+
+    threading.Thread(
+        target=_run_transcode_job,
+        args=(job_id, upload_id, filename, plan, media, fingerprint),
+        daemon=True,
+    ).start()
+    return JSONResponse(status_code=202, content={"job_id": job_id, "status": "queued"})
 
 
 @app.post("/api/estimate")
@@ -2387,17 +2683,30 @@ async def start_transcode(payload: dict, request: Request) -> Response:
                     }
         if replay is None:
             job_id = uuid.uuid4().hex[:16]
-            _transcode_jobs[job_id] = (
-                monotonic(),
-                {
-                    "status": "queued",
-                    "upload_id": upload_id,
-                    "owner": subject,
-                    "poll_interval_ms": _transcode_poll_interval_ms(),
-                    "progress": 0,
-                    "stage": "排队中",
-                },
-            )
+            job_state: dict = {
+                "status": "queued",
+                "upload_id": upload_id,
+                "owner": subject,
+                "poll_interval_ms": _transcode_poll_interval_ms(),
+                "progress": 0,
+                "stage": "排队中",
+            }
+            if settings.transcode_sandbox_url:
+                # 转发任务的标记必须在派发之前写好：沙箱可能秒回终态回调，
+                # 那时再补标记就晚了（收尾会漏掉还名额与结算指纹）。
+                job_state.update(
+                    {
+                        "_dispatched": True,
+                        "_fingerprint": fingerprint,
+                        "_sem_held": False,
+                        "_dispatch_deadline": (
+                            monotonic()
+                            + float(settings.transcode_max_seconds)
+                            + _DISPATCH_GRACE_SECONDS
+                        ),
+                    }
+                )
+            _transcode_jobs[job_id] = (monotonic(), job_state)
             _transcode_inflight[fingerprint] = job_id
 
     if replay is not None:
@@ -2418,6 +2727,63 @@ async def start_transcode(payload: dict, request: Request) -> Response:
                 f" (并发上限 {settings.transcode_concurrency})，请稍后重试。"
             ),
             headers={"Retry-After": "20"},
+        )
+
+    if settings.transcode_sandbox_url:
+        entry = _transcode_jobs.get(job_id)
+        if entry is not None:
+            entry[1]["_sem_held"] = True
+            entry[1]["status"] = "running"
+            entry[1]["progress"] = 1
+            entry[1]["stage"] = "已转发到转码机"
+            entry[1]["_heartbeat"] = monotonic()
+        # 转发是同步 HTTP，放线程池里跑，别把事件循环堵住 15 秒。
+        accepted, reason, status_code = await run_in_threadpool(
+            _dispatch_to_sandbox, job_id, upload_id, filename, plan, media
+        )
+        if accepted:
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "job_id": job_id,
+                    "status": "running",
+                    "poll_interval_ms": _transcode_poll_interval_ms(),
+                    "expires_in": settings.store_ttl_seconds,
+                },
+            )
+        # 受理失败要回滚：删任务、结算指纹、还名额，否则同一份计划再也提交不上去。
+        # 但沙箱可能"已受理、只是 202 没赶回来"（转发超时）——那种情况下回调已经把
+        # 任务推到终态，这时回滚等于把已完成的结果抹掉，必须按已受理处理。
+        final_state: dict | None = None
+        sem_held = False
+        with _idem_lock:
+            current = _transcode_jobs.get(job_id)
+            if current is not None and current[1].get("status") in ("succeeded", "failed"):
+                final_state = current[1]
+            else:
+                removed = _transcode_jobs.pop(job_id, None)
+                sem_held = bool(removed and removed[1].pop("_sem_held", False))
+                if _transcode_inflight.get(fingerprint) == job_id:
+                    _transcode_inflight.pop(fingerprint, None)
+        if final_state is not None:
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "job_id": job_id,
+                    "status": final_state.get("status"),
+                    "poll_interval_ms": final_state.get(
+                        "poll_interval_ms", _transcode_poll_interval_ms()
+                    ),
+                    "expires_in": settings.store_ttl_seconds,
+                },
+            )
+        if sem_held:
+            _settle_fingerprint(fingerprint)
+            _TRANSCODE_SEM.release()
+        raise HTTPException(
+            status_code=status_code,
+            detail=reason,
+            headers={"Retry-After": "20"} if status_code == 429 else None,
         )
 
     threading.Thread(

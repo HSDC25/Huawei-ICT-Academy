@@ -226,6 +226,21 @@ class Settings:
     transcode_callback_url: str = field(
         default_factory=lambda: os.getenv("TRANSCODE_CALLBACK_URL", "").strip().rstrip("/")
     )
+    # 服务端侧：把转码任务转发给沙箱执行的地址（拆分式部署）。
+    # 为空 = 本机转码（现状）。配置后 /api/transcode 不再起本地 FFmpeg，而是把
+    # 整份已归一化的计划签名后 POST 给沙箱，由沙箱跑完再回调终态。
+    transcode_sandbox_url: str = field(
+        default_factory=lambda: os.getenv("TRANSCODE_SANDBOX_URL", "").strip().rstrip("/")
+    )
+    # 转发只等沙箱"受理"（起线程就返回），不等转码跑完；超时按未受理处理。
+    transcode_dispatch_timeout_seconds: int = field(
+        default_factory=lambda: _clamp_int(
+            "TRANSCODE_DISPATCH_TIMEOUT_SECONDS",
+            _env_int("TRANSCODE_DISPATCH_TIMEOUT_SECONDS", 15),
+            3,
+            60,
+        )
+    )
     # P1-a：集体口令（ACCESS_TOKEN）是否允许**直接**作为访问身份。
     # 默认关闭：口令只能在 /api/session 里当「登录凭证」换取每人独立的 session token，
     # 之后按会话隔离。置 1 则回到旧行为（同一口令=同一主体，组内不隔离），按需启用。

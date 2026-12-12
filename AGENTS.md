@@ -1,7 +1,7 @@
 # 项目记忆（AGENTS.md）
 
 > 本文件记录这个项目的环境事实与协作约定，供后续会话直接使用。
-> 最近更新：2026-12-12（用户实测反馈整改：斜纹卡住 / 没生成说生成了 / 不支持无回执 / 功能支持对照表 / 高光→精彩片段）。
+> 最近更新：2026-12-12（用户实测反馈整改：斜纹卡住 / 没生成说生成了 / 不支持无回执 / 功能支持对照表 / 高光→精彩片段；同日实现拆分式部署 B：129 转发任务到沙箱执行）。
 >
 > **入库说明（2026-12-06）**：本文件已从 `.gitignore` 移出并入库。仓库是 public 的，
 > 因此**环境事实表只保留协作所需的结构信息，不含可定位到具体机器的值**：
@@ -53,7 +53,7 @@
 - `README.md` / `TECHNICAL_REPORT.md` 已按 `main` @ `4570f5a` 重写：主链路是真实 FFmpeg + OBS，`/api/jobs` 才是模拟；旧「未接 OBS / DevBridge」口径已清除。
 - 本机 `.env` 只有 LLM + `DOWNLOAD_SECRET`，**缺 ACCESS_TOKEN 与 OBS 凭证**，跑不了真实上传/转码；补齐前不要误判为代码 bug。
 - 部署模板已统一（2026-12-01）：`deploy/` 只剩 `bukaopu.service`（`User=Group=ubuntu`）与 `Caddyfile.129`；`yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径统一为 bukaopu。**仅模板层修改，服务器现网未动**，启用前需在目标机验证并 reload。
-- 测试基线：全量 **602 passed / 6 skipped**（2026-12-12）；少量用例因未入库的大文件样本跳过。
+- 测试基线：全量 **621 passed / 6 skipped**（2026-12-12，含拆分式部署 B 的转发门禁）；少量用例因未入库的大文件样本跳过。
 - `uvx ruff@0.14.4 check .` 已**清零**（2026-12-06 修掉 `9c2a236` 引入的 2 个 S110：把两处 `except Exception: pass` 改为记 warning）。新增 `try`/`except` 时不要静默吞异常——预估长期偏保守这类问题查不出原因就是因为它。
 - 已知缺陷（**2026-12-06 已修复，经过三轮**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。三轮分别是——
   1. **接线**：在 `start_transcode` 的登记入口（`_idem_lock` 内）调用。
@@ -193,3 +193,45 @@
 - **门禁**：`tests/test_capabilities.py`（23 条）、`tests/test_capability_matrix_ui.py`（3 条，node 真实 import + 最小 DOM 桩 + 假 fetch 验渲染）、`tests/test_honest_result.py`（2 条）。变异测试 **16 处后端 + 4 处前端全部检出**。
   - 变异脚本要**断言锚点唯一**（`count != 1` 直接报"未施加"），否则会出现"变异没打上却记成漏过"的假结论——本次就有 1 处因缩进不匹配没打上，改对锚点后才确认检出。
 - **踩坑**：计划参数与源同容器同编码时 `needs_video_encode=False`（直接原样输出、不跑 ffmpeg），要测编码分支必须让目标编码器与源不同（`codec: "hevc"`）；`zip()` 新增用例记得 `strict=True`，否则 Ruff B905 报错。
+
+## 十一、2026-12-12 拆分式部署 B：129 转发任务到沙箱执行
+
+用户在「A·网关式 / B·拆分式」里选了 **B**：129 出页面 + 计划 + 任务状态，转码**转发回沙箱**执行。
+（对照表要点：A 只需改 Caddy + 反向隧道，天然一致、落地快；B 要两端改代码 + 回调通道，
+但 129 挂了沙箱不受影响、沙箱挂了 129 还能出页面与计划。）
+
+- **新增配置**（都不入库，各自 `.env` 取值）：
+  | 端 | 变量 | 含义 |
+  |---|---|---|
+  | 129 | `TRANSCODE_SANDBOX_URL` | 沙箱地址。**空 = 本机转码（现状不变）**，配了才转发 |
+  | 129 | `CALLBACK_SECRET` | 与沙箱共享的密钥（回调与转发共用） |
+  | 沙箱 | `TRANSCODE_CALLBACK_URL` | 129 地址，转码结束/进度回推用 |
+  | 129 | `TRANSCODE_DISPATCH_TIMEOUT_SECONDS` | 只等沙箱"受理"，默认 15（3–60） |
+- **新端点 `POST /api/internal/jobs`（沙箱侧）**：与回调同一套鉴权，但**签名带 `dispatch` purpose 前缀**
+  （域分离——否则抓一个合法回调签名就能反过来给沙箱派活）。另有 300s 时间窗、nonce 去重
+  （与回调分开存）、体积 256KB / 32 步上限、`job_id`/`upload_id` 正则、`filename` 禁路径分隔符、
+  **工具名必须在 `LOCAL_TOOLS` 白名单内**（纵深防御：密钥泄露也不能让沙箱跑未知工具）。
+  同一 `job_id` 重复转发（129 网络抖动重发）**不重复起线程**。
+  沙箱**不再跑 `normalize_plan`**（129 已归一化，重跑会改掉已告知用户的计划），只做形状与白名单校验。
+- **129 侧**：`/api/transcode` 在**登记时**就写 `_dispatched` / `_fingerprint` / `_sem_held` /
+  `_dispatch_deadline`——必须在派发前写好，沙箱可能秒回终态回调，那时再补标记就晚了。
+  转发走 `run_in_threadpool`（同步 HTTP，别堵事件循环）。受理失败要回滚（删任务 + 结算指纹 +
+  还名额），沙箱 429 映射成 429 + `Retry-After`；**但若任务已被回调推到终态（转发超时、沙箱其实已受理）
+  则不回滚**，否则等于把已完成的结果抹掉。
+- **生命周期**（转发任务**没有本地线程**，原有三层存活信号全部失效）：
+  - `_job_is_alive()` 对 `_dispatched` 任务只看 `_dispatch_deadline`；
+  - 终态回调里 `_finalize_dispatched_job()` 收尾（结算指纹 + 还名额，**只做一次**，靠 `_sem_held` 幂等）；
+  - 沙箱迟迟不回报 → `_expire_dispatched_jobs_locked()`（在 `_sweep_transcode_jobs` 内、已持 `_idem_lock`）
+    判失败并收尾，避免记录永远停在 running（与本机转码"永久泄漏"同一类问题）；
+  - 回调新增接收 `status: "running"` 的**进度回推**（沙箱侧 `_maybe_push_progress` 5s 节流），
+    否则前端在转发模式下没有任何进度来源；结果 `owner` 一律以 129 记录覆盖，回调里带的一律不信。
+- **门禁**：`tests/test_sandbox_dispatch.py`（18 条）+ `tests/test_transcode_callback.py` 改 2 条
+  （原「非终态一律忽略」拆成「running 进度生效」与「未知状态仍忽略」）。全量 **621 passed / 6 skipped**，
+  Ruff 清零。变异测试 **16/16 检出**。
+  - 过程中查出 1 处**判定互相掩护**：只测「同一 job_id + 同一 nonce」时，删掉 nonce 去重照样绿
+    （被 job_id 去重顶包）。改成「**换一个 job_id 复用同一个 nonce**」才独立检出。
+- **⚠️ 联调前必须由维护者确认（代码里看不出来）**：**129 → 沙箱的入方向可达性**。
+  旧记录只说沙箱入方向走 DevBridge 公网隧道、媒体字节已超限；转发只是一条小 JSON，可能能过也可能不能，
+  **不要假设能通**。另：129 仍需 OBS 读权限（`_attach_download_tickets` 靠 `obs_output_key` 等签票据），
+  沙箱需 OBS 读写 + ffmpeg；`/api/internal/jobs` 在沙箱上必须能被 129 访问到（未配 `CALLBACK_SECRET` 时该端点 404）。
+

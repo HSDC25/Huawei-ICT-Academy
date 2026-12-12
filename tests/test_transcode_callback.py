@@ -121,9 +121,26 @@ def test_callback_does_not_overwrite_terminal_state(client: TestClient, with_sec
     assert m._transcode_jobs[pending_job][1]["error"] == "原始失败原因"
 
 
-def test_callback_ignores_non_terminal(client: TestClient, with_secret, pending_job: str) -> None:
-    req = _signed_request(pending_job, {"status": "running", "progress": 50}, nonce="run-1")
+def test_callback_applies_progress_without_touching_status(
+    client: TestClient, with_secret, pending_job: str
+) -> None:
+    """转发模式下 129 没有本地线程，进度只能靠沙箱回推。"""
+    req = _signed_request(
+        pending_job, {"status": "running", "progress": 50, "stage": "编码中"}, nonce="run-1"
+    )
+    resp = client.post(f"/api/internal/jobs/{pending_job}/callback", **req)
+    assert resp.status_code == 200
+    assert resp.json().get("progress") is True
+    state = m._transcode_jobs[pending_job][1]
+    assert state["status"] == "running", state
+    assert state["progress"] == 50
+    assert state["stage"] == "编码中"
+
+
+def test_callback_ignores_unknown_status(client: TestClient, with_secret, pending_job: str) -> None:
+    req = _signed_request(pending_job, {"status": "queued", "progress": 50}, nonce="queued-1")
     resp = client.post(f"/api/internal/jobs/{pending_job}/callback", **req)
     assert resp.status_code == 200
     assert resp.json().get("ignored") == "非终态"
     assert m._transcode_jobs[pending_job][1]["status"] == "running"
+    assert m._transcode_jobs[pending_job][1]["progress"] == 10
