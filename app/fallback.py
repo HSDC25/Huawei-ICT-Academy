@@ -1,12 +1,14 @@
 import re
 from typing import Any
 
+from .capabilities import detect_unsupported_requests
 from .models import (
     IMAGE_OUTPUT_FORMATS,
     VIDEO_OUTPUT_FORMATS,
     ActionStep,
     AgentPlan,
     MediaInfo,
+    UnsupportedItem,
     normalize_target_format,
 )
 
@@ -459,6 +461,13 @@ def _extract_audio_request(prompt: str, video_target: str = "") -> tuple[bool, s
 
 
 def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
+    """规则引擎兜底计划；外层统一补上「点名了但做不到」的显式回执。"""
+    plan = _build_fallback_plan(prompt, media, mode)
+    plan.unsupported = [UnsupportedItem(**item) for item in detect_unsupported_requests(prompt)]
+    return plan
+
+
+def _build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> AgentPlan:
     local_mode = mode == "local"
     tool_prefix = "local" if local_mode else "mpc"
     compact = re.sub(r"\s+", " ", prompt).strip()
@@ -672,9 +681,9 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     )
     bundle_requested = _wants_bundle(compact)
 
-    # ── 视频片段操作（裁剪 / 高光）：纯片段保持独立，组合需求进入统一任务链 ──
+    # ── 视频片段操作（裁剪 / 精彩片段）：纯片段保持独立，组合需求进入统一任务链 ──
     clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
-    # P0-1 修复：仅当"高光/精彩/集锦"且伴随剪辑动作词时判定高光裁剪；否则（"高光录像…压2MB加水印截封面"这种描述性"高光"）不短路，落常规链保住压缩/水印/截帧。
+    # P0-1 修复：仅当"高光/精彩/集锦"且伴随剪辑动作词时判定精彩片段裁剪；否则（"高光录像…压2MB加水印截封面"这种描述性"高光"）不短路，落常规链保住压缩/水印/截帧。
     _clip_verbs = ("剪", "裁", "截取", "挑出", "选出", "剪辑", "抽出", "提取", "片段")
     wants_highlight = (
         ("高光" in compact or "精彩" in compact or "集锦" in compact or "最精彩的" in compact)
@@ -687,12 +696,12 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
             clip_step = ActionStep(
                 id="highlight",
                 tool="media.highlight",
-                title="智能识别高光并裁剪",
-                description="抽取关键帧交由多模态模型识别高光时间窗，自动裁剪最精彩片段。",
+                title="智能识别精彩片段并裁剪",
+                description="抽取关键帧交由多模态模型识别精彩时间窗，自动裁剪最精彩片段。",
                 params={"interval": 10, "top_k": 2,
                         "instruction": "指出最精彩、最值得保留的片段。"},
             )
-            clip_title = "智能高光裁剪"
+            clip_title = "智能精彩片段裁剪"
         else:
             s, e = clip_range
             precise = "精确" in compact or "逐帧" in compact
@@ -710,7 +719,7 @@ def build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Age
     if clip_step is not None and not (regular_requested or bundle_requested or media_steps):
         return AgentPlan(
             title=clip_title,
-            summary=f"识别出片段操作意图，服务端 FFmpeg 将从 OBS 拉取源视频，{'识别高光' if wants_highlight and not clip_range else '按指定时间窗'}裁剪后传回 OBS。",
+            summary=f"识别出片段操作意图，服务端 FFmpeg 将从 OBS 拉取源视频，{'识别精彩片段' if wants_highlight and not clip_range else '按指定时间窗'}裁剪后传回 OBS。",
             preset="clip",
             confidence=0.86,
             pipeline=[

@@ -293,7 +293,7 @@ def test_ticket_bucket_matches_product_namespace(key: str, expected: str) -> Non
     """同源票据必须按产物所在的桶找对象，否则点下载就是 404。
 
     2026-11-25 审计 H1：_bucket_for_key 只认 ``output/``；但图片缩放、GIF 合成、
-    GIF 帧 ZIP、视频裁剪、高光片段这 5 个同步端点都把产物存进 ``done/`` 前缀
+    GIF 帧 ZIP、视频裁剪、精彩片段这 5 个同步端点都把产物存进 ``done/`` 前缀
     （实际落在成品桶），票据却判成上传桶 → 用户点 file_url 拿不到对象。
     """
     bucket = main._bucket_for_key(key)

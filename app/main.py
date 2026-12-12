@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from . import capabilities
 from .config import STATIC_DIR, settings
 from .executor import build_execution
 from .fallback import build_fallback_plan, _extract_clip_range
@@ -284,7 +285,7 @@ def _bucket_for_key(obs_object_key: str) -> str:
     成品桶有两个命名空间：
       - ``output/{fingerprint}/...`` —— 异步转码主链（transcode_service.py:1762）
       - ``done/{upload_id}/...``     —— 5 个同步媒体端点：图片缩放、GIF 合成、
-        GIF 帧 ZIP、视频裁剪、高光片段（main.py:936/978/1006/1043/1116）
+        GIF 帧 ZIP、视频裁剪、精彩片段（main.py:936/978/1006/1043/1116）
 
     旧实现只认 ``output/``，导致同步端点用 ``done/`` 前缀的产物流向上传桶：
     ``file_url`` 票据拿错桶、点下载就是 404「产物不存在或已过期」。
@@ -822,6 +823,16 @@ async def health() -> HealthResponse:
         thinking_mode=settings.llm_thinking_mode,
         limits=limits.as_dict(),
     )
+
+
+@app.get("/api/capabilities")
+async def capability_matrix() -> JSONResponse:
+    """功能支持对照表。静态产品信息、不含任何用户数据，因此与 /api/health 一样不设口令。
+
+    前端「功能支持对照表」面板与 docs/FEATURE_SUPPORT.md 都取自这一份，
+    避免"文档写着支持、页面说做不到"这种各说各话。
+    """
+    return JSONResponse(content=capabilities.as_dict())
 
 
 @app.get("/api/health/llm")
@@ -1591,7 +1602,7 @@ def media_clip(payload: ClipRequest, request: Request) -> Response:
 @app.post("/api/media/highlight")
 @_media_limited
 def media_highlight(payload: HighlightRequest, request: Request) -> Response:
-    """LLM 识别高光片段并裁剪（方案B）。抽帧→多模态模型选时间窗→裁剪。"""
+    """LLM 识别精彩片段并裁剪（方案B）。抽帧→多模态模型选时间窗→裁剪。"""
     _require_access(request)
     _authorize_upload(request, payload.upload_id)
     src_key = obs_key(payload.upload_id, Path(payload.filename).name, "input")
@@ -1619,7 +1630,7 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
                 frames_b64.append((round(t, 2), base64.b64encode(fp.read_bytes()).decode()))
         if not frames_b64:
             raise HTTPException(status_code=422, detail="抽帧失败。")
-        # 高光识别：请求体过大或图片不被接受时均匀抽稀（30→15→8→4），
+        # 精彩片段识别：请求体过大或图片不被接受时均匀抽稀（30→15→8→4），
         # 并同步把新的抽帧间隔传给 prompt，否则模型按旧间隔推算时间戳会整体错位。
         sampled_total = len(frames_b64)
         interval = payload.interval
@@ -1640,10 +1651,10 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
         if err or not highlights:
             raise HTTPException(
                 status_code=502,
-                detail=public_error_detail(err or "无结果", where="高光识别"),
+                detail=public_error_detail(err or "无结果", where="精彩片段识别"),
             )
 
-        # 裁剪每段高光
+        # 裁剪每段精彩片段
         results = []
         for idx, h in enumerate(highlights):
             s = max(0.0, h["start"]); e = min(total, h["end"])
@@ -1661,7 +1672,7 @@ def media_highlight(payload: HighlightRequest, request: Request) -> Response:
                                 "file_url": _ticket_url(out_key, f"highlight_{idx+1}.mp4", "video/mp4"),
                                 "obs_key": out_key, "bytes": ci.get("bytes")})
         if not results:
-            raise HTTPException(status_code=422, detail="高光裁剪未产出文件。")
+            raise HTTPException(status_code=422, detail="精彩片段裁剪未产出文件。")
     return JSONResponse(content={
         "highlights": results,
         "frames_sampled": sampled_total,
@@ -1749,7 +1760,7 @@ async def create_local_plan(
     plan: AgentPlan | None = None
     planner_reason: str | None = None
 
-    # 片段操作（裁剪/高光）意图明确，优先用规则引擎生成 media.* 计划，
+    # 片段操作（裁剪/精彩片段）意图明确，优先用规则引擎生成 media.* 计划，
     # 避免 LLM 忽略新工具而回退成普通截帧（核心卖点：一句话驱动片段操作）。
     _pp = payload.prompt
     _pp_lower = _pp.lower()

@@ -32,7 +32,7 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 可用工具（只能使用以下工具）：
 1. video.inspect：读取源视频时长、尺寸、编码和体积。必须作为第一步。
    media.clip：按时间裁剪片段，参数 start(秒)、end(秒)、precise(布尔，是否精确重编码)。用户说"裁剪第X到第Y秒"时用。
-   media.highlight：智能识别高光并裁剪，参数 interval(抽帧间隔秒)、top_k(段数)、instruction。用户说"剪出精彩片段/高光"时用。
+   media.highlight：智能识别精彩片段并裁剪，参数 interval(抽帧间隔秒)、top_k(段数)、instruction。用户说"剪出精彩片段/精彩镜头/高光"时用。
    片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
 2. mpc.transcode：转码 / 换格式。参数：max_size_mb(1-4096)、format(目标格式)、
    container(mp4/mkv/mov，与 format 一致)、resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
@@ -53,7 +53,7 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 
 业务约束：
 - 服务端 FFmpeg 通过 OBS 读取源对象并写回结果；未上传文件时，计划仍可生成，但必须提示源文件尚未进入 OBS。
-- 支持 MP4/MKV/MOV 容器（H.264 或 HDR 时的 HEVC 10bit）、文字/图片/全屏斜纹/隐形弱可见水印和 JPG/HDR 截图；不支持 WebM、GIF、视频指纹或删除文件。
+- 支持 MP4/MKV/MOV 容器（H.264 或 HDR 时的 HEVC 10bit）、文字/图片/全屏斜纹/隐形弱可见水印和 JPG/HDR 截图；视频转 GIF 走 media.gif（不是 transcode 的 format）。不支持：输出 WebM/AVI/FLV 等容器、字幕/转录、视频指纹、内容审核、取消任务、删除文件、去除已有水印、隐形水印用于视频。
 - 图片源可直接换格式（png/jpg/webp），此时 plan 里放一个 mpc.transcode 步骤并填 format 即可，
   不要同时给 max_size_mb 或 resolution。
 - 不得编造已经完成的上传、转码、耗时或画质数据；你只在做计划。
@@ -61,12 +61,12 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 - 未指定截图数量但明确要封面时，默认 3 帧。
 - 未指定分辨率时使用 source；未指定水印位置时使用 BottomRight。
 - 水印只在用户明确要求时才加入（如“加 XX 水印”“水印：XX”“加 logo 水印”）；
-  纯截图/逐帧/裁剪/高光需求不得包含 watermark 步骤；用户说“不要水印/无需水印”时也不得包含。
+  纯截图/逐帧/裁剪/精彩片段需求不得包含 watermark 步骤；用户说“不要水印/无需水印”时也不得包含。
   下方 JSON 示例中的 watermark 行仅为字段格式示意，不是默认模板，按本条规则决定是否包含。
 - 一个需求里可以有多份水印：watermark 步骤允许重复出现，每份写自己的 position 与 style。
   “四个角都来一份”= 4 个 watermark 步骤（TopLeft/TopRight/BottomLeft/BottomRight，style 都是 text）；
   “全屏斜纹”= 1 个 style=tiled、position=Center 的步骤；“隐形水印”= 1 个 style=invisible 的步骤。
-  叠加顺序为「斜纹 → 四角文字 → 隐形」，总数不超过 6 份；不要因为工具同名就只保留一份。
+  叠加顺序为「斜纹 → 四角文字 → 隐形」，总数不超过 7 份；不要因为工具同名就只保留一份。
 - confidence 表示对需求解析的把握，不是处理成功率，取值范围 0-1。
 - 全部字段用简体中文填写，params 的枚举值必须保持英文。
 
@@ -104,7 +104,7 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 可用工具：
 1. video.inspect：确认视频元数据，必须第一步。
    media.clip：按时间裁剪片段，参数 start(秒)、end(秒)、precise(布尔)。用户说"裁剪第X到第Y秒"时用。
-   media.highlight：智能识别高光并裁剪，参数 interval、top_k、instruction。用户说"剪出精彩片段/高光"时用。
+   media.highlight：智能识别精彩片段并裁剪，参数 interval、top_k、instruction。用户说"剪出精彩片段/精彩镜头/高光"时用。
    片段操作（clip/highlight）应与 video.inspect 和 report 组成精简任务链，不要额外加转码/水印。
 2. local.transcode：服务端转码 / 换格式，参数 max_size_mb(1-4096)、format(目标格式：视频 mp4/mkv/mov，图片 png/jpg/webp)、container(与 format 一致，默认 mp4)、（仅当用户明确提出体积/压缩要求时才设置 max_size_mb；用户未提体积则省略此参数表示不压缩）
    resolution(source/2160p/1080p/720p/480p)、preset(wechat/balanced/custom)。
@@ -124,12 +124,12 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 - 不编造压缩率、输出体积、处理耗时或画质结果。
 - "发微信"且未指定体积时默认 50MB；明确要封面但未指定数量时默认 3 帧。
 - 水印只在用户明确要求时才加入（“加 XX 水印”“水印：XX”“加 logo 水印”）；
-  纯截图/逐帧/裁剪/高光需求不得包含 watermark 步骤；说“不要水印/无需水印”时也不得包含。
+  纯截图/逐帧/裁剪/精彩片段需求不得包含 watermark 步骤；说“不要水印/无需水印”时也不得包含。
   下方 JSON 示例中的 watermark 行仅示意字段格式，不是默认模板，按本条规则决定是否包含。
 - 一个需求里可以有多份水印：watermark 步骤允许重复出现，每份写自己的 position 与 style。
   “四个角都来一份”= 4 个 watermark 步骤（TopLeft/TopRight/BottomLeft/BottomRight，style 都是 text）；
   “全屏斜纹”= 1 个 style=tiled、position=Center 的步骤；“隐形水印”= 1 个 style=invisible 的步骤。
-  叠加顺序为「斜纹 → 四角文字 → 隐形」，总数不超过 6 份；不要因为工具同名就只保留一份。
+  叠加顺序为「斜纹 → 四角文字 → 隐形」，总数不超过 7 份；不要因为工具同名就只保留一份。
 - confidence 表示需求解析把握，不是处理成功率。
 - 全部字段用简体中文，params 枚举保持英文。
 
@@ -247,7 +247,7 @@ _CONTEXT_HINTS = re.compile(
     r"|(?:input|prompt|request|messages?).{0,40}exceed(?:s|ed)?.{0,40}context",
     re.I,
 )
-# 请求体过大或图片不被接受：高光可降帧重试
+# 请求体过大或图片不被接受：精彩片段识别可降帧重试
 DEGRADABLE_ERROR = "请求体过大或图片格式不被接受"
 _DEGRADABLE_HINTS = re.compile(
     r"request too large|payload too large|unsupported media type|invalid data url for image"
@@ -625,7 +625,7 @@ request_maas_plan = request_llm_plan
 
 
 # ---------------------------------------------------------------------------
-# 同步请求（视觉高光识别）
+# 同步请求（视觉精彩片段识别）
 # ---------------------------------------------------------------------------
 
 
@@ -687,7 +687,7 @@ def request_vision_highlights(
     interval_seconds: float | None = None,
     _max_tokens_override: int | None = None,
 ) -> tuple[list[dict], str]:
-    """用多模态模型从抽帧中识别高光时间窗。
+    """用多模态模型从抽帧中识别精彩时间窗。
 
     frames: [(时间戳秒, base64 图片), ...]
     interval_seconds: 实际抽帧间隔；降帧重试时必须同步传入新的间隔，

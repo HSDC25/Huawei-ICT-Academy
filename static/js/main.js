@@ -9,19 +9,20 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261210a";
-import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20261210a";
+} from "./core.js?v=20261212a";
+import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20261212a";
 import {
   SESSION_EXCHANGE_MESSAGES,
   resolveSessionExchange,
-} from "./session-exchange.js?v=20261210a";
-import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261210a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261210a";
-import { setupVideoPlayers } from "./player.js?v=20261210a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261210a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261210a";
-import { installTicketDownloads } from "./download.js?v=20261210a";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261210a";
+} from "./session-exchange.js?v=20261212a";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261212a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261212a";
+import { setupVideoPlayers } from "./player.js?v=20261212a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261212a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261212a";
+import { installTicketDownloads } from "./download.js?v=20261212a";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261212a";
+import { setupCapabilityMatrix } from "./capabilities.js?v=20261212a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -1309,6 +1310,8 @@ setupFontSize();
 setupVideoPlayers();
 installTicketDownloads();
 setupNetworkGuards();
+// 能力清单是静态产品信息，不需要口令；失败时面板自己给出提示，不阻塞主链路。
+setupCapabilityMatrix();
 
 async function init() {
   await bootstrapAccess();

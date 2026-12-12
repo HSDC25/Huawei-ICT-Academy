@@ -612,6 +612,18 @@ def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[bool, str]:
     return True, output
 
 
+def _nonempty(path: Path | None) -> bool:
+    """产物是否真实可用：存在且不是 0 字节。
+
+    只判 `exists()` 会把"ffmpeg 建了文件但一个字节都没写进去"当成成功，
+    用户拿到一个 0 字节的下载链接 —— 报告里却写着"已完成"。
+    """
+    try:
+        return path is not None and path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def _run_ffprobe(path: Path) -> dict[str, Any]:
     """用 ffprobe 获取视频元数据。"""
     cmd = [
@@ -1473,8 +1485,8 @@ def _create_pattern_tile(
     height: int = 0,
     text: str = "",
     font_size: int = 0,
-) -> None:
-    """生成可平铺的水印图案（PNG/RGBA）。
+) -> bool:
+    """生成可平铺的水印图案（PNG/RGBA），返回遮罩是否真的落盘。
 
     style=tiled     —— 全屏斜纹：**斜排重复文字** + 更淡的同角度细斜线
     style=invisible —— 弱可见水印，细密斜线（叠加时取低 opacity）
@@ -1489,13 +1501,17 @@ def _create_pattern_tile(
 
     传入 width/height 时直接按整幅画面尺寸生成：旧实现只生成 spacing×4 的
     小 tile，overlay 放在 0:0，结果"全屏斜纹"实际只有左上角一小块
-    （2026-11-21 实测 PSNR：角落 34 dB / 其余 46 dB）。整幅 geq 在 1080p
-    约 0.2 s、4K 约 0.3 s，一次性生成远比重编码期间逐帧计算划算。
+    （2026-11-21 实测 PSNR：角落 34 dB / 其余 46 dB）。
+
+    生成方式按相位是否整周期分两路（见下方 `_PERIODIC_PHASES`），整周期走
+    "最小单元 + tile 铺满"，结果与整幅直接 geq 逐像素等价但便宜三个数量级。
 
     geq 表达式必须写全 r/g/b 四通道，否则 ffmpeg 报
     'A luminance or RGB expression is mandatory'（实测）。
     45°/-45° 用 X+Y / X-Y 实现；其他角度用 tan(angle) 近似。
     """
+    import math
+
     # 解析颜色 0xRRGGBB
     try:
         cval = int(str(color).replace("0x", "").replace("#", ""), 16)
@@ -1545,15 +1561,13 @@ def _create_pattern_tile(
         f"geq=r='if({cond}\\,{r}\\,0)':g='if({cond}\\,{g}\\,0)':b='if({cond}\\,{b}\\,0)':"
         f"a='if({cond}\\,{line_alpha}\\,0)'"
     )
-    args = [
-        "-f", "lavfi", "-i", f"color=c=black@{0}:s={tile_w}x{tile_h}:d=0.04,format=rgba",
-        "-vf", ge + ",format=rgba",
-        "-frames:v", "1", "-y", str(output_path),
-    ]
-    ok, msg = _run_ffmpeg(args, timeout=30)
+    args = _pattern_tile_args(
+        ge, tile_w, tile_h, spacing, phase, output_path
+    )
+    ok, msg = _run_ffmpeg(args, timeout=_pattern_tile_timeout(phase))
     if not ok:
-        _log.info(f"[Watermark] pattern tile generate failed: {msg[:300]}")
-        return
+        _log.warning(f"[Watermark] pattern tile generate failed: {msg[:300]}")
+        return False
 
     if style == "tiled" and str(text or "").strip() and width > 0 and height > 0:
         # 第二层：斜排重复文字；与斜线层按原位置合成，最终仍是一张遮罩
@@ -1574,9 +1588,58 @@ def _create_pattern_tile(
             if ok and merged.exists():
                 merged.replace(output_path)
             else:
-                _log.info(f"[Watermark] tiled text merge failed: {msg[:300]}")
+                _log.warning(f"[Watermark] tiled text merge failed: {msg[:300]}")
             merged.unlink(missing_ok=True)
             words.unlink(missing_ok=True)
+    return output_path.exists() and output_path.stat().st_size > 0
+
+
+# 相位表达式在 X、Y 两个方向都以 spacing 为周期的写法。
+# mod(a,b) 在 ffmpeg 里是 a-b*floor(a/b)，对正 b 恒落在 [0,b)，所以
+# mod(X-Y, spacing) 与 mod(X+Y, spacing) 都是非负且按 spacing 周期；
+# 于是 (x+y) mod s == ((x mod s)+(y mod s)) mod s，平铺最小单元与整幅计算等价。
+_PERIODIC_PHASES = ("X+Y", "X-Y", "X", "Y")
+
+
+def _pattern_tile_timeout(phase: str) -> int:
+    """整周期走最小单元（便宜），任意角度仍需整幅 geq（贵），超时给够。"""
+    return 60 if phase in _PERIODIC_PHASES else 180
+
+
+def _pattern_tile_args(
+    ge: str, tile_w: int, tile_h: int, spacing: int, phase: str, output_path: Path
+) -> list[str]:
+    """拼斜纹遮罩的 ffmpeg 参数。
+
+    整周期相位（45°/135°/轴向）只算一个 spacing×spacing 的最小单元，再用
+    `loop` + `tile` 铺满并裁到画面尺寸：与"整幅直接 geq"逐像素等价，
+    计算量却从 W×H 降到 spacing²（4096² 上约 2000 倍）。整幅 geq 是单线程
+    逐像素表达式，在低配 ARM 上会顶穿超时，而超时后旧实现只打一行 info
+    就 return —— 调用方拿到不存在的文件、任务照样报成功。
+    """
+    if phase in _PERIODIC_PHASES:
+        import math
+
+        unit = max(1, int(spacing))
+        cols = max(1, math.ceil(tile_w / unit))
+        rows = max(1, math.ceil(tile_h / unit))
+        src = f"color=c=black@0:s={unit}x{unit}:d=0.04,format=rgba"
+        # tile 要凑满 cols×rows 帧才吐一帧，单帧输入必须先 loop 出足够的份数。
+        # crop 的 x/y 默认是居中（(in-out)/2），不显式写 x=0:y=0 会让图案整体偏移。
+        vf = (
+            f"{ge},format=rgba,loop=loop={cols * rows - 1}:size=1:start=0,"
+            f"tile={cols}x{rows}:padding=0:margin=0,"
+            f"crop={tile_w}:{tile_h}:x=0:y=0,format=rgba"
+        )
+    else:
+        # 任意角度 X+tan(a)*Y 在 Y 方向不整周期，最小单元拼不起来，只能整幅算。
+        src = f"color=c=black@0:s={tile_w}x{tile_h}:d=0.04,format=rgba"
+        vf = f"{ge},format=rgba"
+    return [
+        "-f", "lavfi", "-i", src,
+        "-vf", vf,
+        "-frames:v", "1", "-y", str(output_path),
+    ]
 
 
 def _create_tiled_text_layer(
@@ -2186,15 +2249,17 @@ def _prepare_watermark_asset(
                 ok, msg = _run_ffmpeg(norm_args, timeout=30)
                 if not ok or not path.exists():
                     path = None
-                    _log.info(f"[Watermark] normalize image failed: {msg[:200]}")
+                    _log.warning(f"[Watermark] normalize image failed ({img_key}): {msg[:200]}")
                     # 这里以前只有一行 print：解码失败时成品照常 succeeded，
                     # 报告里 style 还写着 image，用户只能看到"没有图片"却查不到原因。
+                    # OBS 键只进日志：这条文案会原样进 result["error"]，不夹带内部路径。
                     warnings.append(
-                        f"图片水印素材 ({img_key}) 解码失败，已跳过水印；"
+                        "图片水印素材解码失败，本次未叠加水印；"
                         "请确认上传的是 PNG/JPG/WEBP 图片且未损坏。"
                     )
             else:
-                warnings.append(f"图片水印素材下载失败 ({img_key})，已跳过水印。")
+                _log.warning(f"[Watermark] image asset download failed: {img_key}")
+                warnings.append("图片水印素材下载失败，本次未叠加水印；请确认素材已成功上传。")
         else:
             warnings.append("未指定图片水印素材 upload_id，已跳过。")
     elif style in INVISIBLE_STYLES:
@@ -2217,10 +2282,13 @@ def _prepare_watermark_asset(
             text = DEFAULT_WATERMARK_TEXT
         path = tmp / f"{tag}_tiled.png"
         # 文案跟着走：斜纹必须是"斜排文字 + 底纹线"，只有线不叫水印
-        _create_pattern_tile(path, style=style, angle_deg=angle, spacing=spacing,
-                             color=color, width=width, height=height, text=text)
-        if not path.exists():
+        if not _create_pattern_tile(path, style=style, angle_deg=angle, spacing=spacing,
+                                   color=color, width=width, height=height, text=text):
             path = None
+            warnings.append(
+                "全屏斜纹水印素材生成失败，本次未叠加斜纹；"
+                "请重试，或改用文字水印 / 图片水印。"
+            )
     elif "scroll" in position.lower():
         _log.info(f"[Watermark] scroll text mode: '{text}' (drawtext dynamic x)")
     else:
@@ -2235,6 +2303,18 @@ def _prepare_watermark_asset(
     if style == "image" and path is None and not warnings:
         warnings.append("图片水印未生效：没有拿到可用的图片素材，本次成品未叠加水印。")
 
+    # 这份水印到底叠不叠得上。下游必须据此中止，而不是"退而求其次"烧一行文字
+    # 顶替 —— 斜纹素材生成失败时旧实现就是这么把"没生成"报成"已生成"的。
+    if style in INVISIBLE_STYLES:
+        applied = is_still_source
+    elif style in ("image", "tiled"):
+        applied = path is not None
+    else:
+        # 文字 / 滚动不依赖素材，有文案就能叠（滚动走 drawtext 动态坐标）。
+        applied = bool(text)
+        if not applied and not warnings:
+            warnings.append("文字水印没有文案，本次未叠加水印。")
+
     return {
         "text": text,
         "position": position,
@@ -2243,6 +2323,7 @@ def _prepare_watermark_asset(
         "extra": extra,
         "path": path,
         "warnings": warnings,
+        "applied": applied,
     }
 
 
@@ -2376,7 +2457,7 @@ def _can_remux_container(
 
     条件刻意收紧——remux 无法满足任何"改变画面"的诉求，只要有一项动到像素
     就必须退回常规编码：
-      - 有水印 / 裁剪 / 高光 / GIF → 必须重编码；
+      - 有水印 / 裁剪 / 精彩片段 / GIF → 必须重编码；
       - 指定了目标体积或分辨率 → 必须重编码；
       - 目标容器与源扩展名相同 → 调用方应直接复用源文件，不必 remux。
     """
@@ -2821,7 +2902,7 @@ def transcode(
         "frames": [],
         "frames_zip_url": "",
         "frames_zip_key": "",
-        # 产物清单：主视频之外的全部可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
+        # 产物清单：主视频之外的全部可下载产物（逐帧 ZIP / GIF / 缩放图 / 精彩片段多段 / 报告）
         "artifacts": [],
         "frames_capped": False,
         "error": None,
@@ -3004,28 +3085,78 @@ def transcode(
         #    style=image       ——用户上传的图片素材（从 OBS 下载）
         #    style=tiled       ——全屏斜纹 tile（可见水印）
         #    style=invisible   ——不生成素材：图片走 DWT-DCT 盲水印，视频跳过
+        #
+        # 进度必须报在生成**之前**：斜纹遮罩按画面尺寸整幅生成，4K/8K 源上这一步
+        # 本身就要几秒到几十秒，旧实现把 report(16) 放在它之后，期间既没有进度
+        # 也没有心跳，前端假进度条会停在 85% 一动不动 —— 用户看到的就是"卡住"。
+        report(16, "生成水印素材")
         watermark_path = None
         wm_style = "text"
         wm_opacity = 1.0
         wm_extra: dict[str, Any] = {}
-        if watermark_step:
-            wm_prep = _prepare_watermark_asset(
-                watermark_step.get("params", {}), tmp, width, height,
-                is_still_source=is_still_source, tag="wm0",
+        # 请求过但没能落地的步骤。空列表 = 计划里的每一步都做了。
+        skipped: list[dict[str, str]] = []
+        # 同一份计划里参数完全相同的水印只生成一次素材：多变体输出时每张图各自
+        # 重编码，但遮罩是同一张，重复生成只是白烧 CPU。
+        _wm_preps: dict[str, dict[str, Any]] = {}
+
+        def _prep_watermark(step: dict[str, Any], tag: str) -> tuple[dict[str, Any], bool]:
+            """返回 (素材信息, 是否本次新生成)。命中缓存时不重复落盘、不重复报警告。"""
+            params = step.get("params", {}) or {}
+            key = "{!r}|{}x{}|{}".format(
+                sorted((str(k), str(v)) for k, v in params.items()),
+                width, height, is_still_source,
             )
+            cached = _wm_preps.get(key)
+            if cached is not None:
+                return cached, False
+            prep = _prepare_watermark_asset(
+                params, tmp, width, height, is_still_source=is_still_source, tag=tag
+            )
+            _wm_preps[key] = prep
+            if prep["warnings"]:
+                result["warnings"] = result.get("warnings", []) + prep["warnings"]
+            return prep, True
+
+        def _note_unapplied(tool: str, prep: dict[str, Any]) -> bool:
+            """水印叠不上时记账。返回 True 表示这是硬失败（系统出错），应中止任务。"""
+            reason = "；".join(prep["warnings"]) or f"{prep['style']} 水印未能生成素材。"
+            if prep["style"] in INVISIBLE_STYLES:
+                # 能力边界：视频不支持隐形水印。计划期已提前告知，这里如实记账，
+                # 不把"跳过了"算成"做完了"。
+                skipped.append({"tool": tool, "reason": reason})
+                return False
+            result["status"] = "failed"
+            # 这些 reason 是 _prepare_watermark_asset 里写死的用户可读文案（不含临时路径、
+            # OBS 键、FFmpeg stderr），必须原样回显 —— public_error_detail 会把它压成
+            # 一个错误码，用户只看到"失败"却不知道该改什么，正是"没生成说生成了"的后半段。
+            _log.error(f"[Watermark] {tool} not applied: {reason}")
+            result["error"] = f"请求的水印没有叠加：{reason}"
+            result["skipped_steps"] = skipped
+            result["partial"] = True
+            return True
+
+        def _skip_step(tool: str, reason: str) -> None:
+            """请求过但没做成的步骤：进 warnings 的同时单独记账，末尾据此判定成败。"""
+            skipped.append({"tool": tool, "reason": reason})
+            result["warnings"] = result.get("warnings", []) + [reason]
+
+        if watermark_step:
+            wm_prep, _ = _prep_watermark(watermark_step, "wm0")
             watermark_path = wm_prep["path"]
             wm_style = wm_prep["style"]
             wm_opacity = wm_prep["opacity"]
             wm_extra = wm_prep["extra"]
             result["watermark_text"] = wm_prep["text"]
             result["watermark_style"] = wm_prep["style"]
-            if wm_prep["warnings"]:
-                result["warnings"] = result.get("warnings", []) + wm_prep["warnings"]
+            if not wm_prep["applied"] and _note_unapplied("watermark", wm_prep):
+                return result
+            if _expired():
+                return _timeout("生成水印素材")
 
-        report(16, "生成水印")
         stem = _artifact_stem(pipeline, plan_title, filename)
 
-        # ── 媒体片段操作（裁剪 / 高光）：作为主输出，跳过常规转码 ──
+        # ── 媒体片段操作（裁剪 / 精彩片段）：作为主输出，跳过常规转码 ──
         media_op = None
         highlight_files: list[tuple[Path, dict]] = []
         # 单图多变体输出（每份水印一张图）：(落盘路径, 文件名, 水印元信息)。
@@ -3050,7 +3181,7 @@ def transcode(
             # 上限与 planner 白名单一致（1–5）：每段都是一次真实裁剪+编码。
             top_k = max(1, min(5, int(hp.get("top_k", 2) or 2)))
             instruction = str(hp.get("instruction", "") or "")
-            # 抽帧 → 视觉模型选高光 → 取第一段裁剪
+            # 抽帧 → 视觉模型选精彩片段 → 取第一段裁剪
             import base64 as _b64
             frames_b64: list[tuple[float, str]] = []
             total_d = float(meta.get("duration_seconds") or duration)
@@ -3060,7 +3191,7 @@ def transcode(
                 t = min(max(0.0, total_d - 0.1), i * interval)
                 fp = samp_dir / f"s_{i:03d}.jpg"
                 # 送模型的样帧同样要走 tone map：HDR 源直出是发闷偏暗的图，
-                # 视觉模型看到的画面和用户最终拿到的 SDR 成品不是同一个样子，选高光会选偏。
+                # 视觉模型看到的画面和用户最终拿到的 SDR 成品不是同一个样子，选片段会选偏。
                 # 返回值不看：抽帧失败时下面的 fp.exists() 自然为假，跳过该时间点即可
                 subprocess.run([settings.ffmpeg_path, "-y", "-ss", f"{t:.2f}", "-i", str(source_path),
                                 "-frames:v", "1", "-vf", _shot_vf(meta, is_hdr, 320), "-q:v", "5", str(fp)],
@@ -3069,13 +3200,13 @@ def transcode(
                     frames_b64.append((round(t, 2), _b64.b64encode(fp.read_bytes()).decode()))
             if frames_b64:
                 # 注意：抽帧会以 base64 送到视觉模型（MaaS），画面离开本机。
-                # 材料口径必须如实写「高光识别会上传抽帧」，不能笼统宣称数据不外传。
+                # 材料口径必须如实写「精彩片段识别会上传抽帧」，不能笼统宣称数据不外传。
                 _log.info(f"[Highlight] sending {len(frames_b64)} frames to vision model "
                       f"(画面帧会离开本机)")
                 from .llm import request_vision_highlights
                 hls, herr = request_vision_highlights(frames_b64, settings, instruction)
                 if hls:
-                    # 多段高光全部保留：第一段作为主输出，其余段进入 artifacts
+                    # 多段精彩片段全部保留：第一段作为主输出，其余段进入 artifacts
                     segs: list[dict] = []
                     for h in hls[:top_k]:
                         bs = max(0.0, float(h["start"])); be = min(total_d, float(h["end"]))
@@ -3095,14 +3226,14 @@ def transcode(
                             if "error" not in ci and seg_path.exists():
                                 highlight_files.append((seg_path, seg))
                     else:
-                        result["warnings"] = result.get("warnings", []) + [
-                            f"本次未生成高光片段 (视觉模型返回的时间窗无效)：{herr}"]
+                        _skip_step("media.highlight",
+                                   f"本次未生成精彩片段 (视觉模型返回的时间窗无效)：{herr}")
                 else:
-                    result["warnings"] = result.get("warnings", []) + [
-                        f"本次未生成高光片段 (视觉模型识别失败)：{herr}"]
+                    _skip_step("media.highlight",
+                               f"本次未生成精彩片段 (视觉模型识别失败)：{herr}")
             else:
-                result["warnings"] = result.get("warnings", []) + [
-                    "本次未生成高光片段 (抽帧失败，源文件可能损坏或没有可解码画面)。"]
+                _skip_step("media.highlight",
+                           "本次未生成精彩片段 (抽帧失败，源文件可能损坏或没有可解码画面)。")
 
         # 3. 编码诉求收口（用户口径：只有要换编码器/改分辨率/压体积/加水印等改动才重编码，
         #    否则一律不重编码——同容器直接原样输出，换容器走流拷贝 -c copy）。
@@ -3238,7 +3369,7 @@ def transcode(
             output_size_mb = round(output_path.stat().st_size / 1024 / 1024, 2)
             frames_source = output_path  # 从裁剪结果截帧
             report(70, "片段裁剪完成")
-            # 高光任务：把全部片段 + 一份「时间段 / 推荐理由」说明打包成 zip，
+            # 精彩片段任务：把全部片段 + 一份「时间段 / 推荐理由」说明打包成 zip，
             # 并让这个 zip 成为主产物——前端只需一个下载入口，不再逐段列按钮。
             # 说明文件也给前端文案提供同一份口径（段数 + 理由来自 result）。
             hl_segments = result.get("highlight_segments") or []
@@ -3252,7 +3383,7 @@ def transcode(
                             if seg_path.exists():
                                 zf.write(seg_path, seg_path.name)
                         note_lines = [
-                            "高光片段裁剪说明",
+                            "精彩片段裁剪说明",
                             f"本次共裁剪 {len(hl_segments)} 段：",
                         ]
                         for _idx, _seg in enumerate(hl_segments, 1):
@@ -3262,7 +3393,7 @@ def transcode(
                             )
                         note_lines += [
                             "",
-                            "说明：高光片段由视觉模型按抽样帧自动挑选，仅代表模型判断，",
+                            "说明：精彩片段由视觉模型按抽样帧自动挑选，仅代表模型判断，",
                             "不保证符合您的预期；识别过程会上传抽样画面帧至模型服务。",
                         ]
                         zf.writestr(f"{stem}_裁剪说明.txt", "\n".join(note_lines))
@@ -3278,7 +3409,7 @@ def transcode(
                     bundle_step = None
                 except Exception as _ze:  # noqa: BLE001
                     result["warnings"] = result.get("warnings", []) + [
-                        f"高光片段打包失败，仍可单独下载各片段：{_ze}"]
+                        f"精彩片段打包失败，仍可单独下载各片段：{_ze}"]
         elif needs_video_encode and is_still_source:
             # 单图源：叠水印后仍输出图片，绝不产出 0.04 秒的假视频。
             # 文件名不再拼 _watermarked/_output：stem 已经带了中文标题，
@@ -3295,7 +3426,8 @@ def transcode(
                 _log.info(f"[Transcode] image format convert: {src_ext} -> {_img_target}")
             output_path = tmp / "output" / f"{stem}.{out_ext}"
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            steps_to_apply = [s for s in (watermark_steps or [watermark_step]) if s]
+            real_wm = [s for s in (watermark_steps or [watermark_step]) if s]
+            steps_to_apply = real_wm
             if not steps_to_apply:
                 # 没有水印步骤（只要转码/缩放）也要走一次图片重编码，保持原行为
                 steps_to_apply = [{"params": {"style": "text", "text": "", "position": "BottomRight"}}]
@@ -3303,12 +3435,11 @@ def transcode(
             applied: list[dict[str, Any]] = []
             used_labels: dict[str, int] = {}
             for idx, step in enumerate(steps_to_apply):
-                prep = _prepare_watermark_asset(
-                    step.get("params", {}), tmp, width, height,
-                    is_still_source=True, tag=f"wms{idx}",
-                )
-                if prep["warnings"]:
-                    result["warnings"] = result.get("warnings", []) + prep["warnings"]
+                report(16 + int(24 * idx / max(1, len(steps_to_apply))),
+                       f"生成水印素材 {idx + 1}/{len(steps_to_apply)}")
+                prep, _ = _prep_watermark(step, f"wms{idx}")
+                if real_wm and not prep["applied"] and _note_unapplied("watermark", prep):
+                    return result
                 if multi_variant:
                     label = _watermark_variant_label(prep["style"], prep["position"])
                     # 同名标签（例如两份都落在右下角）加序号，避免后一张覆盖前一张
@@ -3676,12 +3807,18 @@ def transcode(
 
         # 5b. 上传其余产物并生成签名链接（不再只有主视频一个出口）
         def _register_artifact(kind: str, path: Path, filename: str, extra: dict | None = None) -> None:
+            if not _nonempty(path):
+                result["warnings"] = result.get("warnings", []) + [
+                    f"{kind} 产物为空或缺失，已跳过：{filename}"]
+                return
             key = obs_key(upload_id, filename, out_ns)
             if not upload_to_obs(path, key, bucket=settings.obs_bucket_done):
                 result["warnings"] = result.get("warnings", []) + [f"{kind} 产物上传 OBS 失败：{filename}"]
                 return
             url = sign_url_autodelete(key, settings.signed_url_ttl_seconds, bucket=settings.obs_bucket_done)
             if not url:
+                result["warnings"] = result.get("warnings", []) + [
+                    f"{kind} 产物签名链接生成失败，已跳过：{filename}"]
                 return
             item = {
                 "kind": kind,
@@ -3696,7 +3833,8 @@ def transcode(
 
         media_item: dict | None = None
         for _kind, _path, _name in op_outputs:
-            if not _path.exists():
+            if not _nonempty(_path):
+                result["warnings"] = result.get("warnings", []) + [f"{_kind} 产物为空或缺失，已跳过：{_name}"]
                 continue
             before_artifacts = len(result["artifacts"])
             _register_artifact(_kind, _path, _name)
@@ -3715,8 +3853,7 @@ def transcode(
 
         # 多变体水印图：第 0 张是主产物，其余各自登记（前端会各给一个下载按钮）
         for vpath, vname, vmeta in variant_files[1:]:
-            if vpath.exists():
-                _register_artifact("watermark", vpath, vname, vmeta)
+            _register_artifact("watermark", vpath, vname, vmeta)
 
         report(96, "上传结果到 OBS")
         # 纯图片/动图任务（无转码、无水印、无裁剪）的主产物就是该产物本身。
@@ -3738,6 +3875,23 @@ def transcode(
         # 逐帧流水线不走 thumbnail 分支，计数需回落到 frames_total；
         # 旧版这里固定取 screenshot_count，页面才会显示"图片总数 0 张"。
         effective_shots = screenshot_count or frames_total
+
+        # ── 没生成就不能报成功（2026-12-12 用户实测："没生成说生成了"）──
+        # 判据一：要重编码就必须真的产出非空文件。只判 ffmpeg 返回码是不够的，
+        # 返回 0 但输出是 0 字节的情况真实出现过（抽帧/音频可选映射尤其容易）。
+        if needs_video_encode and not _nonempty(output_path):
+            result["status"] = "failed"
+            result["error"] = "转码未产出有效文件（文件不存在或为 0 字节）。"
+            return result
+        # 判据二：请求过的步骤一个都没落地，且成品只是把源文件原样递回去 ——
+        # 那不叫"生成了"。此时必须失败，并把原因原样告诉用户。
+        result["skipped_steps"] = skipped
+        result["partial"] = bool(skipped)
+        if skipped and not result["artifacts"] and not needs_video_encode:
+            result["status"] = "failed"
+            result["error"] = "；".join(s["reason"] for s in skipped)
+            return result
+
         result.update({
             "status": "succeeded",
             "output_filename": output_filename,

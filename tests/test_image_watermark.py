@@ -389,6 +389,9 @@ def test_pipeline_skips_invisible_watermark_for_video(tmp_path: Path, obs_stub) 
     assert result.get("output_kind") != "image"  # 视频产物不该被标成图片
     assert result["output_filename"].endswith(".mp4"), result["output_filename"]
     assert any("仅支持图片" in w for w in (result.get("warnings") or [])), result.get("warnings")
+    # 跳过 ≠ 完成：必须有账，且整体标成"部分完成"，不能只靠一条 warning 蒙混过去。
+    assert result.get("skipped_steps"), result
+    assert result.get("partial") is True, result
 
 
 @pytest.mark.parametrize("position", ["Scroll", "CenterScroll"])
@@ -572,10 +575,11 @@ def _image_wm_plan() -> dict:
 def test_missing_image_asset_is_reported_not_silent(
     tmp_path: Path, obs_stub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """素材下载不到时必须写进 warnings。
+    """素材下载不到时必须让任务失败，而不是报成功。
 
     旧行为：status=succeeded、watermark_style=image、画面完全没水印，只有一行 print，
     用户只能得出"图片没进去"的结论（2026-11-25 排查）。
+    2026-12-12 起进一步收紧：只警告不够，请求的水印没叠上就不许报"已完成"。
     """
     from app import transcode_service as ts
 
@@ -593,7 +597,8 @@ def test_missing_image_asset_is_reported_not_silent(
     )
     result = ts.transcode(media.upload_id, media.filename, _image_wm_plan(), media.model_dump())
 
-    assert result["status"] == "succeeded", result.get("error")
+    assert result["status"] == "failed", result
+    assert "下载失败" in (result.get("error") or ""), result.get("error")
     warnings = result.get("warnings") or []
     assert any("下载失败" in w for w in warnings), warnings
 
@@ -629,6 +634,7 @@ def test_undecodable_image_asset_is_reported(
     )
     result = ts.transcode(media.upload_id, media.filename, _image_wm_plan(), media.model_dump())
 
-    assert result["status"] == "succeeded", result.get("error")
+    assert result["status"] == "failed", result
+    assert "解码失败" in (result.get("error") or ""), result.get("error")
     warnings = result.get("warnings") or []
     assert any("解码失败" in w for w in warnings), warnings

@@ -1,7 +1,7 @@
-import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261210a";
-import { applyMedia, captureFrames } from "./media.js?v=20261210a";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261210a";
-import { syncResultEmpty } from "./onboarding.js?v=20261210a";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261212a";
+import { applyMedia, captureFrames } from "./media.js?v=20261212a";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20261212a";
+import { syncResultEmpty } from "./onboarding.js?v=20261212a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -53,6 +53,7 @@ export async function renderRun(job) {
   dom.confidenceBar.value = confidencePercent;
 
   renderWarnings(plan.warnings);
+  renderUnsupported(plan.unsupported);
   dom.mpcJson.textContent = JSON.stringify(plan, null, 2);
   dom.requestBlock.open = false;
 
@@ -106,6 +107,26 @@ export async function renderRun(job) {
   renderResult(job);
 }
 
+function renderUnsupported(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!dom.unsupportedList) return;
+  dom.unsupportedList.replaceChildren();
+  if (!list.length) {
+    dom.unsupportedBlock.classList.add("is-hidden");
+    dom.unsupportedCount.textContent = "0";
+    return;
+  }
+  dom.unsupportedBlock.classList.remove("is-hidden");
+  dom.unsupportedCount.textContent = String(list.length);
+  list.forEach((item) => {
+    const li = element("li");
+    li.append(element("strong", "", item.name || "未命名诉求"));
+    if (item.requested) li.append(element("code", "", item.requested));
+    li.append(element("span", "", item.reason || ""));
+    dom.unsupportedList.append(li);
+  });
+}
+
 function renderWarnings(warnings) {
   dom.warningList.replaceChildren();
   if (!warnings || !warnings.length) {
@@ -142,7 +163,7 @@ async function renderResult(job) {
     : framesStep ? "待逐帧导出"
     : resizeStep ? "待缩放图片"
     : clipStep ? "待裁剪视频"
-    : highlightStep ? "待提取高光"
+    : highlightStep ? "待提取精彩片段"
     : audioStep ? "待提取音频"
     : "保持原码率";
   const outputLabel = transcodeStep ? "待服务端转码"
@@ -150,7 +171,7 @@ async function renderResult(job) {
     : framesStep ? "待逐帧导出图片"
     : resizeStep ? "待缩放输出图片"
     : clipStep ? "待裁剪输出片段"
-    : highlightStep ? "待提取高光片段"
+    : highlightStep ? "待提取精彩片段"
     : audioStep ? "待提取音频文件"
     : "原视频 (仅水印/截帧)";
 

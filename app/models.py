@@ -196,6 +196,20 @@ class ActionStep(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class UnsupportedItem(BaseModel):
+    """计划里「点名了但做不到 / 被丢掉」的一条。
+
+    2026-12-12 用户反馈「不支持的功能没有明确的返回」：以前这些情况要么静默丢弃
+    （未知工具、超限水印、步骤截断），要么静默降级（非法格式回落到默认），用户只看到
+    一个"完成"。现在每一条都落到这里，前端在计划确认区直接展示。
+    """
+
+    key: str = ""
+    name: str
+    reason: str
+    requested: str = ""
+
+
 class AgentPlan(BaseModel):
     title: str
     summary: str
@@ -204,6 +218,7 @@ class AgentPlan(BaseModel):
     pipeline: list[ActionStep]
     warnings: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
+    unsupported: list[UnsupportedItem] = Field(default_factory=list)
 
 
 class Stage(BaseModel):

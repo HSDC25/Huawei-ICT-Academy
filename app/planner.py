@@ -9,10 +9,12 @@ from typing import Any
 from .fallback import _extract_watermark, build_fallback_plan
 from .models import (
     IMAGE_OUTPUT_FORMATS,
+    TARGET_CODECS,
     VIDEO_OUTPUT_FORMATS,
     ActionStep,
     AgentPlan,
     MediaInfo,
+    UnsupportedItem,
     normalize_target_codec,
     normalize_target_format,
 )
@@ -324,7 +326,32 @@ def sanitize_font_color(value: object, default: str = "white") -> str:
     return default
 
 
-def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[str, Any]:
+def _resize_fmt(raw: Any, notes: list[str] | None) -> str:
+    value = str(raw or "png")
+    if value in ("png", "jpg", "jpeg", "webp"):
+        return value
+    _note_rejected(notes, "缩放输出格式", value, "png / jpg / webp", "png")
+    return "png"
+
+
+def _note_rejected(
+    notes: list[str] | None, field: str, raw: Any, accepted: str, fallback: str
+) -> None:
+    """参数被白名单拒掉、悄悄回落默认值时留一条账。
+
+    没有这条账，「转成 AVI」会被静默降级成「保持源格式」，用户看到的仍是「已完成」。
+    """
+    if notes is None:
+        return
+    notes.append(f"「{field}」取值 {str(raw)[:40]} 不支持（可用：{accepted}），已按 {fallback} 处理。")
+
+
+def _sanitize_params(
+    tool: str,
+    raw: Any,
+    fallback: ActionStep | None,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
     source = raw if isinstance(raw, dict) else {}
     defaults = fallback.params if fallback else {}
     base_tool = tool.rsplit(".", 1)[-1]
@@ -340,11 +367,13 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         # count 又被 clamp 到最小 2，于是"完整逐帧"永远只剩 2 张。
         mode = str(source.get("mode", defaults.get("mode", "count")) or "count").strip().lower()
         if mode not in ("count", "fps", "interval", "complete"):
+            _note_rejected(notes, "逐帧模式", mode, "count / fps / interval / complete", "count")
             mode = "count"
         raw_count = source.get("count", defaults.get("count", 12))
         count = 0 if mode == "complete" else int(_number(raw_count, 12, 1, 120))
         fmt = str(source.get("fmt", defaults.get("fmt", "png")) or "png").strip().lower()
         if fmt not in ("png", "jpg", "jpeg", "hdr", "avif", "jxl", "hdr10"):
+            _note_rejected(notes, "逐帧导出格式", fmt, "png / jpg / hdr", "png")
             fmt = "png"
         params = {"count": count, "fmt": fmt, "mode": mode}
         _q = str(source.get("quality") or defaults.get("quality") or "").strip().lower()
@@ -359,10 +388,11 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         return {"width": int(_number(source.get("width", defaults.get("width", 0)), 0, 0, 8192)),
                 "max_length": int(_number(source.get("max_length", defaults.get("max_length", 0)), 0, 0, 8192)),
                 "percent": int(_number(source.get("percent", defaults.get("percent", 0)), 0, 0, 1000)),
-                "fmt": str(source.get("fmt", defaults.get("fmt", "png"))) if str(source.get("fmt", defaults.get("fmt", "png"))) in ("png","jpg","jpeg","webp") else "png"}
+                "fmt": _resize_fmt(source.get("fmt", defaults.get("fmt", "png")), notes)}
     if base_tool == "audio":
         _fmt = str(source.get("format", defaults.get("format", "mp3")) or "mp3").strip().lower()
         if _fmt not in ("mp3", "aac", "m4a", "wav", "flac", "ogg"):
+            _note_rejected(notes, "音频格式", _fmt, "mp3 / aac / m4a / wav / flac / ogg", "mp3")
             _fmt = "mp3"
         # 红队 R-08：bitrate 只接受 `NNN k` 形式并 clamp 32k-512k，
         # 超长串会变成单个超长 argv，导致 ffmpeg 启动失败（Argument list too long）。
@@ -390,15 +420,27 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         # 目标格式必须穿过净化层：以前这里把 container 写死成 "mp4"，
         # 模型/规则层给的 format 会被整条丢掉，导致"转成 WebP/MKV"永远不生效。
         # 白名单用 models 里的共用定义（图片与视频并列，具体分支由下游按类型过滤）。
-        _fmt = normalize_target_format(
-            source.get("format", defaults.get("format", "")),
-            IMAGE_OUTPUT_FORMATS + VIDEO_OUTPUT_FORMATS,
-        )
+        _raw_fmt = source.get("format", defaults.get("format", ""))
+        _fmt = normalize_target_format(_raw_fmt, IMAGE_OUTPUT_FORMATS + VIDEO_OUTPUT_FORMATS)
+        if _raw_fmt and not _fmt:
+            _note_rejected(
+                notes, "目标格式", _raw_fmt,
+                " / ".join(IMAGE_OUTPUT_FORMATS + VIDEO_OUTPUT_FORMATS), "保持源格式",
+            )
+        _raw_codec = defaults.get("codec") or source.get("codec") or ""
+        _codec = normalize_target_codec(_raw_codec)
+        if _raw_codec and not _codec:
+            _note_rejected(notes, "目标编码器", _raw_codec, " / ".join(TARGET_CODECS), "保持源编码")
+        if resolution not in RESOLUTIONS:
+            _note_rejected(
+                notes, "目标分辨率", resolution,
+                " / ".join(sorted(RESOLUTIONS)), "source",
+            )
         return {
             "max_size_mb": max_size,
             "format": _fmt,
             "container": _fmt if _fmt in VIDEO_OUTPUT_FORMATS else "mp4",
-            "codec": normalize_target_codec(defaults.get("codec") or source.get("codec") or ""),
+            "codec": _codec,
             "resolution": resolution if resolution in RESOLUTIONS else "source",
             "preset": _safe_text(source.get("preset"), str(defaults.get("preset", "balanced")), 24),
         }
@@ -407,7 +449,10 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         text = _safe_text(source.get("text"), str(defaults.get("text", "靠谱的不靠谱工坊")), 48)
         style = str(source.get("style", defaults.get("style", "text")) or "text").lower()
         if style not in WM_STYLES:
+            _note_rejected(notes, "水印样式", style, " / ".join(sorted(WM_STYLES)), "text")
             style = "text"
+        if position not in POSITIONS:
+            _note_rejected(notes, "水印位置", position, " / ".join(sorted(POSITIONS)), "BottomRight")
         result = {
             "text": text,
             "position": position if position in POSITIONS else "BottomRight",
@@ -446,11 +491,17 @@ def _sanitize_params(tool: str, raw: Any, fallback: ActionStep | None) -> dict[s
         count = _number(source.get("count"), float(defaults.get("count", 3)), 1, 120)
         mode = str(source.get("mode", defaults.get("mode", "count")))
         if mode not in ("count", "fps", "interval", "complete"):
+            _note_rejected(notes, "截图模式", mode, "count / fps / interval / complete", "count")
             mode = "count"
         fps_value = _number(source.get("fps_value"), float(defaults.get("fps_value", 0)), 0, 120)
         # 默认 jpg（8bit SDR）；只有用户明确要 HDR 图片时才切到 hdr
         fmt = str(source.get("format", defaults.get("format", "jpg"))).strip().lower()
         if fmt not in THUMB_FORMATS:
+            _note_rejected(
+                notes, "截图格式", fmt,
+                "jpg / hdr（10bit AVIF / JXL）",
+                "hdr" if fmt in ("avif", "jxl", "hdr10", "hdr-jxl", "hdr-avif") else "jpg",
+            )
             fmt = "hdr" if fmt in ("avif", "jxl", "hdr10", "hdr-jxl", "hdr-avif") else "jpg"
         return {
             "count": int(count),
@@ -509,18 +560,33 @@ def normalize_plan(
     steps: list[ActionStep] = []
     seen_keys: set[str] = set()
     watermark_count = 0
+    # 计划里「没做 / 被降级」的每一条都要有账（2026-12-12 用户：不支持的功能没有明确的返回）。
+    unsupported: list[UnsupportedItem] = list(fallback.unsupported)
+
+    def _drop(name: str, reason: str, requested: str = "") -> None:
+        unsupported.append(UnsupportedItem(name=name, reason=reason, requested=requested))
 
     for index, item in enumerate(raw_pipeline):
         if not isinstance(item, dict):
             continue
         tool = item.get("tool")
         if tool not in allowed_tools:
+            _drop(
+                f"步骤 {index + 1}（{tool}）",
+                "计划里出现了系统不认识的工具，已忽略这一步。",
+                str(tool),
+            )
             continue
         raw_params = item.get("params") if isinstance(item.get("params"), dict) else {}
         # 多重水印：watermark 工具允许同一条计划里出现多次（斜纹平铺 + 四角 + 隐形），
         # 用「位置 + 样式」当去重键，完全相同的才丢弃。其它工具维持「一个工具一份」。
         if isinstance(tool, str) and tool.endswith(".watermark"):
             if watermark_count >= MAX_WATERMARKS:
+                _drop(
+                    f"第 {watermark_count + 1} 份水印",
+                    f"一份计划最多 {MAX_WATERMARKS} 份水印，超出的部分未执行。",
+                    str(raw_params.get("style", "text")),
+                )
                 continue
             dedupe_key = "{}|{}|{}".format(
                 tool,
@@ -530,6 +596,11 @@ def normalize_plan(
         else:
             dedupe_key = str(tool)
         if dedupe_key in seen_keys:
+            _drop(
+                f"重复步骤 {tool}",
+                "同一工具（或同一位置 + 样式的水印）只保留一份，重复的已忽略。",
+                str(tool),
+            )
             continue
         fallback_step = fallback_by_tool.get(tool)
         defaults = {
@@ -543,7 +614,7 @@ def normalize_plan(
             # 没有同名步骤时（兜底是按关键词推的，本来就常常对不上），
             # 旧代码 defaults[tool] 会直接 KeyError，把整个请求打成 500。
             "media.clip": ("裁剪视频片段", "按时间范围截取片段。"),
-            "media.highlight": ("截取高光片段", "识别并截出最值得看的一段。"),
+            "media.highlight": ("截取精彩片段", "识别并截出最值得看的一段。"),
             "media.gif": ("生成 GIF 动图", "截取一段连续画面合成动图。"),
             "media.frames": ("逐帧导出图片", "把视频按时点抽成图片序列。"),
             "media.resize": ("缩放图片尺寸", "按宽度、最大边或百分比缩放一张图片。"),
@@ -559,7 +630,10 @@ def normalize_plan(
                 "size_mb": media.size_mb,
             }
         else:
-            params = _sanitize_params(tool, item.get("params"), fallback_step)
+            param_notes: list[str] = []
+            params = _sanitize_params(tool, item.get("params"), fallback_step, param_notes)
+            for note in param_notes:
+                _drop(default_title, note, str(tool))
         steps.append(
             ActionStep(
                 id=f"{tool.replace('.', '-')}-{index + 1}",
@@ -712,6 +786,12 @@ def normalize_plan(
     # 旧实现写死 middle[:4]，6 层水印的第 5、6 层和打包步骤会被直接截掉。
     middle_cap = 4 + MAX_WATERMARKS
     kept_middle = middle[:middle_cap]
+    for dropped in middle[middle_cap:]:
+        _drop(
+            dropped.title or dropped.tool,
+            f"一条计划最多 {middle_cap} 个中间步骤，这一步超出上限未执行。",
+            dropped.tool,
+        )
     dropped_bundle = next(
         (s for s in middle if s.tool.endswith(".bundle") and s not in kept_middle),
         None,
@@ -727,4 +807,5 @@ def normalize_plan(
         pipeline=[inspect, *kept_middle, report],
         warnings=warnings[:8],
         assumptions=assumptions[:6],
+        unsupported=unsupported,
     )

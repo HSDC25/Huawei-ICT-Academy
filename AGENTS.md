@@ -1,7 +1,7 @@
 # 项目记忆（AGENTS.md）
 
 > 本文件记录这个项目的环境事实与协作约定，供后续会话直接使用。
-> 最近更新：2026-12-10（评审整改 + 部署模板脱敏：IP/邮箱/实例路径改为占位符与环境变量注入）。
+> 最近更新：2026-12-12（用户实测反馈整改：斜纹卡住 / 没生成说生成了 / 不支持无回执 / 功能支持对照表 / 高光→精彩片段）。
 >
 > **入库说明（2026-12-06）**：本文件已从 `.gitignore` 移出并入库。仓库是 public 的，
 > 因此**环境事实表只保留协作所需的结构信息，不含可定位到具体机器的值**：
@@ -53,7 +53,7 @@
 - `README.md` / `TECHNICAL_REPORT.md` 已按 `main` @ `4570f5a` 重写：主链路是真实 FFmpeg + OBS，`/api/jobs` 才是模拟；旧「未接 OBS / DevBridge」口径已清除。
 - 本机 `.env` 只有 LLM + `DOWNLOAD_SECRET`，**缺 ACCESS_TOKEN 与 OBS 凭证**，跑不了真实上传/转码；补齐前不要误判为代码 bug。
 - 部署模板已统一（2026-12-01）：`deploy/` 只剩 `bukaopu.service`（`User=Group=ubuntu`）与 `Caddyfile.129`；`yanlian.service` 已删除，fail2ban 的 jail/filter/日志路径统一为 bukaopu。**仅模板层修改，服务器现网未动**，启用前需在目标机验证并 reload。
-- 测试基线：全量 **572 passed / 6 skipped**（2026-12-10）；少量用例因未入库的大文件样本跳过。
+- 测试基线：全量 **602 passed / 6 skipped**（2026-12-12）；少量用例因未入库的大文件样本跳过。
 - `uvx ruff@0.14.4 check .` 已**清零**（2026-12-06 修掉 `9c2a236` 引入的 2 个 S110：把两处 `except Exception: pass` 改为记 warning）。新增 `try`/`except` 时不要静默吞异常——预估长期偏保守这类问题查不出原因就是因为它。
 - 已知缺陷（**2026-12-06 已修复，经过三轮**）：`_sweep_transcode_jobs()` 曾定义但无调用点，废弃任务记录会驻留内存。三轮分别是——
   1. **接线**：在 `start_transcode` 的登记入口（`_idem_lock` 内）调用。
@@ -170,3 +170,26 @@
 - **实测方法论**：矩形重叠检测（`getBoundingClientRect` 两两比对）会把绝对定位装饰层算进去，误报过"huge 档按钮互相重叠"；**必须配合截图目视**才能下结论。溢出裁切检测（`scrollWidth > clientWidth`）则抓不到"文字被压缩换行"这类变形——CJK 逐字竖排不触发溢出。两者都要跑。
   - **`scrollWidth > clientWidth` 会被 `::after` 热区误报**（`inset: -10px -2px` 让按钮 sw 比 cw 大 10~20px，normal 档就报）。改用 `Range.getClientRects()` 测真实文本宽度 vs 内容盒宽度，并排除 `text-overflow: ellipsis` 的有意省略。
   - **必须加「超出视口边缘」检测**（`rect.right > clientWidth`）。`body { overflow-x: hidden }` 会把溢出静默裁掉，`scrollWidth` 反映不出来——窄屏「菜单」按钮被裁掉 200+px 就是这样漏检的。同时排除有意的视觉隐藏（`.legal-table thead` 的 `clip: rect(0 0 0 0)`、`.mobile-nav-panel` 收起态）与装饰层（`.ambient`）。
+
+## 十、2026-12-12 用户实测反馈整改
+
+用户原话：「生成斜纹会卡住，没生成说生成了，不支持的功能没有明确的返回，视频高光片段截取容易引起歧义要改为精彩片段截取，似乎没有一份完整的功能支持对照表」。
+
+- **斜纹"卡住"不是速度问题**：全画幅 `geq` 实测 4096² 只要 0.41s，真正的原因是**素材生成失败被静默吞掉**（失败后悄悄退回 `drawtext`，用户看到的是"转了很久然后没有斜纹"）。现在：斜纹按**周期单元**生成再平铺（`_PERIODIC_PHASES` / `_pattern_tile_args` / `_pattern_tile_timeout`），素材层返回显式 `applied` 标志，叠不上就 `_note_unapplied()` **硬失败并写明原因**，不再退化成看不见的降级。
+  - **ffmpeg `crop` 的 x/y 默认是居中**（`(in_w-out_w)/2`），要像素级精确必须显式传 `x=0:y=0`——平铺单元对齐错位就是这么来的。
+- **没生成不能说生成了**：`transcode()` 末尾两道判据——
+  1. `needs_video_encode and not _nonempty(output_path)` → 失败（ffmpeg 返回 0 但输出 0 字节真实出现过）；
+  2. `skipped and not artifacts and not needs_video_encode` → 失败（请求的步骤一个没落地、成品只是把源文件原样递回去）。
+  请求过但没做成的步骤一律进 `skipped_steps` + `partial`，前端 `renderSkippedSteps()` 单独成块展示，状态文案改「部分完成 / 有 N 步没做成」。
+  - **失败原因必须原样回显**：`_note_unapplied` 里的 reason 是写死的用户可读文案（不含临时路径 / OBS 键 / FFmpeg stderr），不能走 `public_error_detail()`——那会把它压成一个错误码，用户只看到"失败"却不知道该改什么。OBS 键等敏感信息只进 `_log`。
+  - 门禁 `tests/test_honest_result.py`（2 条）。**分支隔离**：空产物场景里"成品音轨校验"会更早中止（探测 0 字节必然失败），必须把它放行才测得到判据一；判据二由 `tests/test_highlight_reason.py` 覆盖。
+- **不支持的功能要有明确回执**：`AgentPlan.unsupported: list[UnsupportedItem]`（`app/models.py`）记录四类"点名了但没做"——未知工具、超限水印（`MAX_WATERMARKS`）、重复步骤、步骤数截断、非法参数回落默认值（`_note_rejected()`）。计划期另有 `detect_unsupported_requests()` 识别"用户点名但我们不做"的诉求（WebM/AVI 输出、字幕、指纹、审核、取消、删除、去水印、视频隐形水印）。前端 `#unsupportedBlock` 在计划确认区直接展示。
+  - **误报比漏报更糟**：把支持的能力说成不支持，用户会以为功能坏了。门禁里有 7 条"支持的能力不得被标记"的反向用例。
+  - **Python `\b` 在 CJK 语境下不成立**："webm并提取字幕" 里 "webm并" 没有词边界 → 结尾改用 `(?![a-z0-9])`。**动词在前 / 宾语在前两种语序都要认**（"把源文件删除掉"、"把画面里的水印去掉"）。
+- **功能支持对照表单一来源（`app/capabilities.py`）**：18 支持 / 5 有条件 / 8 不支持，按类别分组。三处消费同一份数据——`GET /api/capabilities`（与 `/api/health` 一样不设口令，静态产品信息）、`docs/FEATURE_SUPPORT.md`（由 `markdown()` 生成，`tests/test_capabilities.py` **逐字节比对**）、`static/js/capabilities.js`（chips + 分组表格）。**改能力边界只改 `capabilities.py`，然后重新生成文档**；表里的数字必须引用真实常量（`GIF_MAX_COUNT` / `VIDEO_OUTPUT_FORMATS` / `MAX_WATERMARKS`…），门禁会核。
+  - 该模块**只 import `limits` / `models` 两个叶子模块**——`planner` 被 `transcode_service` 反向依赖，任何反向 import 都会成环。
+  - 写表时逐条对着代码核了一遍，查出两处旧口径错误：`llm.py` 系统提示写着"不支持 GIF"（而视频转 GIF 早已实现）、水印上限写 6 份（实际 `MAX_WATERMARKS = 7`）。**能力表不是照抄提示词，是照抄代码。**
+- **高光 → 精彩片段**：输出文案、产物名、zip 说明、计划标题/摘要、状态与免责声明统一改「精彩片段」；`app/fallback.py` / `app/main.py` / `app/llm.py` 里把「高光」当**输入关键词**的判定有意保留（用户仍可能这么打字）。
+- **门禁**：`tests/test_capabilities.py`（23 条）、`tests/test_capability_matrix_ui.py`（3 条，node 真实 import + 最小 DOM 桩 + 假 fetch 验渲染）、`tests/test_honest_result.py`（2 条）。变异测试 **16 处后端 + 4 处前端全部检出**。
+  - 变异脚本要**断言锚点唯一**（`count != 1` 直接报"未施加"），否则会出现"变异没打上却记成漏过"的假结论——本次就有 1 处因缩进不匹配没打上，改对锚点后才确认检出。
+- **踩坑**：计划参数与源同容器同编码时 `needs_video_encode=False`（直接原样输出、不跑 ffmpeg），要测编码分支必须让目标编码器与源不同（`codec: "hevc"`）；`zip()` 新增用例记得 `strict=True`，否则 Ruff B905 报错。

@@ -1,7 +1,7 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261210a";
-import { fetchJson } from "./api.js?v=20261210a";
-import { paintPreview } from "./media.js?v=20261210a";
-import { syncResultEmpty } from "./onboarding.js?v=20261210a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261212a";
+import { fetchJson } from "./api.js?v=20261212a";
+import { paintPreview } from "./media.js?v=20261212a";
+import { syncResultEmpty } from "./onboarding.js?v=20261212a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -37,8 +37,8 @@ function setTranscodeProgress(percent, message) {
   if (message) dom.transcodeStatus.textContent = message;
 }
 
-// 高光免责声明是动态插入到结果面板里的 <p>，不属于 index.html 的固定结构。
-// resetTranscode() 和每次任务完成都必须清掉它，否则「先做高光、再做普通转码」
+// 精彩片段免责声明是动态插入到结果面板里的 <p>，不属于 index.html 的固定结构。
+// resetTranscode() 和每次任务完成都必须清掉它，否则「先做精彩片段、再做普通转码」
 // 时上一条免责声明会残留在结果页，看起来像转码任务也走了视觉模型。
 function clearHighlightDisclaimer() {
   const stale = dom.transcodePanel?.querySelector(".transcode-disclaimer");
@@ -88,8 +88,38 @@ export function resetTranscode() {
     dom.downloadFrames.classList.add("is-hidden");
     dom.downloadFrames.removeAttribute("href");
   }
-  // 清理上一次高光任务留下的免责声明（见 clearHighlightDisclaimer 注释）
+  // 清理上一次精彩片段任务留下的免责声明（见 clearHighlightDisclaimer 注释）
   clearHighlightDisclaimer();
+  clearSkippedSteps();
+}
+
+// 请求过但没落地的步骤：必须显眼列出，不能只混在底部提示里。
+// 2026-12-12 用户反馈「没生成说生成了」——服务端现在会记 skipped_steps / partial，
+// 前端不展示就等于没修。
+function clearSkippedSteps() {
+  if (!dom.skippedBlock) return;
+  dom.skippedBlock.classList.add("is-hidden");
+  dom.skippedList.replaceChildren();
+}
+
+function renderSkippedSteps(result) {
+  if (!dom.skippedBlock) return;
+  const steps = Array.isArray(result.skipped_steps) ? result.skipped_steps : [];
+  dom.skippedList.replaceChildren();
+  if (!steps.length) {
+    dom.skippedBlock.classList.add("is-hidden");
+    return;
+  }
+  steps.forEach((item) => {
+    const li = document.createElement("li");
+    const name = document.createElement("strong");
+    name.textContent = item.tool || "未命名步骤";
+    const reason = document.createElement("span");
+    reason.textContent = item.reason || "";
+    li.append(name, reason);
+    dom.skippedList.append(li);
+  });
+  dom.skippedBlock.classList.remove("is-hidden");
 }
 
 export function configureTranscode(plan, media) {
@@ -298,9 +328,10 @@ export async function runTranscode() {
   let completed = false;
   let chosenQuality = ""; // 预估弹窗所选画质档位（标准/快速…），随提交上送服务端
 
-  // 每次提交都先清掉上一条任务（可能是高光）插入的免责声明。
+  // 每次提交都先清掉上一条任务（可能是精彩片段）插入的免责声明。
   // 直接点「重新转码」不会走 resetTranscode()，这里兜底。
   clearHighlightDisclaimer();
+  clearSkippedSteps();
 
   // 重量级任务预估：逐帧导出等耗时长的操作，先弹窗让用户选画质档位（含预估时间）
   try {
@@ -563,10 +594,10 @@ export async function runTranscode() {
         compressionLabel: "裁剪输出", sizesLabel: "源视频 → 片段",
         shotsLabel: "截帧预览", dlText: "下载片段",
     } : isHighlight ? {
-        label: "高光片段", verb: "生成", button: "重新提取高光",
-        overlay: "高光产物", chip: "服务端高光提取",
-        compressionLabel: "高光输出", sizesLabel: "源视频 → 高光",
-        shotsLabel: "截帧预览", dlText: "下载高光片段包",
+        label: "精彩片段", verb: "生成", button: "重新提取精彩片段",
+        overlay: "精彩片段产物", chip: "服务端精彩片段提取",
+        compressionLabel: "精彩片段输出", sizesLabel: "源视频 → 精彩片段",
+        shotsLabel: "截帧预览", dlText: "下载精彩片段包",
     } : {
         label: "转码", verb: "转码", button: "重新转码",
         overlay: "服务端产物", chip: "服务端真实转码",
@@ -645,7 +676,7 @@ export async function runTranscode() {
         : downloadLabelFor(outputFilename, opMeta.dlText);
     }
 
-    // 产物清单：主视频之外的可下载产物（逐帧 ZIP / GIF / 缩放图 / 高光多段 / 报告）
+    // 产物清单：主视频之外的可下载产物（逐帧 ZIP / GIF / 缩放图 / 精彩片段多段 / 报告）
     const artifactBox = document.getElementById("artifactLinks");
     if (artifactBox) {
       artifactBox.replaceChildren();
@@ -659,7 +690,7 @@ export async function runTranscode() {
         report: "下载处理报告",
       };
       artifacts.forEach((a) => {
-        // 高光片段已全部打进主产物 zip：清单里不再逐段列按钮，
+        // 精彩片段已全部打进主产物 zip：清单里不再逐段列按钮，
         // 否则一段一个按钮，结果区被撑得很长（2026-11-30 用户要求简化）。
         if (isHighlight && a && a.kind === "highlight") return;
         // 判据必须同时看 file_url：同源票据成功时后端只补 file_url，
@@ -679,13 +710,13 @@ export async function runTranscode() {
         link.setAttribute("download", a.filename || "artifact");
         const icon = document.createElement("img");
         icon.className = "hmos";
-        icon.src = "/static/icons/download.svg?v=20261210a";
+        icon.src = "/static/icons/download.svg?v=20261212a";
         icon.alt = "";
         link.append(icon);
         const hlReason = a.kind === "highlight" && a.reason
           ? ` · ${String(a.reason).slice(0, 40)}` : "";
         const text = a.kind === "highlight" && typeof a.start === "number"
-          ? `下载高光 ${a.start.toFixed(1)}–${(a.end || 0).toFixed(1)}s${hlReason}`
+          ? `下载精彩片段 ${a.start.toFixed(1)}–${(a.end || 0).toFixed(1)}s${hlReason}`
           : (labelMap[a.kind] || `下载 ${a.filename || "产物"}`);
         link.append(document.createTextNode(" " + text));
         artifactBox.append(link);
@@ -738,8 +769,8 @@ export async function runTranscode() {
     dom.transcodePanel.classList.remove("is-running");
     dom.transcodePanel.classList.add("is-done");
     dom.transcodeButton.textContent = opMeta.button;
-    // 高光：一段话说清「裁了几段 / 理由 / 已打包」，不再逐段铺按钮。
-    // 非高光维持原有文案。
+    // 精彩片段：一段话说清「裁了几段 / 理由 / 已打包」，不再逐段铺按钮。
+    // 非精彩片段维持原有文案。
     if (isHighlight) {
       const bundle = result.highlight_bundle || {};
       const segs = Array.isArray(result.highlight_segments) ? result.highlight_segments : [];
@@ -756,7 +787,7 @@ export async function runTranscode() {
     } else {
       dom.transcodeNote.textContent = `已${opMeta.verb} ${outputFilename}；结果已存入 OBS，下载链接 1 小时内有效。`;
     }
-    // 高光：固定免责声明（模型判断，不保证符合预期）
+    // 精彩片段：固定免责声明（模型判断，不保证符合预期）
     if (isHighlight) {
       const stale = dom.transcodePanel.querySelector(".transcode-disclaimer");
       if (stale) stale.remove();
@@ -764,16 +795,22 @@ export async function runTranscode() {
       tip.className = "transcode-disclaimer";
       const failed = result.highlight_generated === false;
       tip.textContent = failed
-        ? "免责声明：本次未生成高光片段 (视觉模型未识别出有效片段)，可调整描述或改用「裁剪片段」。"
-        : "免责声明：高光片段由视觉模型按抽样帧自动挑选，仅代表模型判断，不保证符合您的预期；"
+        ? "免责声明：本次未生成精彩片段 (视觉模型未识别出有效片段)，可调整描述或改用「裁剪片段」。"
+        : "免责声明：精彩片段由视觉模型按抽样帧自动挑选，仅代表模型判断，不保证符合您的预期；"
           + "请在发布前自行复核。识别过程会上传抽样画面帧至模型服务。";
       dom.transcodeNote.after(tip);
-      if (failed) dom.transcodeStatus.textContent = "提醒 / 未生成高光片段";
+      if (failed) dom.transcodeStatus.textContent = "提醒 / 未生成精彩片段";
     }
     setTranscodeProgress(100, `完成 / ${elapsedSec}s · ${formatSize(outputMb)} MB`);
     dom.localEngineCopy.textContent = `服务端 FFmpeg · 完成 · ${formatSize(outputMb)} MB`;
     dom.localEngineMeter.style.width = "100%";
     completed = true;
+    renderSkippedSteps(result);
+    if (result.partial) {
+      const skippedCount = Array.isArray(result.skipped_steps) ? result.skipped_steps.length : 0;
+      dom.transcodeStatus.textContent = `部分完成 / 有 ${skippedCount} 步没做成`;
+      toast("部分完成：有些步骤没有执行，原因见「部分完成」列表。");
+    }
     // 结果级警告（例如 PNG→JPG 透明区域合成白底）必须让用户看得到
     const resultWarnings = Array.isArray(result.warnings) ? result.warnings : [];
     if (resultWarnings.length) {

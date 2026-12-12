@@ -1,4 +1,4 @@
-"""高光片段：推荐理由要落到结果与产物，识别失败要明确"未生成"。"""
+"""精彩片段：推荐理由要落到结果与产物，识别失败要明确"未生成"。"""
 from __future__ import annotations
 
 import shutil
@@ -24,7 +24,7 @@ def local_obs(monkeypatch):
 
 
 def _plan(top_k: int = 2) -> dict:
-    return {"title": "高光", "pipeline": [
+    return {"title": "精彩片段", "pipeline": [
         {"tool": "video.inspect", "params": {}},
         {"tool": "media.highlight", "params": {"interval": 2, "top_k": top_k}},
         {"tool": "local.report", "params": {}},
@@ -52,7 +52,7 @@ def test_highlight_keeps_reason(local_obs, monkeypatch) -> None:
 
 @pytest.mark.skipif(not DEMO.exists(), reason="缺少示例视频")
 def test_highlight_bundle_zip_has_all_segments_and_note(local_obs, monkeypatch) -> None:
-    """高光多段必须打包成一个 zip 主产物，包内含全部片段与时间段/理由说明。"""
+    """精彩片段多段必须打包成一个 zip 主产物，包内含全部片段与时间段/理由说明。"""
     import app.llm as llm
 
     monkeypatch.setattr(llm, "request_vision_highlights", lambda *a, **k: ([
@@ -66,7 +66,7 @@ def test_highlight_bundle_zip_has_all_segments_and_note(local_obs, monkeypatch) 
 
     def _capture(path, *a, **k):
         p = Path(path)
-        if p.suffix == ".zip" and p.name.startswith("高光"):
+        if p.suffix == ".zip" and p.name.startswith("精彩片段"):
             with zipfile.ZipFile(p) as zf:
                 names = zf.namelist()
                 txts = [n for n in names if n.endswith(".txt")]
@@ -102,4 +102,8 @@ def test_highlight_failure_is_explicit(local_obs, monkeypatch) -> None:
 
     result = ts.transcode("hl-up2", "demo.mp4", _plan(), dict(MEDIA))
     assert result["highlight_generated"] is False
-    assert any("未生成高光片段" in w for w in result.get("warnings") or []), result.get("warnings")
+    assert any("未生成精彩片段" in w for w in result.get("warnings") or []), result.get("warnings")
+    # 只要求了精彩片段、它又没生成：成品只是把源文件原样递回去，不能报成功。
+    assert result["status"] == "failed", result
+    assert "未生成精彩片段" in (result.get("error") or ""), result.get("error")
+    assert result.get("skipped_steps"), result
