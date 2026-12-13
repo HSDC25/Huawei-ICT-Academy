@@ -1751,6 +1751,33 @@ async def sample_media() -> MediaInfo:
 # 计划生成
 # ---------------------------------------------------------------------------
 
+
+def _plan_note(media: MediaInfo) -> str:
+    """计划说明按素材类型切换：图片没有「截帧」这回事，不能照搬视频措辞。"""
+    noun = "图片" if media.is_image else "视频"
+    actions = "转码、水印与缩放" if media.is_image else "转码、水印与截帧"
+    return (
+        f"{noun}已上传至 OBS；点击「开始转码」后服务端 FFmpeg 将从 OBS 拉取源文件，"
+        f"执行{actions}，结果传回 OBS 并生成 1 小时有效的下载链接。"
+    )
+
+
+def _plan_file_content(model: BaseModel) -> str:
+    """可下载计划文件的正文：剔除带 exp/sig 的临时凭证链接，与报告同一口径。
+
+    API 响应仍保留 ``plan_download_url``（前端下载按钮与 tests/test_api.py 都依赖它），
+    只有落进文件的那一份要脱敏——用户把计划文件发给别人时，不该顺带把 1 小时内
+    可下载该计划的票据、以及 OBS 预览签名链接一起发出去。
+    """
+    payload = model.model_dump()
+    payload.pop("plan_download_url", None)
+    media = payload.get("media")
+    if isinstance(media, dict):
+        media.pop("preview_url", None)
+    payload["download_note"] = "签名下载链接含临时凭证，不写入计划文件；请在页面下载按钮处获取。"
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
 @app.post("/api/plans", response_model=LocalPlanResponse)
 async def create_local_plan(
     payload: LocalPlanRequest, request: Request
@@ -1800,10 +1827,7 @@ async def create_local_plan(
         ),
         plan=plan,
         media=media,
-        note=(
-            "视频已上传至 OBS；点击「开始转码」后服务端 FFmpeg 将从 OBS 拉取源文件，"
-            "执行转码、水印与截帧，结果传回 OBS 并生成 1 小时有效的下载链接。"
-        ),
+        note=_plan_note(media),
         plan_download_url=_download_url(f"/api/plans/{plan_id}/plan"),
     )
     _remember(local_plans, plan_id, response)
@@ -1836,7 +1860,7 @@ async def download_local_plan(plan_id: str, request: Request) -> Response:
     plan = _recall(local_plans, plan_id)
     if not plan:
         raise HTTPException(status_code=404, detail="本地计划不存在或已过期。")
-    content = json.dumps(plan.model_dump(), ensure_ascii=False, indent=2)
+    content = _plan_file_content(plan)
     return Response(
         content=content,
         media_type="application/json; charset=utf-8",
@@ -2921,7 +2945,7 @@ async def download_plan(job_id: str, request: Request) -> Response:
     job = _recall(jobs, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在。")
-    content = json.dumps(job.model_dump(), ensure_ascii=False, indent=2)
+    content = _plan_file_content(job)
     return Response(
         content=content,
         media_type="application/json; charset=utf-8",

@@ -92,7 +92,7 @@ SYSTEM_PROMPT = """你是“靠谱的不靠谱工坊”的媒体任务规划器�
 
 
 LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计划器，为不靠谱队的视频转码服务版服务。
-你的唯一职责是：把用户需求转换成受约束 JSON。视频已上传至 OBS，服务端 FFmpeg 从 OBS 拉取处理，结果传回 OBS。
+你的唯一职责是：把用户需求转换成受约束 JSON。素材已上传至 OBS，服务端 FFmpeg 从 OBS 拉取处理，结果传回 OBS。
 只返回 JSON，不要输出 Markdown 或解释。
 
 安全边界（必须遵守）：
@@ -120,7 +120,7 @@ LOCAL_SYSTEM_PROMPT = """你是"靠谱的不靠谱工坊"的服务端媒体计�
 6. local.report：生成处理报告，必须最后一步。
 
 硬约束：
-- 视频已上传至 OBS，服务端 FFmpeg 从 OBS 拉取源文件处理，结果传回 OBS。
+- 素材已上传至 OBS，服务端 FFmpeg 从 OBS 拉取源文件处理，结果传回 OBS。
 - 不编造压缩率、输出体积、处理耗时或画质结果。
 - "发微信"且未指定体积时默认 50MB；明确要封面但未指定数量时默认 3 帧。
 - 水印只在用户明确要求时才加入（“加 XX 水印”“水印：XX”“加 logo 水印”）；
@@ -525,7 +525,7 @@ async def request_llm_plan(
 
     local_mode = mode == "local"
     system_prompt = LOCAL_SYSTEM_PROMPT if local_mode else SYSTEM_PROMPT
-    execution_context = "服务端 FFmpeg + OBS（视频已上传至 OBS）"
+    execution_context = "服务端 FFmpeg + OBS（素材已上传至 OBS）"
     injection_suspected = _looks_like_injection(prompt)
     config = _call_config(app_settings)
     payload = {
