@@ -61,7 +61,7 @@ export function resetTranscode() {
   dom.transcodeMeter.style.width = "0%";
   dom.transcodeProgress.setAttribute("aria-valuenow", "0");
   dom.transcodeStatus.textContent = "待命 / 等待计划";
-  dom.transcodeNote.textContent = "视频已上传至 OBS；点击转码后服务端 FFmpeg 处理，结果传回 OBS。";
+  dom.transcodeNote.textContent = "素材已上传至 OBS；点击转码后服务端 FFmpeg 处理，结果传回 OBS。";
   dom.transcodeTitle.textContent = "服务端 FFmpeg 转码";
   dom.downloadOutput.classList.add("is-hidden");
   dom.downloadOutput.removeAttribute("href");
@@ -374,7 +374,7 @@ export async function runTranscode() {
     // 需要 upload_id
     const uploadId = state.uploadId;
     if (!uploadId) {
-      throw new Error("缺少 upload_id，请先上传视频。");
+      throw new Error("缺少 upload_id，请先上传素材。");
     }
 
     setTranscodeProgress(5, "下载 / 从 OBS 拉取源文件…");

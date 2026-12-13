@@ -23,6 +23,7 @@ import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?
 import { installTicketDownloads } from "./download.js?v=20261212a";
 import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261212a";
 import { setupCapabilityMatrix } from "./capabilities.js?v=20261212a";
+import { applyMediaKind, resolveKind } from "./media-kind.js?v=20261212a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -182,6 +183,10 @@ function bindEvents() {
     button.addEventListener("click", () => {
       dom.prompt.value = button.dataset.prompt || "";
       dom.promptCount.textContent = String(dom.prompt.value.length);
+      // 点「隐形水印」这类只支持图片的示例时，引导必须立刻切到图片，
+      // 否则用户接着看到的是「传视频」（2026-12-13 用户反馈）。已选素材优先于意图。
+      if (button.dataset.media) state.mediaIntent = button.dataset.media;
+      syncMediaKind();
       dom.prompt.focus();
     });
   });
@@ -340,7 +345,7 @@ const COMPOSER_STATES = {
   },
   uploaded: {
     title: "素材已就位",
-    hint: "点击可替换；视频已上传至 OBS",
+    hint: "点击可替换；素材已上传至 OBS",
     label: "生成执行计划",
     disabled: false,
     retry: false,
@@ -353,6 +358,21 @@ const COMPOSER_STATES = {
     retry: true,
   },
 };
+
+/**
+ * 引导文案与示例分组跟着素材类型走：已选素材优先，没有素材时用用户点过的示例意图。
+ * 图片用户不该在「传视频」的引导下选文件，也不该只看到视频示例。
+ */
+function syncMediaKind() {
+  const kind = resolveKind({
+    file: state.file,
+    hasImageQueue: state.imageQueue.length > 0,
+    uploadedIsImage: state.uploadedMedia ? Boolean(state.uploadedMedia.is_image) : null,
+    intent: state.mediaIntent,
+  });
+  state.mediaKind = kind;
+  applyMediaKind(kind);
+}
 
 function setComposerState(name) {
   const conf = COMPOSER_STATES[name] || COMPOSER_STATES.idle;
@@ -420,6 +440,7 @@ async function selectFile(file) {
   }
   dom.fileMeta.textContent = `${formatSize(file.size / 1024 / 1024)} MB · 上传中…`;
   setComposerState("uploading");
+  syncMediaKind();
   applyMedia({
     kind: "local",
     filename: file.name,
@@ -449,6 +470,7 @@ async function performUpload(file) {
     if (mySeq !== state.uploadSeq || controller.signal.aborted) return;
     state.uploadId = result.upload_id;
     state.uploadedMedia = result;
+    syncMediaKind();
     if (dom.sourceHdr) {
       if (result.is_hdr === true) {
         dom.sourceHdr.textContent = result.hdr_type || "HDR";
@@ -491,7 +513,7 @@ async function performUpload(file) {
     console.error("upload failed", error);
     dom.fileMeta.textContent = `${formatSize(total / 1024 / 1024)} MB · 上传失败，点右侧图标重试`;
     setComposerState("failed");
-    toast(error instanceof Error ? error.message : "视频上传失败，点重试按钮再试一次。");
+    toast(error instanceof Error ? error.message : "素材上传失败，点重试按钮再试一次。");
     state.uploadId = null;
   } finally {
     if (state.uploadAbort === controller) state.uploadAbort = null;
@@ -521,6 +543,7 @@ function resetSingleFile() {
   dom.fileInput.value = "";
   dom.fileCard.classList.add("is-hidden");
   setComposerState("idle");
+  syncMediaKind();
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -760,6 +783,7 @@ function addImageFiles(files) {
   }
   if (!added.length) return;
   state.imageQueue.push(...added);
+  syncMediaKind();
   renderImageQueue();
   runQueueUploads();
 }
@@ -789,6 +813,7 @@ function adoptSingleImageIntoQueue() {
   dom.fileCard.classList.add("is-hidden");
   resetTranscode();
   setComposerState("idle");
+  syncMediaKind();
   renderImageQueue();
   return true;
 }
@@ -838,6 +863,7 @@ function clearQueue(options = {}) {
   state.gifResult = null;
   dom.gifResult?.classList.add("is-hidden");
   if (dom.gifDownload) dom.gifDownload.removeAttribute("href");
+  syncMediaKind();
   renderImageQueue();
 }
 
@@ -1063,7 +1089,7 @@ async function handleSubmit(event) {
   // 多图 GIF 模式：这条表单走的是"计划 → 服务端转码"，与多图合成是两条链，
   // 不要在用户选了 8 张图之后还让他误点出"压到 50MB"的计划。
   if (state.imageQueue.length) {
-    toast("当前是多图合成 GIF 模式，点胶片带上的「合成 GIF」；要回到视频流程请先清空列表。");
+    toast("当前是多图合成 GIF 模式，点胶片带上的「合成 GIF」；要回到单素材流程请先清空列表。");
     return;
   }
   const prompt = dom.prompt.value.trim();
@@ -1079,8 +1105,8 @@ async function handleSubmit(event) {
   // 选了文件但还没有 upload_id：区分"上传中"与"上传失败"，避免拿示例素材偷偷代替
   if (state.file && !state.uploadId) {
     toast(state.composerState === "failed"
-      ? "视频上传失败，请先点重试或重新选择文件。"
-      : "视频还在上传中，请稍候再提交。");
+      ? "素材上传失败，请先点重试或重新选择文件。"
+      : "素材还在上传中，请稍候再提交。");
     return;
   }
 
@@ -1304,6 +1330,7 @@ function setupNetworkGuards() {
 
 // 先绑定事件，再做 async 初始化 — 保证页面可交互
 bindEvents();
+syncMediaKind();
 bindUnloadGuard();
 setupTheme();
 setupFontSize();

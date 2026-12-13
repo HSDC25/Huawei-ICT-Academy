@@ -2,6 +2,7 @@ import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } fr
 import { applyMedia, captureFrames } from "./media.js?v=20261212a";
 import { configureTranscode, resetTranscode } from "./transcode.js?v=20261212a";
 import { syncResultEmpty } from "./onboarding.js?v=20261212a";
+import { keepOutputLabel } from "./media-kind.js?v=20261212a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");
@@ -173,7 +174,7 @@ async function renderResult(job) {
     : clipStep ? "待裁剪输出片段"
     : highlightStep ? "待提取精彩片段"
     : audioStep ? "待提取音频文件"
-    : "原视频 (仅水印/截帧)";
+    : keepOutputLabel(state.mediaKind);
 
   dom.resultSection.classList.remove("is-hidden");
   syncResultEmpty(true);
@@ -203,7 +204,7 @@ async function renderResult(job) {
   }
   dom.reportEngine.textContent = job.planner.mode === "llm" ? `${job.planner.model} · LLM` : "规则计划 v1";
   dom.requestCount.textContent = (transcodeStep || hasMediaOp) ? "0 · 待执行" : "未安排转码";
-  dom.disclaimer.textContent = job.note || "视频已上传至 OBS，点击转码后服务端 FFmpeg 处理。";
+  dom.disclaimer.textContent = job.note || "素材已上传至 OBS，点击转码后服务端 FFmpeg 处理。";
   dom.simulationChip.textContent = "服务端计划";
   dom.downloadPlan.href = job.plan_download_url || `/api/plans/${planId}/plan`;
   dom.downloadPlan.setAttribute("download", `bukaopu-plan-${planId}.json`);

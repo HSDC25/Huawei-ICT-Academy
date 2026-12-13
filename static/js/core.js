@@ -4,6 +4,10 @@ export const state = {
   objectUrl: null,
   uploadedMedia: null,
   uploadId: null,
+  // 引导文案用：当前素材类型（none/video/image）与用户点过的示例意图。
+  // 措辞与示例显隐都从 media-kind.js 取，别处不要再写一份「视频/图片」表。
+  mediaKind: "none",
+  mediaIntent: "none",
   // 上传门禁：seq 用于丢弃被取消/被取代的旧上传回调，abort 用于真正中断分片请求
   uploadSeq: 0,
   uploadAbort: null,
@@ -146,6 +150,7 @@ export const dom = {
   resultEmpty: $("#resultEmpty"),
   pathHint: $("#pathHint"),
   pathClose: $("#pathClose"),
+  pathStepUpload: $("#pathStepUpload"),
   metricCompression: $("#metricCompression"),
   metricSizes: $("#metricSizes"),
   metricShots: $("#metricShots"),

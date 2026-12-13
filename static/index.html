@@ -111,7 +111,9 @@
           <div class="path-hint is-hidden" id="pathHint" role="note" aria-label="三步使用路径">
             <ol class="path-steps">
               <li><b>1</b> 说需求</li>
-              <li><b>2</b> 传视频</li>
+              <!-- 第 2 步文案由 media-kind.js 按素材类型切换（未选素材时是「传素材」，
+                   不能替用户预设成视频；2026-12-13 用户反馈图片用户被引导去传视频）。 -->
+              <li><b>2</b> <span id="pathStepUpload">传素材</span></li>
               <li><b>3</b> 拿结果</li>
             </ol>
             <button class="path-close" id="pathClose" type="button" aria-label="关闭三步提示">知道了</button>
@@ -129,20 +131,31 @@
           </div>
           <p class="field-error" id="promptError" role="alert" hidden></p>
 
+          <!-- 示例按素材类型分组：data-media 由 media-kind.js 消费，选定素材后只留对应那一组；
+               没选素材时两组都显示。带「截 3 帧封面」的是视频版，图片版必须去掉截帧动作。 -->
           <div class="starter-row" aria-label="示例需求">
-            <button class="starter" type="button" data-prompt="压到 50MB 发微信，右下角加 靠谱工坊 水印，截 3 帧封面">微信 50 MB</button>
-            <button class="starter" type="button" data-prompt="转成 4K 超清版，右上角加「不靠谱队」水印，截 2 帧封面，用于官网首屏">官网首屏</button>
-            <button class="starter" type="button" data-prompt="做一个 1080p 高清版，截 4 帧封面，适合校园公众号排版">公众号素材</button>
-            <button class="starter" type="button" data-prompt="每 2 帧截一张，覆盖整个视频">每 2 帧截一张</button>
+            <button class="starter" type="button" data-media="video" data-prompt="压到 50MB 发微信，右下角加 靠谱工坊 水印，截 3 帧封面">微信 50 MB</button>
+            <button class="starter" type="button" data-media="video" data-prompt="转成 4K 超清版，右上角加「不靠谱队」水印，截 2 帧封面，用于官网首屏">官网首屏</button>
+            <button class="starter" type="button" data-media="video" data-prompt="做一个 1080p 高清版，截 4 帧封面，适合校园公众号排版">公众号素材</button>
+            <button class="starter" type="button" data-media="video" data-prompt="每 2 帧截一张，覆盖整个视频">每 2 帧截一张</button>
             <!-- P2-04：常用 4 个直接展示，其余收进折叠组，降低手机端信息密度 -->
-            <details class="starter-more">
+            <details class="starter-more" data-media-group="video">
               <summary>更多示例</summary>
-              <button class="starter" type="button" data-prompt="每 5 秒截一张，覆盖整个视频">每 5 秒截一张</button>
-              <button class="starter" type="button" data-prompt="完整逐帧截图，截取整个视频">完整逐帧截图</button>
-              <button class="starter" type="button" data-prompt="右下角加 BUKAOPU 文字水印，截 3 帧封面">文字水印</button>
-              <button class="starter" type="button" data-prompt="加图片水印，放在右下角，截 3 帧封面 (先上传图片水印素材)">图片水印</button>
-              <button class="starter" type="button" data-prompt="叠加全屏斜纹水印，截 3 帧封面">全屏斜纹</button>
-              <button class="starter" type="button" data-prompt="叠加隐形水印，截 3 帧封面">隐形水印</button>
+              <button class="starter" type="button" data-media="video" data-prompt="每 5 秒截一张，覆盖整个视频">每 5 秒截一张</button>
+              <button class="starter" type="button" data-media="video" data-prompt="完整逐帧截图，截取整个视频">完整逐帧截图</button>
+              <button class="starter" type="button" data-media="video" data-prompt="右下角加 BUKAOPU 文字水印，截 3 帧封面">文字水印</button>
+              <button class="starter" type="button" data-media="video" data-prompt="加图片水印，放在右下角，截 3 帧封面 (先上传图片水印素材)">图片水印</button>
+              <button class="starter" type="button" data-media="video" data-prompt="叠加全屏斜纹水印，截 3 帧封面">全屏斜纹</button>
+            </details>
+            <details class="starter-more" data-media-group="image">
+              <summary>图片示例</summary>
+              <button class="starter" type="button" data-media="image" data-prompt="缩放到 800 像素宽">图片缩放</button>
+              <button class="starter" type="button" data-media="image" data-prompt="按最大边 1280 缩放">按最大边缩放</button>
+              <button class="starter" type="button" data-media="image" data-prompt="右下角加 BUKAOPU 文字水印">文字水印</button>
+              <button class="starter" type="button" data-media="image" data-prompt="加图片水印，放在右下角 (先上传图片水印素材)">图片水印</button>
+              <button class="starter" type="button" data-media="image" data-prompt="叠加全屏斜纹水印">全屏斜纹</button>
+              <!-- 隐形水印只支持图片（视频逐帧 DWT 太慢且会被 H.264 量化削弱），所以只出现在这一组 -->
+              <button class="starter" type="button" data-media="image" data-prompt="叠加隐形水印">隐形水印</button>
             </details>
           </div>
 
@@ -153,12 +166,12 @@
           <div class="starter-row" aria-label="格式转换">
             <details class="starter-more">
               <summary>格式转换</summary>
-              <button class="starter" type="button" data-prompt="转成 PNG 格式">图片 → PNG</button>
-              <button class="starter" type="button" data-prompt="转成 JPG 格式">图片 → JPG</button>
-              <button class="starter" type="button" data-prompt="转成 WebP">图片 → WebP</button>
-              <button class="starter" type="button" data-prompt="转成 MKV">视频 → MKV</button>
-              <button class="starter" type="button" data-prompt="转成 MOV 格式">视频 → MOV</button>
-              <button class="starter" type="button" data-prompt="转成 MP4 格式">视频 → MP4</button>
+              <button class="starter" type="button" data-media="image" data-prompt="转成 PNG 格式">图片 → PNG</button>
+              <button class="starter" type="button" data-media="image" data-prompt="转成 JPG 格式">图片 → JPG</button>
+              <button class="starter" type="button" data-media="image" data-prompt="转成 WebP">图片 → WebP</button>
+              <button class="starter" type="button" data-media="video" data-prompt="转成 MKV">视频 → MKV</button>
+              <button class="starter" type="button" data-media="video" data-prompt="转成 MOV 格式">视频 → MOV</button>
+              <button class="starter" type="button" data-media="video" data-prompt="转成 MP4 格式">视频 → MP4</button>
             </details>
           </div>
 
@@ -193,7 +206,7 @@
               <span id="fileMeta">—</span>
             </div>
             <button type="button" class="file-retry is-hidden" id="fileRetry" aria-label="重新上传"><img src="/static/icons/refresh.svg?v=20261212a" class="hmos" alt="重试"></button>
-            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选视频"><img src="/static/icons/close.svg?v=20261212a" class="hmos" alt=""></button>
+            <button type="button" class="file-remove" id="fileRemove" aria-label="移除已选素材"><img src="/static/icons/close.svg?v=20261212a" class="hmos" alt=""></button>
           </div>
 
           <div class="frame-strip is-hidden" id="frameStrip" aria-live="polite">
@@ -228,7 +241,7 @@
             </span>
             <span class="run-arrow" aria-hidden="true"><img src="/static/icons/arrow_right.svg?v=20261212a" class="hmos" alt=""></span>
           </button>
-          <p class="privacy-note" id="promptHint">视频上传至华为云 OBS；服务端 FFmpeg 处理后结果传回 OBS。API Key 只保存在服务端。</p>
+          <p class="privacy-note" id="promptHint">素材上传至华为云 OBS；服务端 FFmpeg 处理后结果传回 OBS。API Key 只保存在服务端。</p>
           <div class="local-engine" id="localEngine" data-state="idle" aria-live="polite">
             <span class="local-engine-dot" aria-hidden="true"></span>
               <span class="local-engine-copy" id="localEngineCopy">服务端 FFmpeg · 就绪</span>
@@ -340,7 +353,7 @@
               <span class="summary-action">展开 JSON</span>
             </summary>
             <div class="request-body">
-              <p>这里展示计划 JSON；视频已上传至 OBS，服务端 FFmpeg 执行转码。</p>
+              <p>这里展示计划 JSON；素材已上传至 OBS，服务端 FFmpeg 执行转码。</p>
               <pre id="mpcJson">{}</pre>
               <button type="button" class="copy-button" id="copyRequest">复制计划 JSON</button>
             </div>
@@ -368,7 +381,7 @@
         <div class="transcode-copy">
           <p class="micro-label">SERVER OUTPUT / FFMPEG</p>
           <strong id="transcodeTitle">服务端 FFmpeg 真实转码</strong>
-          <span id="transcodeNote">视频已上传至 OBS；点击转码后服务端 FFmpeg 处理，结果传回 OBS。</span>
+          <span id="transcodeNote">素材已上传至 OBS；点击转码后服务端 FFmpeg 处理，结果传回 OBS。</span>
         </div>
         <div class="transcode-actions">
           <button class="transcode-button" id="transcodeButton" type="button" disabled>
@@ -522,7 +535,7 @@
           <span class="flow-no">03</span>
           <p class="micro-label">OBS / FFMPEG · EXECUTE</p>
           <h3>服务端处理</h3>
-          <p>当前 Demo 用服务端 FFmpeg 做真实转码；视频上传至 OBS，服务端从 OBS 拉取源文件，转码、水印与截帧后传回 OBS，生成 1 小时有效的下载链接。</p>
+          <p>当前 Demo 用服务端 FFmpeg 做真实转码；素材上传至 OBS，服务端从 OBS 拉取源文件，转码、水印与截帧后传回 OBS，生成 1 小时有效的下载链接。</p>
           <code>FFmpeg + OBS + /api/transcode</code>
         </article>
         <article class="flow-card">
@@ -553,7 +566,7 @@
           <p class="capability-fallback">正在读取能力清单…</p>
         </div>
         <p class="boundary-note">
-          当前 Demo 的转码由服务端 FFmpeg 真实执行，视频上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 API Key 后，LLM 规划会切换为真实调用。
+          当前 Demo 的转码由服务端 FFmpeg 真实执行，素材上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 API Key 后，LLM 规划会切换为真实调用。
         </p>
       </div>
     </section>
