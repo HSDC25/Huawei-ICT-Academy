@@ -1244,7 +1244,19 @@ def _build_transcode_args(
     audio_args = _audio_args_for_container(container, src_audio_codec)
 
     # 构建 scale 滤镜（target_height > 0 时缩放，保持宽高比）
-    scale_filter = f"scale=-2:{target_height}:flags=lanczos" if target_height and target_height > 0 else ""
+    # H.264/H.265 的 yuv420p/yuv420p10le 要求宽高均为偶数；奇数会让编码器直接报
+    #   -22（"Could not open encoder before EOF / Nothing was written"）而整单失败。
+    # 真实案例 2026-12-12：1080×1919 竖版手机图转码失败。这里统一保证输出尺寸取偶：
+    #   - 有 target_height 缩放：scale=-2 已把宽取偶，仅当目标高为奇数时末尾补一次取偶；
+    #   - 无缩放：源宽或高为奇数才强制取偶；偶数源保持原样（不产生多余缩放，测试不受影响）。
+    if target_height and target_height > 0:
+        scale_filter = f"scale=-2:{target_height}:flags=lanczos"
+        if int(target_height) % 2:
+            scale_filter += ",scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    elif (width and int(width) % 2) or (height and int(height) % 2):
+        scale_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    else:
+        scale_filter = ""
     _tonemap = _build_tonemap_filter(cm) if (is_hdr and not preserve) else ""
     used_complex = False
 
