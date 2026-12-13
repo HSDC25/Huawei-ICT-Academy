@@ -9,21 +9,22 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261212a";
-import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20261212a";
+} from "./core.js?v=20261213a";
+import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20261213a";
 import {
   SESSION_EXCHANGE_MESSAGES,
   resolveSessionExchange,
-} from "./session-exchange.js?v=20261212a";
-import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261212a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261212a";
-import { setupVideoPlayers } from "./player.js?v=20261212a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261212a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261212a";
-import { installTicketDownloads } from "./download.js?v=20261212a";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261212a";
-import { setupCapabilityMatrix } from "./capabilities.js?v=20261212a";
-import { applyMediaKind, resolveKind } from "./media-kind.js?v=20261212a";
+} from "./session-exchange.js?v=20261213a";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261213a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20261213a";
+import { setupVideoPlayers } from "./player.js?v=20261213a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261213a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261213a";
+import { installTicketDownloads } from "./download.js?v=20261213a";
+import { pickDownloadHref } from "./download-href.js?v=20261213a";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261213a";
+import { setupCapabilityMatrix } from "./capabilities.js?v=20261213a";
+import { applyMediaKind, resolveKind } from "./media-kind.js?v=20261213a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -880,14 +881,12 @@ function renderGifResult(result) {
       `${result.width || "?"}×${result.height || "?"} · ${result.frames || 0} 帧 · ${formatSize(mb)} MB`;
   }
   if (dom.gifDownload) {
-    // 同源地址优先：OBS 签名 URL 跨域，浏览器会忽略跨域链接上的 download 属性，
-    // 点击变成"当前页跳转"，进而触发 beforeunload 的"是否离开该网站"。
-    // file_url 由后端票据换取，是真正能落盘的下载。
-    const href = result.file_url || result.download_url || "";
+    // 直链优先：带 attachment 的 OBS 签名链接浏览器强制落盘，不必经服务器回源；
+    // 票据兜底；两者都没有的跨域链接才开新标签，免得点击把当前页带走。
+    const { href, needsNewTab } = pickDownloadHref(result.download_url, result.file_url);
     dom.gifDownload.href = href || "#";
     dom.gifDownload.setAttribute("download", "animation.gif");
-    // 跨域回落时开新标签，至少不会把当前页带走
-    if (href && !result.file_url) dom.gifDownload.target = "_blank";
+    if (href && needsNewTab) dom.gifDownload.target = "_blank";
     else dom.gifDownload.removeAttribute("target");
     dom.gifDownload.classList.toggle("is-hidden", !href);
   }

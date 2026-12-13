@@ -1,7 +1,8 @@
-import { dom, formatSize, state, toast } from "./core.js?v=20261212a";
-import { fetchJson } from "./api.js?v=20261212a";
-import { paintPreview } from "./media.js?v=20261212a";
-import { syncResultEmpty } from "./onboarding.js?v=20261212a";
+import { dom, formatSize, state, toast } from "./core.js?v=20261213a";
+import { fetchJson } from "./api.js?v=20261213a";
+import { paintPreview } from "./media.js?v=20261213a";
+import { syncResultEmpty } from "./onboarding.js?v=20261213a";
+import { pickDownloadHref } from "./download-href.js?v=20261213a";
 
 // 服务端 FFmpeg + OBS 模式：不再加载 ffmpeg.wasm
 // 流程：调 /api/transcode → 服务端从 OBS 拉源文件 → FFmpeg 转码 → 结果传回 OBS → 返回下载链接
@@ -468,14 +469,14 @@ export async function runTranscode() {
     setTranscodeProgress(90, "回传 / 结果已传回 OBS，生成下载链接…");
 
     const downloadUrl = result.download_url;
-    // 同源下载优先：OBS 签名 URL 跨域，`download` 属性会被浏览器忽略，点击变成
-    // 当前页跳转并触发 beforeunload 拦截。file_url 是后端票据换来的同源地址。
-    const downloadHref = result.file_url || downloadUrl;
+    // 直链优先：带 attachment 的 OBS 签名链接浏览器会强制落盘，字节不必经过服务器
+    // （/api/files/{token} 要先把整文件拉到服务器磁盘再转发，两跳）。票据只作兜底。
+    const { href: downloadHref, needsNewTab } = pickDownloadHref(downloadUrl, result.file_url);
     if (downloadHref) {
       dom.downloadOutput.href = downloadHref;
       dom.downloadOutput.setAttribute("download", outputFilename);
-      if (result.file_url) dom.downloadOutput.removeAttribute("target");
-      else dom.downloadOutput.target = "_blank";
+      if (needsNewTab) dom.downloadOutput.target = "_blank";
+      else dom.downloadOutput.removeAttribute("target");
       dom.downloadOutput.classList.remove("is-hidden");
     }
 
@@ -535,12 +536,13 @@ export async function runTranscode() {
         dom.shotGrid.append(link);
       });
       dom.shotKind.textContent = "服务端截取封面";
-      const zipHref = result.frames_zip_file_url || result.frames_zip_url;
+      const { href: zipHref, needsNewTab: zipNeedsNewTab } =
+        pickDownloadHref(result.frames_zip_url, result.frames_zip_file_url);
       if (zipHref) {
         dom.downloadFrames.href = zipHref;
         dom.downloadFrames.setAttribute("download", "frames.zip");
-        if (result.frames_zip_file_url) dom.downloadFrames.removeAttribute("target");
-        else dom.downloadFrames.target = "_blank";
+        if (zipNeedsNewTab) dom.downloadFrames.target = "_blank";
+        else dom.downloadFrames.removeAttribute("target");
         dom.downloadFrames.textContent = "下载全部封面 (ZIP)";
         dom.downloadFrames.classList.remove("is-hidden");
       }
@@ -693,17 +695,15 @@ export async function runTranscode() {
         // 精彩片段已全部打进主产物 zip：清单里不再逐段列按钮，
         // 否则一段一个按钮，结果区被撑得很长（2026-11-30 用户要求简化）。
         if (isHighlight && a && a.kind === "highlight") return;
-        // 判据必须同时看 file_url：同源票据成功时后端只补 file_url，
-        // 某些环境里 download_url（OBS 签名）可能是空串 —— 旧判据只看
-        // download_url 会把这些产物整条过滤掉，按钮凭空消失，用户以为"没权限下载"。
-        const href = a ? (a.file_url || a.download_url || "") : "";
+        // 直链优先、票据兜底。download_url 可能是空串（签名失败），那时只能靠
+        // file_url —— 旧判据只看 download_url 会把这些产物整条过滤掉，按钮凭空消失。
+        const { href, needsNewTab } = pickDownloadHref(a && a.download_url, a && a.file_url);
         if (!href || seen.has(href) || href === downloadUrl) return;
         seen.add(href);
         const link = document.createElement("a");
         link.className = "download-button";
-        // 同源票据优先；没有票据（旧结果）时才回落到跨域签名 URL + 新标签
         link.href = href;
-        if (!a.file_url) {
+        if (needsNewTab) {
           link.target = "_blank";
           link.rel = "noopener";
         }

@@ -9,7 +9,8 @@
  * 且 blob 方式在某些浏览器/隧道环境下静默失败（不弹下载框）。
  * 不带 attachment 的旧跨域签名 URL 仍保留 probe + blob 兜底。
  */
-import { toast } from "./core.js?v=20261212a";
+import { toast } from "./core.js?v=20261213a";
+import { isAttachmentDirectUrl } from "./download-href.js?v=20261213a";
 
 // 超过这个体积就不再整块读进内存，交回浏览器
 const BLOB_LIMIT_BYTES = 48 * 1024 * 1024;
@@ -116,7 +117,7 @@ export function installTicketDownloads() {
     if (href.startsWith("/api/files/") || href.includes("/api/files/")) return;
     // OBS 直链（带 response-content-disposition）：服务端已要求 attachment，
     // 浏览器原生下载即可落盘，不 probe、不 blob、不占内存
-    if (href.includes("response-content-disposition=")) return;
+    if (isAttachmentDirectUrl(href)) return;
     // 不带 attachment 的旧跨域 OBS 签名 URL：走 probe + blob 逻辑
     if (!href.startsWith("http")) return;
     event.preventDefault();

@@ -4,7 +4,7 @@
 // 能力标签（还把「视频指纹」标成"下一阶段"，而后端口径是明确不做），与实际能力边界
 // 各说各话。现在同一份数据三处消费：/api/capabilities、docs/FEATURE_SUPPORT.md、这里。
 
-import { element } from "./core.js?v=20261212a";
+import { element } from "./core.js?v=20261213a";
 
 const STATUS_CLASS = {
   supported: "is-ready",

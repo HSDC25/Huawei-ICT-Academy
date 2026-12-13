@@ -1,13 +1,21 @@
-"""下载必须走同源地址，否则点"下载"会变成"离开网站"。
+"""下载链接取舍：带 attachment 的 OBS 直链优先，同源票据兜底。
 
-OBS 签名 URL 是跨域的，浏览器只对同源链接兑现 `<a download>`；跨域链接上
-download 属性被忽略，点击变成当前页跳转 —— 于是页面的 beforeunload 守卫弹出
-"是否离开该网站"，用户点取消什么也没下到，点确定则丢掉页面状态。
+OBS 签名 URL 跨域，浏览器只对同源链接兑现 `<a download>`；跨域链接上 download
+属性被忽略，点击变成当前页跳转 —— 于是页面的 beforeunload 守卫弹出"是否离开该
+网站"，用户点取消什么也没下到，点确定则丢掉页面状态。早期因此改成同源票据。
 
-这里钉住三件事：结果里带同源 file_url、该地址能真的把文件流出来、前端优先用它。
+2026-12-05 的直链改造补上了这个前提：sign_download_url 把
+response-content-disposition=attachment 放进签名参数，浏览器收到就强制落盘，跨域
+也能下。但前端下载按钮一直没切过去，票据优先 —— /api/files/{token} 会先用 obsutil
+把整个对象从 OBS 拉到服务器磁盘再转发，两跳、两次完整传输，下载慢一倍（2026-12-13
+用户实测发现下载链接是 /api/files/ 而不是 OBS 直链）。
+
+这里钉住：直链带 attachment 时必须选直链；票据仍要在直链缺失时兜底且真的能把
+文件流出来。
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -243,6 +251,100 @@ def test_ticket_url_lives_as_long_as_the_one_hour_promise() -> None:
             object.__setattr__(settings, name, value)
 
 
+def _run_download_href_module(script_body: str) -> dict:
+    """真的把判定模块跑起来取值，而不是读源码字符串。
+
+    判定逻辑抽在无 DOM 依赖的 download-href.js 里，可以脱离浏览器单测；只断言源码
+    字符串的话，把优先级写反（票据优先）测试照样绿，而那正是下载慢一倍的根因。
+    """
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 不可用，跳过前端模块行为测试")
+    module_uri = (
+        Path(__file__).resolve().parent.parent / "static" / "js" / "download-href.js"
+    ).as_uri()
+    script = f"const m = await import({json.dumps(module_uri)});\n{script_body}\n"
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, f"node 执行失败：{result.stderr}"
+    return json.loads(result.stdout)
+
+
+def test_pick_download_href_prefers_attachment_direct_url() -> None:
+    """带 attachment 的直链必须胜出：走它才省掉服务器那一跳。"""
+    direct = "https://obs.example/output/a.mp4?response-content-disposition=attachment&sig=x"
+    ticket = "/api/files/abc?exp=1&sig=y"
+    out = _run_download_href_module(
+        "console.log(JSON.stringify({"
+        f"both: m.pickDownloadHref({json.dumps(direct)}, {json.dumps(ticket)}),"
+        f"directOnly: m.pickDownloadHref({json.dumps(direct)}, \"\"),"
+        "}));"
+    )
+    assert out["both"]["href"] == direct, "有带 attachment 的直链时必须选直链"
+    assert out["both"]["needsNewTab"] is False, "带 attachment 的直链不会跳页，不该开新标签"
+    assert out["directOnly"]["href"] == direct
+
+
+def test_pick_download_href_falls_back_to_ticket() -> None:
+    """直链缺失或签名没带 attachment 时必须回落票据，否则按钮会凭空消失。"""
+    ticket = "/api/files/abc?exp=1&sig=y"
+    plain = "https://obs.example/output/a.mp4?sig=x"
+    out = _run_download_href_module(
+        "console.log(JSON.stringify({"
+        f"empty: m.pickDownloadHref(\"\", {json.dumps(ticket)}),"
+        f"missing: m.pickDownloadHref(undefined, {json.dumps(ticket)}),"
+        f"noAttachment: m.pickDownloadHref({json.dumps(plain)}, {json.dumps(ticket)}),"
+        "}));"
+    )
+    for case in ("empty", "missing", "noAttachment"):
+        assert out[case]["href"] == ticket, f"{case}: 应回落同源票据"
+        assert out[case]["needsNewTab"] is False, f"{case}: 票据是同源地址，不该开新标签"
+
+
+def test_pick_download_href_marks_cross_origin_without_attachment() -> None:
+    """只剩无 attachment 的跨域链接时必须开新标签，否则点击会把当前页带走。"""
+    plain = "https://obs.example/output/a.mp4?sig=x"
+    out = _run_download_href_module(
+        "console.log(JSON.stringify({"
+        f"plain: m.pickDownloadHref({json.dumps(plain)}, \"\"),"
+        "none: m.pickDownloadHref(\"\", \"\"),"
+        "}));"
+    )
+    assert out["plain"]["href"] == plain
+    assert out["plain"]["needsNewTab"] is True, "跨域且无 attachment：不拦截就会跳页"
+    assert out["none"] == {"href": "", "needsNewTab": False}
+
+
+def test_frontend_wires_pick_download_href_everywhere() -> None:
+    """四处下载入口都必须走同一个取舍函数，不能有一处还留着票据优先。"""
+    root = Path(__file__).resolve().parent.parent
+    main_js = (root / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    transcode_js = (root / "static" / "js" / "transcode.js").read_text(encoding="utf-8")
+    download_js = (root / "static" / "js" / "download.js").read_text(encoding="utf-8")
+
+    # GIF 下载卡（main.js）
+    assert "pickDownloadHref(result.download_url, result.file_url)" in main_js
+    # 主产物、逐帧 ZIP、其余产物（transcode.js）
+    assert "pickDownloadHref(downloadUrl, result.file_url)" in transcode_js
+    assert "pickDownloadHref(result.frames_zip_url, result.frames_zip_file_url)" in transcode_js
+    assert "pickDownloadHref(a && a.download_url, a && a.file_url)" in transcode_js
+    # 全局点击拦截器用同一个 attachment 判定
+    assert "isAttachmentDirectUrl(href)" in download_js
+    # 旧写法必须清干净：留着就说明还有入口没切过去
+    for legacy in ("result.file_url || result.download_url",
+                   "result.file_url || downloadUrl",
+                   "result.frames_zip_file_url || result.frames_zip_url",
+                   "a.file_url || a.download_url"):
+        assert legacy not in main_js + transcode_js, f"仍有入口保留票据优先：{legacy}"
+
+
 def test_frontend_takes_over_ticket_downloads() -> None:
     """前端要拦下票据链接的点击，把服务端 detail 说给用户，而不是交给浏览器。"""
     root = Path(__file__).resolve().parent.parent
@@ -265,19 +367,6 @@ def test_image_mode_hides_player_controls() -> None:
     css = (root / "static" / "styles.css").read_text(encoding="utf-8")
     assert ".result-video-wrap.is-image > .lc-controls" in css
     assert ".lc-controls[hidden]" in css
-
-
-def test_frontend_prefers_file_url() -> None:
-    root = Path(__file__).resolve().parent.parent
-    main_js = (root / "static" / "js" / "main.js").read_text(encoding="utf-8")
-    transcode_js = (root / "static" / "js" / "transcode.js").read_text(encoding="utf-8")
-    # GIF 下载卡
-    assert "result.file_url || result.download_url" in main_js
-    # 主产物与逐帧 ZIP
-    assert "result.file_url || downloadUrl" in transcode_js
-    assert "result.frames_zip_file_url || result.frames_zip_url" in transcode_js
-    # 其余产物链接同样优先同源
-    assert "a.file_url || a.download_url" in transcode_js
 
 
 @pytest.mark.parametrize(
