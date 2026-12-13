@@ -262,3 +262,19 @@
   `obsutil ls` 与 `ls -s -limit=1` 均 rc=0。
 - 验证：全量 **630 passed / 6 skipped**，Ruff 清零。
 
+### 129 的实际部署方式（2026-12-13 摸清，别再按 git 拉取来部署）
+
+- **129 的部署目录不是干净的 git 检出**：`git rev-parse HEAD` 停在 `4570f5a`（11-29），
+  146 个已跟踪文件是本地修改，另有未跟踪的 `app/obs_sdk.py`、`deploy/env-recovery/` 等——
+  现网代码是**文件同步**过去的。**不要在 129 上 `git pull`/`git checkout`**（会拒绝或覆盖现网代码）。
+- **正确做法**（本次照此执行）：
+  1. 先核对目标文件在 129 上的 sha256 与仓库对应 commit 的 blob 一致（一致才说明没有服务器侧私改）；
+  2. 本机 `git show <commit>:<path> | ssh my-server 'cat > <path>.new'`——
+     **必须取 blob（LF）**，本机 `core.autocrlf=true`、工作区是 CRLF，直接 scp 工作区文件会把 CRLF 带上去；
+  3. 核对 `.new` 的 sha256 → `chmod` 保持原权限（现网是 755）→ `mv` 覆盖；覆盖前 `cp -p` 备份到 `~/bk_deploy_<时间戳>/`；
+  4. `sudo -n systemctl restart bukaopu.service` → `curl 127.0.0.1:8000/api/health` 验 200，再看 `journalctl -u bukaopu`。
+- 本次（2026-12-13）已部署 `d83e221` 的 `app/main.py` + `app/transcode_service.py`，
+  备份 `~/bk_deploy_20261213_160434`，MainPID 换新、公网 `/api/health` 200。
+- **沙箱从本机访问不到**（没有 shell 通道，只有 HTTP 健康检查），沙箱侧更新必须在沙箱会话里做；
+  `app/transcode_service.py` 的奇数尺寸修复**只有沙箱部署了才生效**。
+
