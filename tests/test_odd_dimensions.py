@@ -70,3 +70,21 @@ def test_odd_target_height_forces_even():
         width=1920, height=1080, target_height=721, container="mp4",
     )
     assert EVEN in _video_filter(args)
+
+
+def test_tiled_text_layer_covers_odd_frame(tmp_path):
+    """斜排文字层：奇数高(1080x1919)时 tile 网格必须覆盖画面，crop 不越界、能产出 PNG。
+
+    回归 2026-12-13：rows 按 int()+2 高估值算，导致 5x8 网格实际仅 1195x1912 < 画面高 1919，
+    crop=1080:1919 越界 → ffmpeg -22（Could not open encoder / Nothing was written）。
+    修复：cols/rows 各 +1 保证覆盖。
+    """
+    import pytest
+
+    from app import transcode_service as ts
+
+    if not ts._resolve_cjk_font():
+        pytest.skip("no CJK font for drawtext")
+    out = tmp_path / "wm_words.png"
+    ts._create_tiled_text_layer(out, 1080, 1919, "不靠谱队", -45, "0xFFFFFF", 26)
+    assert out.exists() and out.stat().st_size > 0, "斜纹文字层在 1080x1919 未产出（crop 越界？）"

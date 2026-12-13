@@ -1699,8 +1699,11 @@ def _create_tiled_text_layer(
     rad = math.radians(-float(angle_deg))
     rot_w = int(abs(cell_w * math.cos(rad)) + abs(cell_h * math.sin(rad))) + 2
     rot_h = int(abs(cell_w * math.sin(rad)) + abs(cell_h * math.cos(rad))) + 2
-    cols = max(1, math.ceil(width / rot_w))
-    rows = max(1, math.ceil(height / rot_h))
+    # rotate 后每格的实际尺寸比 rot_w/rot_h 预估略小（ffmpeg 的 rotw()/roth() 会向下取整），
+    # 只按 ceil 铺会得到比画面小 1~2px 的网格，crop=width:height 越界 → ffmpeg -22（Nothing was written）。
+    # 2026-12-13：1080x1919 时 5x8 网格实际仅 1195x1912 < 画面高 1919，crop 失败。多铺一格(+1)保证覆盖。
+    cols = max(1, math.ceil(width / rot_w) + 1)
+    rows = max(1, math.ceil(height / rot_h) + 1)
 
     text_file = output_path.with_suffix(".txt")
     text_file.write_text(text, encoding="utf-8")
