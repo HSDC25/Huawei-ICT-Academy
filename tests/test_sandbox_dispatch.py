@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 
@@ -544,3 +545,79 @@ def test_progress_callback_updates_dispatched_job(secrets_set) -> None:
     assert state["stage"] == "编码中"
     # 进度回推不能触发收尾（名额还在占着）
     assert state["_sem_held"] is True
+
+
+# ---------------------------------------------------------------------------
+# 129 侧：终态回调必须留痕
+# ---------------------------------------------------------------------------
+
+
+def _seed_dispatched_job(job_id: str) -> dict:
+    state = {
+        "status": "running",
+        "progress": 0,
+        "stage": "已转发到转码机",
+        "owner": "anonymous",
+        "_dispatched": True,
+    }
+    main._transcode_jobs[job_id] = (main.monotonic(), state)
+    return state
+
+
+def test_terminal_callback_logs_failure_with_status_and_error(secrets_set, caplog) -> None:
+    """转发模式下 129 不跑 FFmpeg，失败证据只有这条回调 —— 必须记下 status 与 error。"""
+    job_id = "job-log-failed-1"
+    _seed_dispatched_job(job_id)
+    error = "ffmpeg 返回 -22: Nothing was written"
+    with caplog.at_level(logging.DEBUG, logger="app.main"):
+        resp = client.post(
+            f"/api/internal/jobs/{job_id}/callback",
+            **_signed_callback(job_id, {"status": "failed", "error": error}),
+        )
+    assert resp.status_code == 200, resp.text
+    hits = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and job_id in r.getMessage()
+    ]
+    assert hits, [r.getMessage() for r in caplog.records]
+    message = hits[0].getMessage()
+    assert "status=failed" in message, message
+    assert error in message, message
+
+
+def test_terminal_callback_logs_success_with_result_id(secrets_set, caplog) -> None:
+    job_id = "job-log-ok-1"
+    _seed_dispatched_job(job_id)
+    with caplog.at_level(logging.DEBUG, logger="app.main"):
+        resp = client.post(
+            f"/api/internal/jobs/{job_id}/callback",
+            **_signed_callback(
+                job_id, {"status": "succeeded", "result": {"result_id": "res-log-1"}}
+            ),
+        )
+    assert resp.status_code == 200, resp.text
+    hits = [
+        r for r in caplog.records
+        if r.levelno == logging.INFO and job_id in r.getMessage()
+    ]
+    assert hits, [r.getMessage() for r in caplog.records]
+    message = hits[0].getMessage()
+    assert "status=succeeded" in message, message
+    assert "res-log-1" in message, message
+
+
+def test_non_terminal_callback_does_not_log_terminal(secrets_set, caplog) -> None:
+    """进度回推不是终态：每条回调都记一条"终态回调"的话日志就失去意义。"""
+    job_id = "job-log-progress-1"
+    _seed_dispatched_job(job_id)
+    with caplog.at_level(logging.DEBUG, logger="app.main"):
+        resp = client.post(
+            f"/api/internal/jobs/{job_id}/callback",
+            **_signed_callback(job_id, {"status": "running", "progress": 40, "stage": "编码中"}),
+        )
+    assert resp.status_code == 200, resp.text
+    terminal = [
+        r for r in caplog.records
+        if job_id in r.getMessage() and "终态回调" in r.getMessage()
+    ]
+    assert not terminal, [r.getMessage() for r in caplog.records]

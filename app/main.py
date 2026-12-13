@@ -2251,6 +2251,7 @@ async def transcode_callback(job_id: str, request: Request) -> JSONResponse:
     state["progress"] = 100 if status == "succeeded" else state.get("progress", 0)
     state["stage"] = payload.get("stage") or ("完成" if status == "succeeded" else "失败")
     result = payload.get("result")
+    result_id = ""
     if isinstance(result, dict):
         # 归属以 129 自己的记录为准：回调里带的 owner 一律不信。
         result = dict(result)
@@ -2261,6 +2262,16 @@ async def transcode_callback(job_id: str, request: Request) -> JSONResponse:
             _remember(transcode_results, result_id, result)
     if status == "failed":
         state["error"] = payload.get("error") or "转码失败。"
+    # 转发模式下沙箱的成败只经这条回调回来，不记日志 129 侧就没有任何痕迹
+    # （2026-12-12 排查实测：任务失败了却只能靠猜）。
+    if status == "failed":
+        _log.warning(
+            f"[Callback] 终态回调 job={job_id} status=failed stage={state['stage']} error={state['error']}"
+        )
+    else:
+        _log.info(
+            f"[Callback] 终态回调 job={job_id} status=succeeded stage={state['stage']} result_id={result_id or '-'}"
+        )
     # 转发任务的收尾（结算幂等指纹 + 还并发名额）在这里做，本机转码已在
     # 线程 finally 里做过，_sem_held 不存在时本函数直接返回。
     _finalize_dispatched_job(state)
