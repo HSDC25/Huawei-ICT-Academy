@@ -122,7 +122,7 @@
           <label class="field-label" for="promptInput">描述您想得到的结果</label>
           <div class="prompt-shell">
             <textarea id="promptInput" name="prompt" maxlength="1200" rows="5"
-              placeholder="例如：压到 50MB 发微信，右下角加 靠谱工坊 水印，再截 3 帧封面。截帧可说：每 2 帧截一张 / 每 5 秒截一张 / 完整逐帧截图。"
+              placeholder="例如：压到 50MB 发微信，右下角加 靠谱工坊 水印，再截 3 帧封面。截帧可说：每 2 帧截一张 / 每 5 秒截一张 / 完整逐帧截图。片段可说：剪出最精彩的片段 / 裁剪第 5 秒到第 15 秒。"
               aria-describedby="promptHint promptError"></textarea>
             <div class="prompt-meta">
               <span>自然语言输入</span>
@@ -141,6 +141,10 @@
             <!-- P2-04：常用 4 个直接展示，其余收进折叠组，降低手机端信息密度 -->
             <details class="starter-more" data-media-group="video">
               <summary>更多示例</summary>
+              <button class="starter" type="button" data-media="video" data-prompt="剪出最精彩的片段">精彩片段</button>
+              <button class="starter" type="button" data-media="video" data-prompt="裁剪第 5 秒到第 15 秒">裁剪片段</button>
+              <button class="starter" type="button" data-media="video" data-prompt="把第 5 秒到第 15 秒做成 GIF">转 GIF</button>
+              <button class="starter" type="button" data-media="video" data-prompt="提取 MP3 音频">提取音频</button>
               <button class="starter" type="button" data-media="video" data-prompt="每 5 秒截一张，覆盖整个视频">每 5 秒截一张</button>
               <button class="starter" type="button" data-media="video" data-prompt="完整逐帧截图，截取整个视频">完整逐帧截图</button>
               <button class="starter" type="button" data-media="video" data-prompt="右下角加 BUKAOPU 文字水印，截 3 帧封面">文字水印</button>

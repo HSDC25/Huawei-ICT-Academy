@@ -85,15 +85,12 @@ def _extract_resolution(prompt: str) -> str | None:
     return None
 
 
-def _extract_clip_range(prompt: str, duration: float = 0) -> tuple[float, float] | None:
-    """从需求中解析裁剪时间窗，返回 (start, end) 秒；无裁剪意图返回 None。
+def _parse_time_window(prompt: str, duration: float = 0) -> tuple[float, float] | None:
+    """从文本里解析时间窗，返回 (start, end) 秒；不判意图，无匹配返回 None。
 
     支持：第X到第Y秒 / X-Y秒 / 00:10-00:25 / 开头N秒到结尾M秒 / 从X秒开始持续N秒。
     """
     import re as _re
-    has_clip = any(kw in prompt for kw in ("裁剪", "剪出", "剪下", "截取", "截一段", "剪切"))
-    if not has_clip:
-        return None
 
     def tc(s: str) -> float:
         s = s.strip()
@@ -109,8 +106,13 @@ def _extract_clip_range(prompt: str, duration: float = 0) -> tuple[float, float]
     m = _re.search(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:-|~|到|至|—)\s*(\d{1,2}:\d{2}(?::\d{2})?)", prompt)
     if m:
         return tc(m.group(1)), tc(m.group(2))
-    # 第X到第Y秒 / X-Y秒 / X到Y秒
-    m = _re.search(r"(?:第)?(\d+(?:\.\d+)?)\s*秒?\s*(?:-|~|到|至|—)\s*(?:第)?(\d+(?:\.\d+)?)\s*秒", prompt)
+    # 第X到第Y秒 / X-Y秒 / X到Y秒。「第」与数字之间允许空格：
+    # 旧写法 `(?:第)?(\d+…)` 要求紧邻，「第 5 秒到第 15 秒」在第二个「第 15」处断掉，
+    # 整句时间窗被静默丢弃（2026-12-13 实测）。
+    m = _re.search(
+        r"(?:第\s*)?(\d+(?:\.\d+)?)\s*秒?\s*(?:-|~|到|至|—)\s*(?:第\s*)?(\d+(?:\.\d+)?)\s*秒",
+        prompt,
+    )
     if m:
         return float(m.group(1)), float(m.group(2))
     # 开头N秒到结尾M秒
@@ -118,10 +120,56 @@ def _extract_clip_range(prompt: str, duration: float = 0) -> tuple[float, float]
     if m and duration > 0:
         return float(m.group(1)), max(float(m.group(1)) + 1, duration - float(m.group(2)))
     # 从第X秒开始持续N秒
-    m = _re.search(r"从\s*(?:第)?(\d+(?:\.\d+)?)\s*秒.*?(?:持续|时长|剪)\s*(\d+(?:\.\d+)?)\s*秒", prompt)
+    m = _re.search(r"从\s*(?:第\s*)?(\d+(?:\.\d+)?)\s*秒.*?(?:持续|时长|剪)\s*(\d+(?:\.\d+)?)\s*秒", prompt)
     if m:
         s = float(m.group(1)); return s, s + float(m.group(2))
     return None
+
+
+def _extract_clip_range(prompt: str, duration: float = 0) -> tuple[float, float] | None:
+    """从需求中解析裁剪时间窗，返回 (start, end) 秒；无裁剪意图返回 None。
+
+    必须出现剪辑动词：光有时间窗不足以判定要裁剪（"每 5 秒截一张"也带秒数）。
+    """
+    if not any(kw in prompt for kw in ("裁剪", "剪出", "剪下", "截取", "截一段", "剪切")):
+        return None
+    return _parse_time_window(prompt, duration)
+
+
+# 数字后面跟 p/KB/MB/GB/字节 的是分辨率档或体积，不是像素尺寸。
+_RESIZE_NOT_PIXELS = r"(?!\s*(?:p|kb|mb|gb|字节))"
+_RESIZE_MAX_SIDE_RE = re.compile(
+    r"(?:最大边|最长边|长边)\s*(?:不超过|不大于|限制在|限制|限|为|到|是|改成|缩到|缩放到)?\s*"
+    r"(\d{3,4})" + _RESIZE_NOT_PIXELS,
+    re.IGNORECASE,
+)
+_RESIZE_UNIT_RE = re.compile(r"(\d{3,4})\s*(?:px|像素|宽)", re.IGNORECASE)
+_RESIZE_WIDTH_RE = re.compile(
+    r"(?<!带)(?:宽度|宽)\s*(?:缩放到|缩放为|缩放|调整到|调整|改为|改成|设为|设|调到|调|限|到|为|成|至)?\s*"
+    r"(\d{3,4})" + _RESIZE_NOT_PIXELS,
+    re.IGNORECASE,
+)
+_RESIZE_BARE_RE = re.compile(
+    r"(?:缩放到|缩小到|放大到|缩放为|调整为|调整到)\s*(\d{3,4})" + _RESIZE_NOT_PIXELS,
+    re.IGNORECASE,
+)
+
+
+def _extract_resize_params(prompt: str, default_width: int) -> dict[str, int]:
+    """解析缩放尺寸：说「最大边/最长边」按最长边限幅（不放大），其余按宽度。
+
+    执行层 resize_image 的优先级是 max_length > percent > width。旧实现只认
+    「数字 + px/像素/宽」，「按最大边 1600 缩放」会被吞掉数字落默认宽度；而 width
+    分支是 scale=N:-2，会把 800×600 的小图放大到 1280，与「最大边不超过」正好相反。
+    """
+    m = _RESIZE_MAX_SIDE_RE.search(prompt)
+    if m:
+        return {"width": 0, "max_length": int(m.group(1)), "percent": 0}
+    for rx in (_RESIZE_UNIT_RE, _RESIZE_WIDTH_RE, _RESIZE_BARE_RE):
+        m = rx.search(prompt)
+        if m:
+            return {"width": int(m.group(1)), "max_length": 0, "percent": 0}
+    return {"width": default_width, "max_length": 0, "percent": 0}
 
 
 def _extract_watermark(prompt: str) -> tuple[str, str, str, dict, str | None]:
@@ -522,17 +570,21 @@ def _build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Ag
         _img_resize = any(
             kw in _img_tight
             for kw in ("缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半")
-        ) or ("缩放" in _img_tight and "截图" not in _img_tight)
+        ) or ("缩放" in _img_tight and "截图" not in _img_tight) or any(
+            kw in _img_tight for kw in ("最大边", "最长边", "长边")
+        )
         if _img_resize and not img_specs:
-            m = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
+            _rp = _extract_resize_params(compact, 1280)
             img_steps.append(
                 ActionStep(
                     id="resize",
                     tool="media.resize",
                     title="调整图片尺寸",
-                    description="按指定宽度缩放图片，保持宽高比输出。",
-                    params={"width": int(m.group(1)) if m else 1280, "max_length": 0,
-                            "percent": 0, "fmt": ""},
+                    description=(
+                        f"按最大边限幅缩放图片 (最长边不超过 {_rp['max_length']} 像素，不放大)。"
+                        if _rp["max_length"] else "按指定宽度缩放图片，保持宽高比输出。"
+                    ),
+                    params={**_rp, "fmt": ""},
                 )
             )
         # 图片格式转换（2026-11-28）：只换编码格式，不动尺寸、不叠水印。
@@ -632,18 +684,46 @@ def _build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Ag
     _wants_resize = any(kw in tight for kw in (
         "缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到",
         "缩小一半", "放大一半", "缩小视频", "放大视频", "视频缩放", "缩放视频",
-    )) or ("缩放" in tight and "截图" not in tight and "转码" not in tight)
+    )) or ("缩放" in tight and "截图" not in tight and "转码" not in tight) or any(
+        kw in tight for kw in ("最大边", "最长边", "长边")
+    )
     _wants_audio, _audio_format = _extract_audio_request(compact, _video_target)
+
+    # ── 视频片段操作（裁剪 / 精彩片段）意图：GIF 也要用到，先于 media_steps 判定 ──
+    clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
+    # P0-1 修复：仅当"高光/精彩/集锦"且伴随剪辑动作词时判定精彩片段裁剪；否则（"高光录像…压2MB加水印截封面"这种描述性"高光"）不短路，落常规链保住压缩/水印/截帧。
+    # 2026-12-13 补：动词表加"找出"；「最精彩」是 superlative 诉求（不是描述素材），
+    # 单独出现即算意图——「帮我截图出你认为的最精彩的部分」原先只出 3 帧封面。
+    _clip_verbs = ("剪", "裁", "截取", "挑出", "选出", "找出", "剪辑", "抽出", "提取", "片段")
+    _highlight_words = ("高光", "精彩", "集锦")
+    wants_highlight = (
+        any(w in compact for w in _highlight_words) and any(v in compact for v in _clip_verbs)
+    ) or "最精彩" in compact
+
     # "逐帧截图/完整逐帧"同时命中截帧配置与 media.frames；已由 frames 步骤覆盖的
     # complete 截帧不再额外挂 thumbnail，否则用户会拿到两份重复的图集。
     _shot_covered_by_frames = _wants_frames and shot_cfg["mode"] == "complete"
     shot_requested = (shot_cfg["mode"] != "count" or shot_count > 0) and not _shot_covered_by_frames
     media_steps: list[ActionStep] = []
     if _wants_gif:
+        _gif_params: dict[str, Any] = {"fps": 2, "max_length": 480, "frames": 12, "start": 0}
+        if clip_range is None:
+            # 没有剪辑动词时（"把第 5 秒到第 15 秒做成 GIF"）时间窗不会被 clip 接走，
+            # 直接落到 GIF 自己的 start/frames 上，否则用户给的时间窗被静默丢弃。
+            _gif_window = _parse_time_window(compact, float(media.duration_seconds or 0))
+            if _gif_window:
+                _gs, _ge = _gif_window
+                _gif_frames = int(round((_ge - _gs) * 2))
+                if _gif_frames > 60:
+                    warnings.append(
+                        f"GIF 时间窗 {_ge - _gs:g} 秒超过 30 秒上限 (2 帧/秒 × 60 帧)，只取前 30 秒。"
+                    )
+                    _gif_frames = 60
+                _gif_params = {**_gif_params, "frames": max(2, _gif_frames), "start": _gs}
         media_steps.append(ActionStep(
             id="gif", tool="media.gif", title="视频转成 GIF 动图",
             description="从视频指定位置连续截取一段，合成 GIF 动图。",
-            params={"fps": 2, "max_length": 480, "frames": 12, "start": 0},
+            params=_gif_params,
         ))
     if _wants_frames:
         _frames_hdr = any(kw in tight for kw in (
@@ -660,15 +740,16 @@ def _build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Ag
                     "mode": "complete" if _frames_complete else "count"},
         ))
     if _wants_resize:
-        _resize_match = re.search(r"(\d{3,4})\s*(?:px|像素|宽)", compact)
         _resize_hdr = any(kw in tight for kw in (
             "hdr截图", "hdr截帧", "保留hdr", "hdrexport", "avif截", "jxl截", "10bit", "10位",
         ))
+        _rp = _extract_resize_params(compact, 640)
         media_steps.append(ActionStep(
             id="resize", tool="media.resize", title="提取并缩放图片",
-            description="提取视频代表帧并按需缩放输出图片。" + ("HDR 10-bit 输出。" if _resize_hdr else ""),
-            params={"width": int(_resize_match.group(1)) if _resize_match else 640,
-                    "max_length": 0, "percent": 0, "fmt": "hdr" if _resize_hdr else "png"},
+            description="提取视频代表帧并按需缩放输出图片。"
+                        + (f"最长边不超过 {_rp['max_length']} 像素，不放大。" if _rp["max_length"] else "")
+                        + ("HDR 10-bit 输出。" if _resize_hdr else ""),
+            params={**_rp, "fmt": "hdr" if _resize_hdr else "png"},
         ))
     if _wants_audio:
         media_steps.append(ActionStep(
@@ -682,13 +763,12 @@ def _build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Ag
     bundle_requested = _wants_bundle(compact)
 
     # ── 视频片段操作（裁剪 / 精彩片段）：纯片段保持独立，组合需求进入统一任务链 ──
-    clip_range = _extract_clip_range(compact, float(media.duration_seconds or 0))
-    # P0-1 修复：仅当"高光/精彩/集锦"且伴随剪辑动作词时判定精彩片段裁剪；否则（"高光录像…压2MB加水印截封面"这种描述性"高光"）不短路，落常规链保住压缩/水印/截帧。
-    _clip_verbs = ("剪", "裁", "截取", "挑出", "选出", "剪辑", "抽出", "提取", "片段")
-    wants_highlight = (
-        ("高光" in compact or "精彩" in compact or "集锦" in compact or "最精彩的" in compact)
-        and any(v in compact for v in _clip_verbs)
-    )
+    if not wants_highlight and not clip_range and any(w in compact for w in _highlight_words):
+        # 说了「高光/精彩」却没被当成片段裁剪：必须明说，不能静默按常规链处理。
+        warnings.append(
+            "检测到「高光/精彩」但没有识别出片段裁剪动作，本次按常规处理；"
+            "如需精彩片段请说「剪出最精彩的片段」。"
+        )
     clip_step: ActionStep | None = None
     clip_title = ""
     if clip_range or wants_highlight:
@@ -753,7 +833,7 @@ def _build_fallback_plan(prompt: str, media: MediaInfo, mode: str = "mpc") -> Ag
                            description="输出媒体文件与参数信息。",
                            params={"include": ["size", "duration"]}),
             ],
-            warnings=[] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"],
+            warnings=warnings + ([] if (media.upload_id and media.kind != "sample") else ["当前未上传源视频，需要先上传。"]),
             assumptions=["图片/动图基于已上传视频的代表帧生成。"],
         )
 

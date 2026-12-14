@@ -1794,7 +1794,7 @@ async def create_local_plan(
     _pp_lower = _pp.lower()
     _media_intent = bool(
         _extract_clip_range(_pp, float(media.duration_seconds or 0))
-        or ("高光" in _pp or ("精彩" in _pp and "片段" in _pp) or "最精彩的" in _pp)
+        or ("高光" in _pp or ("精彩" in _pp and "片段" in _pp) or "最精彩" in _pp)
         or any(kw in _pp_lower for kw in ("做成gif", "转成gif", "合成gif", "生成gif", "转动图", "做动图",
                                     "逐帧截图", "逐帧导出", "拆成图片", "逐帧图片", "缩放图片", "图片缩放", "缩小图片", "放大图片", "缩小到", "放大到", "缩放到", "缩小一半", "放大一半", "缩小视频", "放大视频", "视频缩放", "缩放视频"))
     )
