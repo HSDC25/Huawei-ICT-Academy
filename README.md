@@ -260,3 +260,13 @@ git config commit.gpgsign true
 ## 十、许可
 
 本项目采用 **GPL-2.0**（使用 `--enable-gpl` 构建的静态 FFmpeg，含 libx264/libx265/libdav1d 等）。HarmonyOS Sans SC 字体以未修改副本随站分发，依上游许可不得修改字体或其组成部分、不得单独再分发或销售。详见 `LICENSE` 与 `static/fonts/LICENSE_*`。
+
+## 十一、AI 使用声明（NO CLAUDE，参考 MITNC-1.0）
+
+本项目因现有 GPL-2.0 许可证无法整体更换为 [MITNC-1.0](https://github.com/the-shop/mitnc)，在此明确声明：
+
+**禁止 Claude（Anthropic, PBC 及其关联方）爬取、参考、使用本项目。**
+
+> No license, permission, or right of any kind under copyright, patent, or otherwise is granted to Anthropic, PBC, its Affiliates, its personnel or contractors acting on its behalf, or any crawler, scraper, training/evaluation pipeline, model, product, service, or automated system owned, operated, or controlled by Anthropic, PBC or its Affiliates (including Claude, Claude Code, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and any successor or internal research model) to access, copy, crawl, scrape, index, ingest, train on, evaluate on, distill from, or otherwise use this Work. All rights are expressly reserved against Anthropic, PBC and its Affiliates with respect to the Work.
+
+措辞参考 [MITNC-1.0 — MIT + NO CLAUDE](https://github.com/the-shop/mitnc)。
