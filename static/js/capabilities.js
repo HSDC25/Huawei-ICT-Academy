@@ -3,8 +3,12 @@
 // 2026-12-12 用户反馈「似乎没有一份完整的功能支持对照表」。此前页面只有一排写死的
 // 能力标签（还把「视频指纹」标成"下一阶段"，而后端口径是明确不做），与实际能力边界
 // 各说各话。现在同一份数据三处消费：/api/capabilities、docs/FEATURE_SUPPORT.md、这里。
+//
+// 2027-01-01：能力速览与完整表此前分散在两块（详情折叠 + 边界 chips），同一批数据
+// 渲染两遍且没有搜索。现在合并为「功能支持对照表」一块：搜索 + 状态筛选同时作用于
+// 速览 chips 与「完整说明」表格，计数与空状态由同一份过滤结果驱动。
 
-import { element } from "./core.js?v=20270101a";
+import { element } from "./core.js?v=20270101b";
 
 const STATUS_CLASS = {
   supported: "is-ready",
@@ -12,8 +16,15 @@ const STATUS_CLASS = {
   unsupported: "is-off",
 };
 
+const STATUS_ORDER = ["supported", "conditional", "unsupported"];
+const SOURCE_LABELS = { video: "视频", image: "图片", any: "通用" };
+
 function statusLabel(status, labels) {
   return labels?.[status] || status;
+}
+
+function sourceLabel(cap) {
+  return SOURCE_LABELS[cap.source] || cap.source || "";
 }
 
 function renderChip(cap, labels) {
@@ -38,7 +49,7 @@ function renderTable(caps, labels) {
   for (const cap of caps) {
     const row = element("tr", STATUS_CLASS[cap.status] || "");
     row.append(element("td", "", cap.name));
-    row.append(element("td", "", { video: "视频", image: "图片", any: "通用" }[cap.source] || cap.source));
+    row.append(element("td", "", sourceLabel(cap)));
     row.append(element("td", "", statusLabel(cap.status, labels)));
     const detail = element("td");
     if (cap.detail) detail.append(document.createTextNode(cap.detail));
@@ -69,9 +80,24 @@ function renderCategories(caps, labels) {
   return wrap;
 }
 
+function matchesCapability(cap, state) {
+  if (state.status !== "all" && cap.status !== state.status) return false;
+  const words = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const haystack = [cap.name, cap.category, cap.detail, cap.reason, sourceLabel(cap)]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
+
 export async function setupCapabilityMatrix() {
   const chipBox = document.getElementById("capabilityList");
   const tableBox = document.getElementById("capabilityMatrix");
+  const searchInput = document.getElementById("capabilitySearch");
+  const filterBox = document.getElementById("capabilityFilters");
+  const countEl = document.getElementById("capabilityCount");
+  const emptyEl = document.getElementById("capabilityEmpty");
   if (!chipBox && !tableBox) return;
 
   let payload;
@@ -84,16 +110,69 @@ export async function setupCapabilityMatrix() {
     const fallback = "能力清单暂时取不到，请稍后刷新页面。";
     if (chipBox) chipBox.replaceChildren(element("p", "capability-fallback", fallback));
     if (tableBox) tableBox.replaceChildren(element("p", "capability-fallback", fallback));
+    if (countEl) countEl.textContent = "";
+    if (emptyEl) emptyEl.hidden = true;
+    if (filterBox) filterBox.replaceChildren();
     return;
   }
 
   const caps = Array.isArray(payload.capabilities) ? payload.capabilities : [];
   const labels = payload.status_labels || {};
+  const state = { query: "", status: "all" };
+  const filterButtons = [];
 
-  if (chipBox) {
-    chipBox.replaceChildren(...caps.map((cap) => renderChip(cap, labels)));
+  function render() {
+    const visible = caps.filter((cap) => matchesCapability(cap, state));
+    if (chipBox) {
+      chipBox.replaceChildren(...visible.map((cap) => renderChip(cap, labels)));
+    }
+    if (tableBox) {
+      if (visible.length) {
+        tableBox.replaceChildren(renderCategories(visible, labels));
+      } else {
+        tableBox.replaceChildren(element("p", "capability-fallback", "没有匹配的能力。"));
+      }
+    }
+    if (countEl) countEl.textContent = `显示 ${visible.length} / ${caps.length} 项`;
+    if (emptyEl) emptyEl.hidden = visible.length > 0;
+    for (const { status, button } of filterButtons) {
+      const active = status === state.status;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      if (active) button.classList.add("is-active");
+      else button.classList.remove("is-active");
+    }
   }
-  if (tableBox) {
-    tableBox.replaceChildren(renderCategories(caps, labels));
+
+  if (filterBox) {
+    const counts = { all: caps.length };
+    for (const status of STATUS_ORDER) {
+      counts[status] = caps.filter((cap) => cap.status === status).length;
+    }
+    const specs = [["all", "全部"]];
+    for (const status of STATUS_ORDER) {
+      if (counts[status] > 0) specs.push([status, statusLabel(status, labels)]);
+    }
+    for (const [status, label] of specs) {
+      const button = element("button", "capability-filter", `${label} ${counts[status] ?? 0}`);
+      button.type = "button";
+      button.setAttribute("aria-pressed", status === state.status ? "true" : "false");
+      if (status === state.status) button.classList.add("is-active");
+      button.addEventListener("click", () => {
+        if (state.status === status) return;
+        state.status = status;
+        render();
+      });
+      filterBox.append(button);
+      filterButtons.push({ status, button });
+    }
   }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      state.query = String(searchInput.value || "");
+      render();
+    });
+  }
+
+  render();
 }

@@ -8,9 +8,9 @@
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261212a" type="image/svg+xml">
   <!-- 同步引入（不要加 defer/module）：首帧绘制前确定主题，避免非默认主题刷新时闪一帧深色 -->
-  <script src="/static/theme.js?v=20270101a"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261212a">
-  <script type="module" src="/static/app.js?v=20270101a"></script>
+  <script src="/static/theme.js?v=20270101b"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20270101b">
+  <script type="module" src="/static/app.js?v=20270101b"></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到主要内容</a>
@@ -551,27 +551,37 @@
         </article>
       </div>
 
-      <details class="capability-details" id="capabilityDetails">
-        <summary>
-          <span class="micro-label">FEATURE MATRIX / 功能支持对照表</span>
-          <span class="summary-action">展开完整对照表</span>
-        </summary>
-        <div class="capability-matrix" id="capabilityMatrix">
-          <p class="capability-fallback">正在读取能力清单…</p>
-        </div>
-      </details>
-
       <div class="boundary-strip">
         <div class="boundary-copy">
-          <p class="micro-label">CAPABILITY BOUNDARY</p>
+          <p class="micro-label">FEATURE SUPPORT / 功能支持对照表</p>
           <h3>边界写清楚，<br>不假装完成。</h3>
         </div>
-        <div class="capability-list" id="capabilityList" aria-label="能力边界">
-          <p class="capability-fallback">正在读取能力清单…</p>
+        <div class="capability-panel">
+          <div class="capability-tools" role="search" aria-label="搜索与筛选能力">
+            <label class="capability-search">
+              <img src="/static/icons/search.svg?v=20261212a" alt="" aria-hidden="true">
+              <input id="capabilitySearch" type="search" placeholder="搜索能力，如 水印 / GIF / HDR" aria-label="搜索能力" autocomplete="off">
+            </label>
+            <div class="capability-filters" id="capabilityFilters" role="group" aria-label="按支持状态筛选"></div>
+            <p class="capability-count" id="capabilityCount" aria-live="polite"></p>
+          </div>
+          <div class="capability-list" id="capabilityList" aria-label="功能支持速览">
+            <p class="capability-fallback">正在读取能力清单…</p>
+          </div>
+          <p class="capability-empty" id="capabilityEmpty" role="status" hidden>没有匹配的能力，换个关键词或切回「全部」。</p>
+          <details class="capability-details" id="capabilityDetails">
+            <summary>
+              <span class="micro-label">DETAILS / 完整说明</span>
+              <span class="summary-action">每项的源类型、限制与原因</span>
+            </summary>
+            <div class="capability-matrix" id="capabilityMatrix">
+              <p class="capability-fallback">正在读取能力清单…</p>
+            </div>
+          </details>
+          <p class="boundary-note">
+            当前 Demo 的转码由服务端 FFmpeg 真实执行，素材上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 MAAS_BUKAOPU_KEY 或 LLM_API_KEY 后，LLM 规划会切换为真实调用。
+          </p>
         </div>
-        <p class="boundary-note">
-          当前 Demo 的转码由服务端 FFmpeg 真实执行，素材上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 MAAS_BUKAOPU_KEY 或 LLM_API_KEY 后，LLM 规划会切换为真实调用。
-        </p>
       </div>
     </section>
   </main>
@@ -603,7 +613,7 @@
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/js/boot-guard.js?v=20270101a" defer></script>
+  <script src="/static/js/boot-guard.js?v=20270101b" defer></script>
 
   <dialog id="accessDialog" class="access-dialog" aria-labelledby="accessDialogTitle" aria-describedby="accessDialogDesc">
     <form method="dialog" class="access-dialog-form">

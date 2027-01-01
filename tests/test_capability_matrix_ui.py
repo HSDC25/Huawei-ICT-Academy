@@ -25,10 +25,17 @@ const registry = new Map();
 function makeNode(tag) {
   return {
     tagName: tag, className: "", textContent: "", title: "", children: [],
+    attrs: {}, listeners: {}, hidden: false, value: "",
     classList: { add() {}, remove() {}, contains() { return false; } },
     append(...kids) { this.children.push(...kids); },
     replaceChildren(...kids) { this.children = [...kids]; },
-    setAttribute() {}, removeAttribute() {}, addEventListener() {},
+    setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    click() { for (const fn of (this.listeners.click || [])) fn({ target: this }); },
+    dispatchInput(value) {
+      this.value = value;
+      for (const fn of (this.listeners.input || [])) fn({ target: this });
+    },
     style: {},
   };
 }
@@ -81,6 +88,31 @@ const ok = {
   matrix: ser(registry.get("capabilityMatrix")),
 };
 
+// 搜索 / 状态筛选：用真实事件触发渲染，断言 chips 与完整表同步收敛
+const search = registry.get("capabilitySearch");
+const filters = registry.get("capabilityFilters");
+const count = registry.get("capabilityCount");
+const empty = registry.get("capabilityEmpty");
+const snap = () => ({
+  chips: ser(registry.get("capabilityList")),
+  matrix: ser(registry.get("capabilityMatrix")),
+  count: count.textContent,
+  emptyHidden: empty.hidden,
+  pressed: filters.children
+    .filter((b) => b.attrs["aria-pressed"] === "true")
+    .map((b) => b.textContent),
+});
+const interaction = { initial: snap() };
+search.dispatchInput("水印");
+interaction.searchHit = snap();
+search.dispatchInput("不存在的能力");
+interaction.searchMiss = snap();
+search.dispatchInput("");
+filters.children.find((b) => b.textContent.startsWith("不支持")).click();
+interaction.statusFilter = snap();
+filters.children.find((b) => b.textContent.startsWith("支持")).click();
+interaction.supportedOnly = snap();
+
 failNext = true;
 registry.clear();
 await mod.setupCapabilityMatrix();
@@ -89,7 +121,7 @@ const degraded = {
   matrix: ser(registry.get("capabilityMatrix")),
 };
 
-console.log(JSON.stringify({ ok, degraded }));
+console.log(JSON.stringify({ ok, interaction, degraded }));
 """
 
 
@@ -127,6 +159,36 @@ def test_capability_matrix_renders_every_status() -> None:
     assert "不支持" in matrix and "有条件支持" in matrix, matrix
 
 
+def test_capability_search_and_status_filter_sync_both_views() -> None:
+    """搜索与状态筛选必须同时作用于速览 chips 与完整表，并同步计数/空态/选中态。"""
+    it = _run_node()["interaction"]
+    assert it["initial"]["count"] == "显示 3 / 3 项"
+    assert it["initial"]["emptyHidden"] is True
+    assert it["initial"]["pressed"] == ["全部 3"]
+
+    hit = it["searchHit"]
+    assert "去除已有水印" in hit["chips"]
+    assert "压缩到指定体积" not in hit["chips"]
+    assert "压缩到指定体积" not in hit["matrix"]
+    assert hit["count"] == "显示 1 / 3 项"
+    assert hit["emptyHidden"] is True
+
+    miss = it["searchMiss"]
+    assert miss["count"] == "显示 0 / 3 项"
+    assert miss["emptyHidden"] is False
+    assert "没有匹配的能力" in miss["matrix"]
+
+    unsupported = it["statusFilter"]
+    assert "去除已有水印" in unsupported["chips"]
+    assert "压缩到指定体积" not in unsupported["chips"]
+    assert unsupported["pressed"] == ["不支持 1"]
+
+    supported = it["supportedOnly"]
+    assert "压缩到指定体积" in supported["chips"]
+    assert "去除已有水印" not in supported["chips"]
+    assert supported["pressed"] == ["支持 1"]
+
+
 def test_capability_matrix_degrades_without_throwing() -> None:
     """接口取不到时给一句人话，不能让整个面板空着或抛异常。"""
     body = _run_node()
@@ -139,6 +201,8 @@ def test_index_html_has_the_containers_the_module_fills() -> None:
     """行为测试用的是 DOM 桩，真实 id 必须由页面提供——接线单独钉一条。"""
     html = INDEX.read_text(encoding="utf-8")
     for marker in ('id="capabilityList"', 'id="capabilityMatrix"',
+                   'id="capabilitySearch"', 'id="capabilityFilters"',
+                   'id="capabilityCount"', 'id="capabilityEmpty"',
                    'id="unsupportedBlock"', 'id="skippedBlock"'):
         assert marker in html, marker
     # 写死的能力标签已删：页面不再自己维护一份能力清单。

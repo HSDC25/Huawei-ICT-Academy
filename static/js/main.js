@@ -9,22 +9,22 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20270101a";
-import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20270101a";
+} from "./core.js?v=20270101b";
+import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20270101b";
 import {
   SESSION_EXCHANGE_MESSAGES,
   resolveSessionExchange,
-} from "./session-exchange.js?v=20270101a";
-import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20270101a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20270101a";
-import { setupVideoPlayers } from "./player.js?v=20270101a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20270101a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20270101a";
-import { installTicketDownloads } from "./download.js?v=20270101a";
-import { pickDownloadHref } from "./download-href.js?v=20270101a";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20270101a";
-import { setupCapabilityMatrix } from "./capabilities.js?v=20270101a";
-import { applyMediaKind, resolveKind } from "./media-kind.js?v=20270101a";
+} from "./session-exchange.js?v=20270101b";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20270101b";
+import { applyMedia, waitForMetadata } from "./media.js?v=20270101b";
+import { setupVideoPlayers } from "./player.js?v=20270101b";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20270101b";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20270101b";
+import { installTicketDownloads } from "./download.js?v=20270101b";
+import { pickDownloadHref } from "./download-href.js?v=20270101b";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20270101b";
+import { setupCapabilityMatrix } from "./capabilities.js?v=20270101b";
+import { applyMediaKind, resolveKind } from "./media-kind.js?v=20270101b";
 
 function setButtonLoading(loading) {
   state.busy = loading;
