@@ -1,8 +1,8 @@
-import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20261213a";
-import { applyMedia, captureFrames } from "./media.js?v=20261213a";
-import { configureTranscode, resetTranscode } from "./transcode.js?v=20261213a";
-import { syncResultEmpty } from "./onboarding.js?v=20261213a";
-import { keepOutputLabel } from "./media-kind.js?v=20261213a";
+import { dom, element, formatSize, reduceMotion, scrollSettled, state, wait } from "./core.js?v=20270101a";
+import { applyMedia, captureFrames } from "./media.js?v=20270101a";
+import { configureTranscode, resetTranscode } from "./transcode.js?v=20270101a";
+import { syncResultEmpty } from "./onboarding.js?v=20270101a";
+import { keepOutputLabel } from "./media-kind.js?v=20270101a";
 
 export function showThinking() {
   dom.planBrief.classList.add("is-hidden");

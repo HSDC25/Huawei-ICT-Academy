@@ -9,22 +9,22 @@ import {
   setupTheme,
   state,
   toast,
-} from "./core.js?v=20261213a";
-import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20261213a";
+} from "./core.js?v=20270101a";
+import { bindAccessTrigger, requestAccessToken } from "./access.js?v=20270101a";
 import {
   SESSION_EXCHANGE_MESSAGES,
   resolveSessionExchange,
-} from "./session-exchange.js?v=20261213a";
-import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20261213a";
-import { applyMedia, waitForMetadata } from "./media.js?v=20261213a";
-import { setupVideoPlayers } from "./player.js?v=20261213a";
-import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20261213a";
-import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20261213a";
-import { installTicketDownloads } from "./download.js?v=20261213a";
-import { pickDownloadHref } from "./download-href.js?v=20261213a";
-import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20261213a";
-import { setupCapabilityMatrix } from "./capabilities.js?v=20261213a";
-import { applyMediaKind, resolveKind } from "./media-kind.js?v=20261213a";
+} from "./session-exchange.js?v=20270101a";
+import { CHUNK_TIMEOUT_MS, QUICK_TIMEOUT_MS, fetchJson } from "./api.js?v=20270101a";
+import { applyMedia, waitForMetadata } from "./media.js?v=20270101a";
+import { setupVideoPlayers } from "./player.js?v=20270101a";
+import { resetTranscode, runTranscode, scheduleEnginePreload } from "./transcode.js?v=20270101a";
+import { renderRun, setAgentStatus, showError, showThinking } from "./render.js?v=20270101a";
+import { installTicketDownloads } from "./download.js?v=20270101a";
+import { pickDownloadHref } from "./download-href.js?v=20270101a";
+import { markOnboarded, setupOnboarding } from "./onboarding.js?v=20270101a";
+import { setupCapabilityMatrix } from "./capabilities.js?v=20270101a";
+import { applyMediaKind, resolveKind } from "./media-kind.js?v=20270101a";
 
 function setButtonLoading(loading) {
   state.busy = loading;
@@ -1353,9 +1353,9 @@ async function init() {
       dom.engineModel.textContent = health.llm_model;
     } else {
       dom.statusOrb.classList.add("is-fallback");
-      dom.systemStatus.textContent = "规则引擎 · 演示模式";
-      dom.engineName.textContent = "RULES / DEMO";
-      dom.engineModel.textContent = "配置 LLM_API_KEY 后启用大模型";
+      dom.systemStatus.textContent = "规则引擎 · 本地兜底";
+      dom.engineName.textContent = "RULES ENGINE";
+      dom.engineModel.textContent = "配置 MAAS_BUKAOPU_KEY 或 LLM_API_KEY 后启用大模型";
     }
   } catch (err) {
     console.error("health check failed", err);

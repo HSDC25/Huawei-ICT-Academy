@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="靠谱的不靠谱工坊：用一句自然语言编排华为云 MPC 视频任务。不靠谱队参赛 Demo。">
+  <meta name="description" content="靠谱的不靠谱工坊：用一句自然语言编排音视频处理任务。不靠谱队参赛作品。">
   <meta name="theme-color" content="#0b0d0a">
   <title>靠谱的不靠谱工坊 · 云端智能视频工坊</title>
   <link rel="icon" href="/static/favicon.svg?v=20261212a" type="image/svg+xml">
   <!-- 同步引入（不要加 defer/module）：首帧绘制前确定主题，避免非默认主题刷新时闪一帧深色 -->
-  <script src="/static/theme.js?v=20261213a"></script>
+  <script src="/static/theme.js?v=20270101a"></script>
   <link rel="stylesheet" href="/static/styles.css?v=20261212a">
-  <script type="module" src="/static/app.js?v=20261213a"></script>
+  <script type="module" src="/static/app.js?v=20270101a"></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到主要内容</a>
@@ -63,20 +63,20 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
         <div class="eyebrow">
-          <span>HUAWEI CLOUD × LLM × MPC</span>
-          <span>初赛概念 Demo / 01</span>
+          <span>HUAWEI CLOUD × LLM × FFMPEG</span>
+          <span>参赛作品 / 01</span>
         </div>
         <h1 id="hero-title">说人话，<br><em>让云去干活。</em></h1>
         <p class="hero-lede">
-          一句自然语言，拆成可校验的媒体任务链。大模型负责理解，视频上传至华为云 OBS；服务端 FFmpeg 负责转码、水印与截帧，结果传回 OBS 并生成临时下载链接，最后交回一份说得出依据的处理报告。
+          一句自然语言，拆成可校验的媒体任务链。大模型负责理解，视频与图片上传至华为云 OBS；服务端 FFmpeg 负责转码、裁剪、水印、GIF 与截帧，结果传回 OBS 并生成临时下载链接，最后交回一份说得出依据的处理报告。
         </p>
         <!-- P1-02：手机端主提交按钮太深，给一个首屏即可见的紧凑 CTA -->
         <a class="hero-cta" href="#promptForm">开始生成计划 ↓</a>
         <div class="hero-foot">
           <div class="hero-proof">
             <div class="proof-item">
-              <strong>03</strong>
-              <span>核心媒体动作</span>
+              <strong>23</strong>
+              <span>项可用能力</span>
             </div>
             <div class="proof-item">
               <strong>01</strong>
@@ -87,7 +87,7 @@
               <span>参数表单记忆负担</span>
             </div>
           </div>
-          <p class="edition-note">BUILD 0.1 / 2026.11<br>TEAM 不靠谱队</p>
+          <p class="edition-note">BUILD 0.2 / 2027.01<br>TEAM 不靠谱队</p>
         </div>
       </div>
 
@@ -295,7 +295,7 @@
                 <span></span><span></span><span></span>
               </div>
               <h3>工作台还没开机</h3>
-              <p>输入需求后，这里会依次出现意图解析、参数校验、MPC 编排和报告汇总。</p>
+              <p>输入需求后，这里会依次出现意图解析、参数校验、服务端编排和报告汇总。</p>
             </div>
           </div>
 
@@ -539,7 +539,7 @@
           <span class="flow-no">03</span>
           <p class="micro-label">OBS / FFMPEG · EXECUTE</p>
           <h3>服务端处理</h3>
-          <p>当前 Demo 用服务端 FFmpeg 做真实转码；素材上传至 OBS，服务端从 OBS 拉取源文件，转码、水印与截帧后传回 OBS，生成 1 小时有效的下载链接。</p>
+          <p>当前 Demo 用服务端 FFmpeg 做真实转码；素材上传至 OBS，服务端从 OBS 拉取源文件，转码、裁剪、水印、GIF 与截帧后传回 OBS，生成限时有效的下载链接。</p>
           <code>FFmpeg + OBS + /api/transcode</code>
         </article>
         <article class="flow-card">
@@ -564,13 +564,13 @@
       <div class="boundary-strip">
         <div class="boundary-copy">
           <p class="micro-label">CAPABILITY BOUNDARY</p>
-          <h3>先把主链路做实，<br>再谈更酷的扩展。</h3>
+          <h3>边界写清楚，<br>不假装完成。</h3>
         </div>
         <div class="capability-list" id="capabilityList" aria-label="能力边界">
           <p class="capability-fallback">正在读取能力清单…</p>
         </div>
         <p class="boundary-note">
-          当前 Demo 的转码由服务端 FFmpeg 真实执行，素材上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 API Key 后，LLM 规划会切换为真实调用。
+          当前 Demo 的转码由服务端 FFmpeg 真实执行，素材上传至 OBS；转码结果传回 OBS 并生成临时下载链接。配置 MAAS_BUKAOPU_KEY 或 LLM_API_KEY 后，LLM 规划会切换为真实调用。
         </p>
       </div>
     </section>
@@ -603,7 +603,7 @@
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/js/boot-guard.js?v=20261213a" defer></script>
+  <script src="/static/js/boot-guard.js?v=20270101a" defer></script>
 
   <dialog id="accessDialog" class="access-dialog" aria-labelledby="accessDialogTitle" aria-describedby="accessDialogDesc">
     <form method="dialog" class="access-dialog-form">

@@ -1,5 +1,5 @@
-import { ACCESS_KEY } from "./core.js?v=20261213a";
-import { requestAccessToken } from "./access.js?v=20261213a";
+import { ACCESS_KEY } from "./core.js?v=20270101a";
+import { requestAccessToken } from "./access.js?v=20270101a";
 
 /**
  * 默认超时（毫秒）。
